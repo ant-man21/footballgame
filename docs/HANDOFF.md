@@ -190,7 +190,7 @@ effects:
 - Saving a game in progress (closing the app mid-game replays the week).
 
 ## New look (first version is in the game)
-Plays are drawn from the Madden angle with the phone sideways: `src/stage.ts` (camera, animation, drawing), `body.ts` (players), `arena.ts` (stadium), `px.ts`. The simulation did not change. The mock-up it came from, and what the owner liked and turned down, is in `docs/concept/`.
+Plays are drawn from the Madden angle with the phone sideways: `src/stage.ts` (camera, animation, drawing), `body.ts` (players), `arena.ts` (stadium), `px.ts`. The simulation did not change. First feedback (Dec 29): it lagged on throws, the ball never hit the ground, catches looked wrong; fixed by drawing the field in memory, flying the ball into the hands, and letting incompletions fall and bounce. Still wanted: better players and animations ("not there but close"), and the sideline-style art for the pregame and halftime. The mock-up it came from, and what the owner liked and turned down, is in `docs/concept/`.
 
 Next, asked for by the owner ("it needs more quality to the animations and the players; it's not there but close"):
 - **Art and animation pass**: more poses and in-between frames (throwing motion, cuts, stiff arms, different tackles, getting up, blocking with footwork, one-handed and diving catches), more detail on the bodies and gear, plays that end with some life (celebrations, helping a man up).

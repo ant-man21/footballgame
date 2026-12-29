@@ -1,8 +1,9 @@
 // The place the game is played: the field painted once from straight above (stage.ts lays it down
-// in perspective a screen row at a time), and the fans, drawn once in a few sizes.
+// in perspective a screen row at a time), and the fans, drawn once in a few sizes. All of it is
+// painted when a game starts, so nothing has to be made during a play.
 import { FINE } from './font';
 import { SKIN } from './body';
-import { Px, Sheet, canvasOf, pack, shade, tone } from './px';
+import { Px, pack, shade, tone } from './px';
 import { deltaE } from './sprites';
 import { clamp } from './util';
 
@@ -27,44 +28,43 @@ export const AIR: Record<Light, { sky: string[]; grass: [string, string]; dim: n
 
 export const rng = (seed: number) => () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
 
-/** Pixel letters, u canvas pixels a dot. */
-export function letters(g: CanvasRenderingContext2D, s: string, x: number, y: number, u: number, color: string, edge = '', lit = ''): void {
-  const w = (s.length * 6 - 1) * u;
-  x = Math.round(x - w / 2); y = Math.round(y);
-  const pass = (dy: number, f: string, e: number, rows = 7) => {
-    g.fillStyle = f;
-    for (let i = 0; i < s.length; i++) {
-      const b = FINE[s[i]] ?? FINE[' '];
-      for (let k = 0; k < rows * 5; k++) if (b[k] === '1') g.fillRect(x + (i * 6 + (k % 5)) * u - e, y + Math.floor(k / 5) * u + dy - e, u + e * 2, u + e * 2);
-    }
-  };
-  if (edge) { const e = Math.max(1, Math.round(u * 0.7)); pass(0, edge, e); pass(e, edge, e); }
-  pass(0, color, 0);
-  if (lit) pass(0, lit, 0, 3);
+/** Pixel letters centred on x, u dots a dot. */
+export function letters(g: Px, s: string, x: number, y: number, u: number, color: number): void {
+  x = Math.round(x - ((s.length * 6 - 1) * u) / 2); y = Math.round(y);
+  for (let i = 0; i < s.length; i++) {
+    const b = FINE[s[i]] ?? FINE[' '];
+    for (let k = 0; k < 35; k++) if (b[k] === '1' && x + (i * 6 + (k % 5)) * u >= 0) g.rect(x + (i * 6 + (k % 5)) * u, y + Math.floor(k / 5) * u, u, u, color);
+  }
 }
 
 // ---------- the field, from above ----------
 export const SIDE = 26.65; // yards from the middle to a sideline
-const DOTS = 18, HALF = 44; // dots a yard, and yards painted either side of the middle
+const DOTS = 18;
+export const HALF = 44; // dots a yard, and yards painted either side of the middle
 const WHITE = '#fbf8ef';
 
 /** A stretch of field between two yard lines, in several sizes (far away it is drawn from a smaller one). */
-export interface Strip { from: number; to: number; sizes: { c: HTMLCanvasElement; across: number; along: number }[] }
+export interface Strip { from: number; to: number; sizes: { p: Px; across: number; along: number }[] }
 type Box = (u: number, yard: number, w: number, h: number, f: string) => void;
 
-function strip(from: number, to: number, paint: (box: Box) => void): Strip {
-  const c = canvasOf(HALF * 2 * DOTS, (to - from) * DOTS), g = c.getContext('2d')!;
-  paint((u, yard, w, h, f) => {
-    g.fillStyle = f;
-    g.fillRect(Math.round((u + HALF) * DOTS), Math.round((to - yard - h) * DOTS), Math.max(1, Math.round(w * DOTS)), Math.max(1, Math.round(h * DOTS)));
-  });
-  const sizes = [{ c, across: DOTS, along: DOTS }];
-  for (const [x, y] of [[2, 2], [1, 2], [2, 2]]) { // halve it step by step, so nothing drops out
-    const p = sizes[sizes.length - 1], n = canvasOf(p.c.width / x, p.c.height / y), ng = n.getContext('2d')!;
-    ng.imageSmoothingEnabled = true;
-    ng.drawImage(p.c, 0, 0, n.width, n.height);
-    sizes.push({ c: n, across: p.across / x, along: p.along / y });
+/** The same picture x times narrower and y times shorter, its colours averaged so nothing drops out. */
+function shrink(p: Px, x: number, y: number): Px {
+  const n = new Px(Math.floor(p.w / x), Math.floor(p.h / y)), c = x * y;
+  for (let j = 0; j < n.h; j++) {
+    for (let i = 0; i < n.w; i++) {
+      let a = 0, b = 0, g = 0;
+      for (let v = 0; v < y; v++) for (let u = 0; u < x; u++) { const o = p.d[(j * y + v) * p.w + i * x + u]; a += o & 255; g += (o >> 8) & 255; b += (o >> 16) & 255; }
+      n.d[j * n.w + i] = (0xff000000 | (b / c) << 16 | (g / c) << 8 | (a / c)) >>> 0;
+    }
   }
+  return n;
+}
+
+function strip(from: number, to: number, paint: (box: Box) => void): Strip {
+  const p = new Px(HALF * 2 * DOTS, (to - from) * DOTS);
+  paint((u, yard, w, h, f) => p.rect(Math.round((u + HALF) * DOTS), Math.round((to - yard - h) * DOTS), Math.max(1, Math.round(w * DOTS)), Math.max(1, Math.round(h * DOTS)), pack(f)));
+  const sizes = [{ p, across: DOTS, along: DOTS }];
+  for (const [x, y] of [[2, 2], [1, 2], [2, 2]]) { const q = sizes[sizes.length - 1]; sizes.push({ p: shrink(q.p, x, y), across: q.across / x, along: q.along / y }); }
   return { from, to, sizes };
 }
 
@@ -147,38 +147,34 @@ function fan(g: Px, x: number, y: number, r: () => number, dim: number, k: numbe
 export class Fans {
   readonly tops: string[];
   readonly dim: number;
-  private rows = new Map<number, HTMLCanvasElement[]>();
-  /** Single fans for the side stands: 14 of them, a row of the sheet for each size. */
-  readonly singles: Sheet;
+  /** Rows behind an end zone, by row and size: two halves that jump in turn. 560 x 44 dots at size 1. All painted up front: never during a play. */
+  readonly rows: Px[][][];
+  /** Single fans for the side stands: 14 of them in each size, his face at (20, 18). */
+  readonly singles: Px[][];
   constructor(readonly t: Theme) {
     const [h0, h1] = t.home;
     this.tops = [h0, h0, h0, h0, h1, h1, t.away[0], '#c9d0e2', '#f2f0ea', '#4a5378', shade(h0, 0.3), shade(h0, -0.3)];
     this.dim = AIR[t.light].dim;
-    this.singles = new Sheet(FAN, 14, FAN_SIZES.length);
     const r = rng(23);
-    FAN_SIZES.forEach((f, i) => { for (let n = 0; n < 14; n++) fan(this.singles.cells[i * 14 + n], 20, 18, r, this.dim - 0.16, 1.1 * f, this.tops, t.home); });
-    this.singles.upload();
+    this.singles = FAN_SIZES.map((f) => Array.from({ length: 14 }, () => { const p = new Px(FAN, FAN); fan(p, 20, 18, r, this.dim - 0.16, 1.1 * f, this.tops, t.home); return p; }));
+    this.rows = Array.from({ length: ROWS }, (_, i) => FAN_SIZES.map((f) => this.row(i, f)));
   }
-  /** Row i of the stands behind an end zone at size f: two halves that jump in turn. 560 x 44 dots at size 1. */
-  row(i: number, size: number): HTMLCanvasElement[] {
-    const key = i * 8 + size;
-    let p = this.rows.get(key);
-    if (p) return p;
-    const f = FAN_SIZES[size], r = rng(11 + i * 31), pics = [0, 1].map(() => new Px(Math.ceil(560 * f), FAN));
+  private row(i: number, f: number): Px[] {
+    const r = rng(11 + i * 31), pics = [0, 1].map(() => new Px(Math.ceil(560 * f), Math.ceil(FAN * f)));
     let x = 8;
     for (let n = 0; x < 552; n++) { fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, this.tops, this.t.home); x += 12 + r() * 3.8; }
-    this.rows.set(key, (p = pics.map((q) => q.bake())));
-    return p;
+    return pics;
   }
 }
-export const FAN_CELL = FAN;
+/** Rows of fans in the stands. */
+export const ROWS = 19;
 
 /** A soft dithered sky. */
-export function paintSky(w: number, h: number, light: Light): HTMLCanvasElement {
+export function paintSky(w: number, h: number, light: Light): Px {
   const p = new Px(Math.round(w), Math.round(h)), stops = AIR[light].sky.map(pack), bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
   for (let y = 0; y < p.h; y++) {
     const f = (y / p.h) * (stops.length - 1), k = Math.floor(f), t = clamp((f - k) * 1.6 - 0.3, 0, 1);
     for (let x = 0; x < p.w; x++) p.d[y * p.w + x] = stops[Math.min(stops.length - 1, k + (t > (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16 ? 1 : 0))];
   }
-  return p.bake();
+  return p;
 }

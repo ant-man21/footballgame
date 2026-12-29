@@ -342,6 +342,7 @@ export class Game {
     this.fieldBallOn = d.ballOn;
     this.lineToGain = d.ballOn + d.toGo;
     this.attackingYours = !this.onOffense;
+    this.stage.prepare(this.shot()); // everything is painted before the snap, never during a play
     this.cpuTimeout();
 
     if (cg && !this.autoplay && this.careerHuddle(cg)) return;
@@ -546,7 +547,9 @@ export class Game {
     if (this.mode === 'pull') {
       const dx = start.x - cur.x, dy = start.y - cur.y; // screen px
       if (Math.hypot(dx, dy) < 5) return null;
-      t = { x: qb.x + dx * PULL_POWER, y: qb.y + dy * PULL_POWER };
+      // it goes the way your finger points on the screen (the field is seen at an angle), as far as you pull
+      const at = this.stage.project(qb), len = Math.hypot(dx, dy), g = this.stage.ground({ x: at.x + (dx / len) * 10, y: at.y + (dy / len) * 10 }), n = dist(g, qb) || 1;
+      t = { x: qb.x + ((g.x - qb.x) / n) * len * PULL_POWER, y: qb.y + ((g.y - qb.y) / n) * len * PULL_POWER };
     } else {
       t = this.stage.ground({ x: cur.x, y: cur.y - AIM_OFFSET }); // just above the finger
       if (dist(t, qb) < 12) return null;

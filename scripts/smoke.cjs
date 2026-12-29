@@ -173,6 +173,50 @@ const OUT = process.env.SHOT_DIR || '.';
   check(cam.worst < 0.01 && cam.up, `the camera maps the field to the screen and back (off by ${cam.worst.toExponential(0)} px)`);
   check(cam.inView && cam.colours > 60, `the whole offense is in the picture (${cam.w}x${cam.h}, ${cam.colours} colours)`);
 
+  // 3d. Throwing: a pull goes where the finger points, a ball nobody catches comes down on the grass, a caught
+  // one ends up in his hands, and the field still goes to the screen in one piece (that's what keeps it smooth).
+  const fly = await G(() => {
+    const g = window.__game, st = g.stage, ctx = g.fieldCtx, C = CanvasRenderingContext2D.prototype, put = C.putImageData, pic = C.drawImage, out = { off: 0, pulls: 0, puts: 0, pics: 0, frames: 0, falls: [], gaps: [] };
+    const mode = g.mode; g.mode = 'pull';
+    for (const [x, y] of [[0, 30], [25, 30], [-25, 30], [40, 12], [-8, 45]]) {
+      g.drag = { start: { x: 200, y: 60 }, cur: { x: 200 + x, y: 60 + y } };
+      const t = g.target(), q = st.project(g.sim.qb), p = t && st.project(t); if (!p) continue;
+      const k = Math.abs(Math.atan2(p.y - q.y, p.x - q.x) - Math.atan2(-y, -x)); out.off = Math.max(out.off, Math.min(k, Math.PI * 2 - k)); out.pulls++;
+    }
+    g.drag = null; g.mode = mode;
+    C.putImageData = function (...a) { if (this === ctx) out.puts++; return put.apply(this, a); };
+    C.drawImage = function (...a) { if (this === ctx) out.pics++; return pic.apply(this, a); };
+    const h = document.getElementById('game').getContext('2d'), step = () => { g.update(1 / 60); g.render(h); out.frames++; };
+    for (let n = 0; n < 40 && (out.falls.length < 3 || out.gaps.length < 4); n++) {
+      g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(window.__plays[n % 8]); g.sim.snap();
+      while (g.sim.phase === 'live' && g.sim.t < 1.3) step();
+      if (g.sim.phase !== 'live') continue;
+      const away = out.falls.length < 3 && n % 2 === 0, w = g.sim.receivers[n % g.sim.receivers.length];
+      let to = g.sim.routeAhead(w, 0.9), room = -1e9;
+      if (away) for (let x = 15; x <= 165; x += 10) for (let d = 2; d < 40; d += 3) { // the emptiest patch of grass
+        const q = { x, y: 230 - d * 3.15 }, secs = (0.35 + Math.hypot(x - g.sim.qb.x, q.y - g.sim.qb.y) / 150) * 1.2;
+        const r = Math.min(...g.sim.actors.map((a) => Math.hypot(a.x - x, a.y - q.y) - a.speed * secs)); if (r > room) { room = r; to = q; }
+      }
+      g.sim.throwTo(to, true);
+      let last = null, jump = 0; while (g.sim.phase === 'air') { last = st.last; step(); }
+      const who = g.sim.ball.carrier;
+      if (who) { // from the last frame in the air until he has it: never more than a frame's flight at a time
+        const b = st.bodies.get(who);
+        for (let i = 0; i < 12; i++) { const at = st.ballAt(g.shot()) || st.hands(b); if (last) jump = Math.max(jump, Math.hypot(at.x - last.x, at.y - last.y) / st.scale(b.d)); if (b.ball) break; last = at; step(); }
+        out.gaps.push(jump);
+      }
+      if (!away || g.sim.result !== 'inc') continue;
+      const low = st.loose ? st.loose.z : 9; for (let i = 0; i < 110; i++) step();
+      out.falls.push([low, st.loose.z, Math.hypot(st.loose.vu, st.loose.vd)]);
+    }
+    C.putImageData = put; C.drawImage = pic; g.sim.forceCall = null; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+    return out;
+  });
+  check(fly.pulls >= 4 && fly.off < 0.01, `a pull throws where your finger points on the screen (off by ${fly.off.toExponential(0)} rad)`);
+  check(fly.falls.length === 3 && fly.falls.every(([low, z, v]) => low < 0.6 && z < 0.2 && v < 0.5), `a ball nobody can reach lands on the grass and comes to rest (${fly.falls.map((f) => f.map((v) => v.toFixed(1)).join('/')).join(' ')})`);
+  check(fly.gaps.length >= 4 && fly.gaps.every((v) => v < 1.2), `a catch is made with the hands (the ball moves ${fly.gaps.map((v) => v.toFixed(1)).join(' ')} yds a frame at most)`);
+  check(fly.puts === fly.frames && fly.pics === 0, `the field is sent to the screen in one piece, thrown ball or not (${fly.puts} pictures in ${fly.frames} frames)`);
+
   // 4. One touch snaps and starts the aim; release throws.
   async function throwPlay(mode, fromL, toL, shot) {
     await G(new Function('m', offense + " g.mode = m; g.sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(g.play);"), mode);
@@ -265,7 +309,9 @@ const OUT = process.env.SHOT_DIR || '.';
   await G(new Function(offense + ' g.match.drive.down = 4; g.match.drive.toGo = 7; g.match.drive.ballOn = 30; g.startHuddle();'));
   const pb = await G(() => { const q = window.__game.menu.layout(window.__game.view).quick.find((b) => b.type === 'punt'); return q && q.r; });
   check(!!pb, '4th down: the huddle offers PUNT (or pick a play to go for it)');
+  await G(() => { window.__rnd = Math.random; Math.random = () => 0.5; }); // (no freak return for a touchdown)
   await tap({ x: pb.x + pb.w / 2, y: pb.y + pb.h / 2 });
+  await G(() => { Math.random = window.__rnd; });
   const punt = await G(() => ({ kind: window.__game.banner && window.__game.banner.kind, head: window.__game.banner && window.__game.banner.headline, note: window.__game.banner && window.__game.banner.note, off: window.__game.match.offense }));
   check(punt.kind === 'punt' && punt.off === 'cpu', `punt: "${punt.head}" ${punt.note}, CPU ball`);
 
@@ -439,7 +485,9 @@ const OUT = process.env.SHOT_DIR || '.';
   await tap(xpUi.xp);
   const kc = await G(() => { const g = window.__game; return { kind: g.banner && g.banner.kind, k: g.kickButtons }; });
   check(kc.kind === 'kick', 'then your kickoff: KICK DEEP or ONSIDE');
+  await G(() => { window.__rnd = Math.random; Math.random = () => 0.5; }); // (no freak return for a touchdown)
   await tap({ x: kc.k.deep.x + 20, y: kc.k.deep.y + 8 });
+  await G(() => { Math.random = window.__rnd; });
   check(await G(() => { const g = window.__game; return g.match.offense === 'cpu' && !g.match.pending && g.banner && g.banner.kind === 'punt'; }), 'KICK DEEP: the CPU gets the ball after the return');
   await G(() => { const g = window.__game; g.newGame(); });
 

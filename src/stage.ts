@@ -1,30 +1,32 @@
 // The field as you play it: a camera low behind the quarterback (the phone held sideways), the
 // players as small people who move and turn, the ball, the aim and the stadium around it all.
-// It only looks at the simulation; nothing here changes a play.
+// It only looks at the simulation; nothing here changes a play. The picture is made in memory (px.ts)
+// and goes to the canvas in one piece, so throwing (when the camera starts to move) costs no more than waiting.
 // Field coordinates: u = yards across (0 = the middle, + = right), d = yards downfield from the
 // line of scrimmage, z = yards off the ground. World pixels (sim.ts) convert with uOf() / dOf().
-import { AIR, FAN_CELL, FAN_DOTS, FAN_SIZES, Fans, SIDE, type Strip, type Theme, letters, paintEnd, paintField, paintSky, rng } from './arena';
-import { type Bones, type Hold, INK, type Look, POSES, type PoseName, drawBall, drawBody, lookOf, running, turnTo } from './body';
-import { C, CX, LOS_Y, YD } from './config';
-import { Sheet, canvasOf, shade } from './px';
-import type { Actor, Sim } from './sim';
+import { AIR, FAN_DOTS, FAN_SIZES, Fans, HALF, ROWS, SIDE, type Strip, type Theme, letters, paintEnd, paintField, paintSky, rng } from './arena';
+import { type Bones, type Hold, INK, type Look, POSES, type PoseName, drawBall, drawBody, handOnPicture, lookOf, running, turnTo } from './body';
+import { CX, LOS_Y, TIME_SCALE, YD } from './config';
+import { Px, pack, shade } from './px';
+import type { Actor, Ball, Sim } from './sim';
 import type { TeamColor } from './sprites';
-import { type Vec, clamp, lerp } from './util';
+import { type Vec, clamp, dist, lerp } from './util';
 
 const TAU = Math.PI * 2, R = Math.round;
 const uOf = (x: number) => (x - CX) / YD, dOf = (y: number) => (LOS_Y - y) / YD;
 const ease = (t: number) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
 // the camera: tilted down PITCH, BACK yards from the spot it looks at; that spot sits at LOW of the picture's height
-const PITCH = 0.53, SN = Math.sin(PITCH), CS = Math.cos(PITCH), BACK = 35, LOW = 0.715, WIDTH = 43.5;
+const PITCH = 0.62, SN = Math.sin(PITCH), CS = Math.cos(PITCH), BACK = 35, LOW = 0.715, WIDTH = 43.5;
 const TALL = 3.6 / 80; // yards per life-size dot: players are drawn bigger than life so you can read them
-const HAND = 2.4; // yards: how high the ball leaves the QB's hand
+const HAND = 2.9, CHEST = 2.4, GRASS = 0.18; // yards: how high the ball leaves the QB's hand, is caught, and lies on the grass
+const FALL = 19; // yards a second, every second: a loose ball drops fast
 
 const GAP = 5; // yards from the end line to the wall
 const WALL_U = 33.4, WALL_Z = 1.7;
-const ROWS = 19;
 
 const CELL = 128, FOOT_X = 64, FOOT_Y = 104;
+const EDGE = pack(INK), WHITE = pack('#fbf8ef'), YELLOW = pack('#ffe14a'), ORANGE = pack('#ff9a3c'), SHADE = pack('#142832'), PALE = pack('#fffaeb'), DUST = pack('#f0f8d6');
 
 /** Everything the stage needs to know to draw a moment of the game. */
 export interface Shot {
@@ -46,9 +48,16 @@ export interface Shot {
   party: boolean; // your touchdown
 }
 
+/** How he goes up for a ball: what his hands do, which side they reach to, which way he turns, on his feet or in the air. */
+interface Grip { arms: 'grab' | 'over' | 'snatch' | 'swat'; side: number; yaw: number; jump: boolean }
 /** One player's body between frames. */
-interface Body { cell: number; look: Look; kit: TeamColor; u: number; d: number; vu: number; vd: number; z: number; yaw: number; gaze: number; b: Bones; run: number; pose: string; since: number; ball: Hold; drawn: boolean }
-interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean }
+interface Body {
+  cell: number; look: Look; kit: TeamColor; u: number; d: number; vu: number; vd: number; z: number; yaw: number; gaze: number;
+  b: Bones; run: number; pose: string; since: number; ball: Hold; drawn: boolean; grip: Grip | null; over: boolean;
+}
+interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; side?: number; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean }
+/** Where something is: on the picture, and how far downfield and off the ground. */
+interface Spot { x: number; y: number; d: number; z: number }
 
 interface Puff { u: number; d: number; a: number; s: number }
 
@@ -60,24 +69,37 @@ export class Stage {
   cam = { u: 0, d: 0, zoom: 1 };
   private rest = { u: 0, d: 0, zoom: 1 };
   private f = 0;
-  private sheet = new Sheet(CELL, 8, 3);
-  private side = new Sheet(96, 8, 2);
-  private ballPx = new Sheet(40, 1, 1);
+  private img = new ImageData(1, 1);
+  private scr = new Px(1, 1); // the picture being made (the dots of img)
+  private cells = Array.from({ length: 24 }, () => { const c = new Px(CELL, CELL); c.ox = FOOT_X; c.oy = FOOT_Y; return c; });
+  private side = Array.from({ length: 16 }, () => { const c = new Px(96, 96); c.ox = 48; c.oy = 80; return c; });
+  private ballPx = Object.assign(new Px(40, 40), { ox: 20, oy: 20 });
   private bodies = new WeakMap<Actor, Body>();
-  private bench: { u: number; yard: number; look: Look; b: Bones; pose: PoseName }[] = [];
-  private benchKey = '';
+  private bench: { u: number; look: Look; b: Bones; pose: PoseName; k: number }[] = [];
+  private benchFor: TeamColor | null = null;
   private puffs: Puff[] = [];
   private clock = 0;
   private tick = 0;
-  private bg: HTMLCanvasElement | null = null;
+  private bg: Px | null = null; // the field and the stands alone, kept while the camera is still
   private bgKey = '';
   private bgAge = 0;
-  private themeKey = '';
+  private theme: Theme | null = null;
   private field: Strip | null = null;
   private ends = new Map<string, Strip>();
   private fans: Fans | null = null;
-  private sky: HTMLCanvasElement | null = null;
-  private loose: { at: number; from: number } | null = null; // an incomplete ball: when it came down, and from how high
+  private sky: Px | null = null;
+  private vel = { u: 0, d: 0, zoom: 0 }; // the camera's
+  // the ball
+  private who: Actor | null = null; // the man it's coming down to, if anybody can get there
+  private rival: Actor | null = null; // the defender closest to it
+  private grab = 0; // how sure that is: 1 = into his hands, 0 = down to the grass
+  private pull = { x: 0, y: 0 }; // from where it would come down to his hands (dots)
+  private last: Spot | null = null; // where the ball was in the last frame
+  private had: Actor | null = null; // who caught it, and when
+  private caughtAt = -9;
+  private slip = { x: 0, y: 0 }; // how far from his hands it was then: it flies the rest
+  private overAt = -9; // when the play ended
+  private loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; angle: number; spin: number } | null = null;
 
   /** The picture is w by h art dots, each of them `unit` logical (HUD) pixels. */
   size(w: number, h: number, unit: number): void {
@@ -85,6 +107,8 @@ export class Stage {
     if (w === this.W && h === this.H && this.f) return;
     this.W = w; this.H = h;
     this.f = (w / WIDTH) * BACK;
+    this.img = new ImageData(w, h);
+    this.scr = new Px(w, h, new Uint32Array(this.img.data.buffer));
     this.bg = null; this.sky = null;
   }
 
@@ -122,18 +146,20 @@ export class Stage {
   cut(sim: Sim): void {
     this.frame(sim);
     this.cam = { ...this.rest };
+    this.vel = { u: 0, d: 0, zoom: 0 };
     this.puffs = [];
-    this.loose = null;
+    this.who = this.rival = this.had = this.last = this.loose = null;
+    this.grab = 0;
   }
 
   private follow(sim: Sim, ballOn: number, dt: number): void {
     const want = { ...this.rest }, goal = 100 - ballOn;
-    let quick = 4;
+    let secs = 0.42;
     if (sim.phase === 'air' && sim.ball) { // with the ball, but not all the way: the defenders stay in the picture
       const to = sim.ball.to;
       want.d = Math.max(this.rest.d, dOf(to.y) * 0.5 - 1);
       want.u = lerp(this.rest.u, uOf(to.x), 0.5);
-      quick = 3.2;
+      secs = 0.5;
     } else if (sim.carrier) {
       want.d = Math.max(this.rest.d, dOf(sim.carrier.y) - 5);
       want.u = lerp(this.rest.u, uOf(sim.carrier.x), 0.75);
@@ -141,10 +167,12 @@ export class Stage {
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));
     want.u = clamp(want.u, -12, 12);
-    const e = 1 - Math.exp(-quick * dt);
-    this.cam.d = lerp(this.cam.d, want.d, e);
-    this.cam.u = lerp(this.cam.u, want.u, e);
-    this.cam.zoom = lerp(this.cam.zoom, want.zoom, e);
+    if (dt <= 0) return;
+    for (const k of ['u', 'd', 'zoom'] as const) { // a spring that doesn't bounce: starts and stops gently
+      const w = 2 / secs, x = w * dt, e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x), off = this.cam[k] - want[k], t = (this.vel[k] + w * off) * dt;
+      this.vel[k] = (this.vel[k] - w * t) * e;
+      this.cam[k] = want[k] + (off + t) * e;
+    }
   }
 
   // ---------- the players ----------
@@ -155,7 +183,7 @@ export class Stage {
       const yaw = p.team === 'off' ? 0 : Math.PI, act = this.act(p, null, s);
       m = {
         cell: i, look: lookOf(p.pl?.name ?? p.id, p.kind, kit), kit, u: uOf(p.x), d: dOf(p.y), vu: 0, vd: 0, z: 0, yaw, gaze: yaw,
-        b: [...POSES[act.pose === 'run' ? 'idle' : act.pose]], run: (i * 1.7) % TAU, pose: '', since: this.clock, ball: null, drawn: false,
+        b: [...POSES[act.pose === 'run' ? 'idle' : act.pose]], run: (i * 1.7) % TAU, pose: '', since: this.clock, ball: null, drawn: false, grip: null, over: false,
       };
       this.bodies.set(p, m);
     }
@@ -163,8 +191,28 @@ export class Stage {
     return m;
   }
 
-  /** How high the ball is caught: quick throws in stride at the chest, longer ones up over a defender. */
-  private jumpBall(sim: Sim): boolean { return !!sim.ball && Math.hypot(sim.ball.to.x - sim.ball.from.x, sim.ball.to.y - sim.ball.from.y) > 14 * YD; }
+  /** Who can get to where the ball comes down: the receiver it's for, else whoever is close enough. */
+  private reacher(sim: Sim): Actor | null {
+    const b = sim.ball!, left = b.dur - b.t, short = (p: Actor, reach: number) => dist(p, b.to) - p.speed * left - reach; // > 0: he won't make it
+    const it = sim.intended ?? sim.target;
+    if (it && (sim.intended ? short(it, 7) : dist(sim.routeAhead(it, left), b.to) - 9) < 0) return it;
+    let best: Actor | null = null, gap = 0;
+    for (const p of sim.actors) {
+      if (p.job !== 'route' && p.job !== 'man' && p.job !== 'zone') continue;
+      const g = short(p, p.team === 'off' ? 6 : 4) + p.speed * left * 0.35;
+      if (g < gap) { best = p; gap = g; }
+    }
+    return best;
+  }
+
+  /** How he'll go for it: in front of him, over the shoulder, up high; off the ground when somebody else wants it too. */
+  private gripFor(p: Actor, m: Body, sim: Sim): Grip {
+    const b = sim.ball!, u = uOf(b.from.x) - m.u, back = Math.atan2(u, dOf(b.from.y) - m.d), speed = Math.hypot(m.vu, m.vd), face = speed > 2 ? Math.atan2(m.vu, m.vd) : back;
+    const rel = turnTo(face, back), far = dist(b.from, b.to) / YD, crowd = sim.actors.some((q) => q.team !== p.team && dist(q, b.to) < 2.2 * YD && q.job !== 'block' && q.job !== 'rush');
+    const jump = crowd && far > 11, side = Math.sign(rel);
+    if (Math.abs(rel) > 2.1) return { arms: jump ? 'snatch' : 'over', side: side * 3, yaw: face, jump };
+    return { arms: jump || (crowd && far > 6) ? 'snatch' : 'grab', side: Math.abs(rel) > 0.9 ? side * 3 : 0, yaw: face + clamp(rel, -0.9, 0.9), jump };
+  }
 
   /** What a player is doing right now, and which way he faces. m: his body (null = he's just lined up). */
   private act(p: Actor, m: Body | null, s: Shot): Act {
@@ -183,10 +231,12 @@ export class Stage {
     if (sim.phase === 'done') {
       const down = sim.result === 'sack' ? qb : (sim.result === 'catch' || sim.result === 'run') && !sim.touchdown && !sim.outOfBounds ? sim.carrier : null;
       const has: Hold = p === sim.ball?.carrier || (p === qb && !sim.ball) ? 'tuck' : null;
+      if (m?.grip && p !== down && (has ? this.clock - this.caughtAt < 0.3 : sim.result === 'inc' && this.clock - this.overAt < 0.2)) return this.gripAct(m, has ? 'hold' : null); // still coming down with it, or it went through his hands
       if (p === down) return { pose: 'dive', yaw: m?.yaw ?? 0, ball: has, rate: 14, stiff: true };
       if (down && !off && Math.hypot(p.x - down.x, p.y - down.y) < 2.6 * YD) return { pose: 'dive', yaw: toward(down.x, down.y), rate: 14, stiff: true };
       const happy = sim.touchdown ? off : sim.result === 'int' ? !off : sim.result === 'sack' && !off && p.kind === 'dl';
-      if (happy) return { pose: 'cheer', yaw: Math.PI + ((i % 5) - 2) * 0.35, ball: has, hop: 0.5 };
+      if (!down && speed > 2.4) return { pose: 'run', arms: has ? 'carry' : '', yaw: going, ball: has }; // running it out
+      if (happy) return { pose: 'cheer', yaw: Math.PI + ((i % 5) - 2) * 0.35, ball: has && 'high', hop: 0.5 };
       if (sim.touchdown || sim.result === 'int') return { pose: 'sad', yaw: front + ((i % 3) - 1) * 0.6, ball: has };
       if (sim.result === 'inc' && p === (sim.intended ?? sim.target)) return { pose: 'sad', yaw: Math.PI };
       return { pose: i % 3 ? 'idle' : 'hips', yaw: m?.yaw ?? front, ball: has };
@@ -207,15 +257,19 @@ export class Stage {
       }
       return { pose: speed > 1.2 ? 'run' : 'hold', arms: 'hold', yaw, gaze: roll ? yaw * 0.6 : 0, ball: 'hold' };
     }
-    if (sim.phase === 'run' && p === sim.carrier) return { pose: 'run', arms: 'carry', yaw: going, ball: 'tuck', rate: 30 };
+    if (sim.phase === 'run' && p === sim.carrier) {
+      const t = this.clock - this.caughtAt;
+      if (m?.grip && t < (m.grip.jump ? 0.24 : 0.14)) return this.gripAct(m, 'hold');
+      return { pose: 'run', arms: 'carry', yaw: going, ball: 'tuck', rate: t < 0.45 ? 15 : 30 };
+    }
 
     // going up for the ball
-    if (sim.phase === 'air' && sim.ball) {
-      const left = sim.ball.dur - sim.ball.t, away = Math.hypot(p.x - sim.ball.to.x, p.y - sim.ball.to.y) / YD;
-      if (left < 0.36 && (p === sim.intended ? away < 6 : !off && away < 3)) {
-        const back = toward(sim.ball.from.x, sim.ball.from.y), high = this.jumpBall(sim);
-        const yaw = p === sim.intended ? going + clamp(turnTo(going, back), -1.1, 1.1) : back;
-        return high ? { pose: 'leap', yaw, gaze: back, rate: 24 } : { pose: speed > 2 ? 'run' : 'reach', arms: 'reach', yaw, gaze: back, rate: 24 };
+    if (sim.phase === 'air' && sim.ball && m) {
+      const left = (sim.ball.dur - sim.ball.t) / TIME_SCALE;
+      if (left < 0.3 && p === this.who) return this.gripAct(m, null, (m.grip ??= this.gripFor(p, m, sim)));
+      if (left < 0.24 && p === this.rival) { // a hand in there to knock it away
+        m.grip ??= { arms: 'swat', side: 0, yaw: toward(sim.ball.to.x, sim.ball.to.y), jump: dist(sim.ball.from, sim.ball.to) > 14 * YD };
+        return this.gripAct(m, null);
       }
     }
     // hands on somebody
@@ -232,14 +286,31 @@ export class Stage {
     return { pose: 'run', yaw: going, rate: 30 };
   }
 
+  private gripAct(m: Body, ball: Hold, g = m.grip!): Act {
+    const act: Act = { pose: g.jump ? 'leap' : Math.hypot(m.vu, m.vd) > 1.6 ? 'run' : g.arms, arms: g.arms, side: g.side, yaw: g.yaw, ball, rate: 24 };
+    const at = this.last; // eyes on the ball
+    if (at && !ball) act.gaze = Math.atan2(at.x - this.px(m.u, m.d), Math.max(-60, (at.d - m.d) * 14) || -1);
+    return act;
+  }
+
   private move(s: Shot, dt: number): void {
-    const { sim } = s, eye = sim.carrier ?? (sim.ball && !sim.ball.carrier ? sim.ball.to : sim.qb);
+    const { sim } = s, over = sim.phase === 'done';
+    if (!over) this.overAt = this.clock;
+    const eye = sim.carrier ?? (sim.ball && !sim.ball.carrier ? sim.ball.to : sim.qb);
     sim.actors.forEach((p, i) => {
-      const m = this.bodyOf(p, i, s), u = uOf(p.x), d = dOf(p.y);
+      const m = this.bodyOf(p, i, s);
+      let u = uOf(p.x), d = dOf(p.y);
       if (dt <= 0) return;
+      if (over) { // the play is over but nobody stops dead: he slows down over a yard or so
+        const q = Math.exp(-(p === sim.carrier ? 6 : 4) * dt);
+        if (!m.over) { m.over = true; if (Math.hypot(u - m.u, d - m.d) < 2) { u = m.u; d = m.d; } }
+        else { u = m.u; d = m.d; }
+        u += m.vu * q * dt; d += m.vd * q * dt;
+        m.vu *= q; m.vd *= q;
+      }
       const k = 1 - Math.exp(-14 * dt), jump = Math.hypot(u - m.u, d - m.d) > 6; // (put somewhere else, not run there)
-      m.vu = jump ? 0 : lerp(m.vu, clamp((u - m.u) / dt, -14, 14), k);
-      m.vd = jump ? 0 : lerp(m.vd, clamp((d - m.d) / dt, -14, 14), k);
+      if (!over) m.vu = jump ? 0 : lerp(m.vu, clamp((u - m.u) / dt, -14, 14), k);
+      if (!over) m.vd = jump ? 0 : lerp(m.vd, clamp((d - m.d) / dt, -14, 14), k);
       m.u = u; m.d = d;
       const a = this.act(p, m, s), speed = Math.hypot(m.vu, m.vd), name = a.pose + (a.arms ?? '');
       if (name !== m.pose) { m.pose = name; m.since = this.clock; }
@@ -255,83 +326,171 @@ export class Stage {
         if (a.pose === 'idle' || a.pose === 'ready' || a.pose === 'split' || a.pose === 'gun' || a.pose === 'hips') goal[0] += Math.sin(this.clock * 3.6 + i * 1.3) * 0.9; // breathing
         if (a.pose === 'cheer') { goal[4] += Math.sin(this.clock * 9 + i) * 2; goal[6] += Math.cos(this.clock * 9 + i) * 2; }
       }
+      if (a.arms && a.side !== undefined) { // his hands for the ball, whatever his legs do
+        if (a.pose !== 'run' && a.pose !== a.arms && a.arms === 'swat') { const q = POSES[a.arms as PoseName]; for (const n of [3, 4, 5, 6, 11, 12]) goal[n] = q[n]; }
+        goal[11] += a.side; goal[12] += a.side;
+      }
       const e = 1 - Math.exp(-(a.rate ?? 18) * dt);
       for (let n = 0; n < 14; n++) m.b[n] = lerp(m.b[n], goal[n], e);
       m.b[14] = goal[14]; m.b[15] = goal[15]; // (elbows snap: in between makes no sense)
-      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.44, 0, 1) * Math.PI) * 1.15 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : 0;
+      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.85 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : 0;
       m.z = lerp(m.z, z, 1 - Math.exp(-20 * dt));
       m.yaw += turnTo(m.yaw, a.yaw) * (1 - Math.exp(-11 * dt));
       const watch = a.gaze !== undefined ? turnTo(m.yaw, a.gaze) : a.stiff || sim.phase === 'presnap' || sim.phase === 'done' || p === sim.carrier ? 0 : turnTo(m.yaw, Math.atan2(uOf(eye.x) - u, dOf(eye.y) - d));
       m.gaze += turnTo(m.gaze, m.yaw + clamp(watch, -1.25, 1.25)) * (1 - Math.exp(-9 * dt));
       m.ball = a.ball ?? null;
+      if (sim.phase === 'presnap' || sim.phase === 'live') m.grip = null;
       if (a.pose === 'dive' && since < 0.02 + dt) for (let q = 0; q < 3; q++) this.puffs.push({ u: u + q * 0.6 - 0.6, d, a: 0, s: 1.4 });
       else if (speed > 6.3 && Math.random() < dt * 3) this.puffs.push({ u, d: d - 0.2, a: 0, s: 0.9 });
     });
     for (const q of this.puffs) q.a += dt * 2.2;
     this.puffs = this.puffs.filter((q) => q.a < 1);
-    if (sim.phase === 'done' && sim.result === 'inc') this.loose ??= { at: this.clock, from: this.jumpBall(sim) ? 3.3 : 2.1 };
-    else this.loose = null;
+    if (dt > 0) this.moveBall(sim, dt);
   }
 
+  // ---------- the ball ----------
+  /** Where his hands are on the picture (or, tucked, where he has the ball). */
+  private hands(m: Body, ball: Hold = 'hold'): Spot {
+    const k = this.scale(m.d) * TALL, [x, y] = handOnPicture(m.look, m.b, Math.min(k, 1), m.yaw, ball), X = this.px(m.u, m.d) + x, Y = this.py(m.d) - m.z * this.scale(m.d) + y;
+    return { x: X, y: Y, d: m.d, z: this.heightOf(Y, m.d) };
+  }
+  /** How high something at that depth is, from where it is on the picture. */
+  private heightOf(y: number, d: number): number {
+    let z = 2;
+    for (let i = 0; i < 4; i++) z = ((this.H * LOW - y) / this.scale(d, z) - (d - this.cam.d) * SN) / CS;
+    return Math.max(0, z);
+  }
+
+  /** The thrown ball f of the way there: out of the QB's hand, over in an arc, and into somebody's hands or down on the grass. */
+  private flight(b: Ball, f: number): Spot {
+    const end = lerp(GRASS, CHEST, this.grab), [u, d, z] = this.arc(b.from, b.to, end, f), w = ease((f - 0.45) / 0.55) * this.grab;
+    return { x: this.px(u, d, z) + this.pull.x * w, y: this.py(d, z) + this.pull.y * w, d, z };
+  }
+
+  /** 1 as it reaches him, 0 once it's in his hands. */
+  private slipping(): number {
+    const secs = clamp((Math.hypot(this.slip.x, this.slip.y) - 0.4) * 0.08, 0, 0.14);
+    return secs ? clamp(1 - (this.clock - this.caughtAt) / secs, 0, 1) : 0;
+  }
+
+  private moveBall(sim: Sim, dt: number): void {
+    const b = sim.ball;
+    if (sim.phase === 'air' && b) {
+      const first = this.last === null, who = this.reacher(sim), near = 1 - Math.exp(-(first ? 1e3 : 16) * dt);
+      if (who) this.who = who;
+      this.rival = null;
+      let close = 2.6 * YD;
+      for (const p of sim.actors) if (p.team === 'def' && p !== this.who && (p.job === 'man' || p.job === 'zone') && dist(p, b.to) < close) { this.rival = p; close = dist(p, b.to); }
+      this.grab = lerp(this.grab, who ? 1 : 0, near);
+      const m = this.who && this.bodies.get(this.who);
+      if (m) { // where the ball has to go to land in his hands instead of on the spot
+        const [u, d, z] = this.arc(b.from, b.to, CHEST, 1), h = this.hands(m, m.grip?.arms === 'swat' ? 'high' : 'hold'), f = clamp(b.t / b.dur, 0, 1), q = f > 0.8 ? 1 - Math.exp(-40 * dt) : near;
+        const x = h.x - this.px(u, d, z), y = h.y - this.py(d, z), far = Math.hypot(x, y), most = 5 * this.scale(d) / Math.max(far, 1);
+        this.pull.x = lerp(this.pull.x, x * Math.min(1, most), q); this.pull.y = lerp(this.pull.y, y * Math.min(1, most), q);
+      }
+      this.last = this.flight(b, clamp(b.t / b.dur, 0, 1));
+      return;
+    }
+    if (b?.carrier) {
+      if (this.had !== b.carrier) {
+        this.had = b.carrier; this.caughtAt = this.clock;
+        const m = this.bodies.get(b.carrier);
+        if (m && !m.grip) m.grip = { arms: 'grab', side: 0, yaw: m.yaw, jump: false };
+        const h = m && this.hands(m), k = h ? this.scale(h.d) : 1;
+        this.slip = h && this.last ? { x: (this.last.x - h.x) / k, y: (this.last.y - h.y) / k } : { x: 0, y: 0 };
+      }
+      const m = this.bodies.get(b.carrier);
+      if (m && this.slipping() > 0) m.ball = null;
+      return;
+    }
+    if (sim.phase !== 'done' || sim.result !== 'inc' || !b) return;
+    if (!this.loose) { // nobody has it: off his hands, or straight into the grass
+      const at = this.last ?? this.flight(b, 1), n = Math.hypot(b.to.x - b.from.x, b.to.y - b.from.y) || 1, speed = (n / YD / b.dur) * TIME_SCALE, du = (b.to.x - b.from.x) / n, dd = -(b.to.y - b.from.y) / n;
+      const off = this.grab > 0.5, m = off && this.who ? this.bodies.get(this.who) : null, d = m ? m.d : at.d, z = off ? this.heightOf(at.y, d) : GRASS, side = off ? (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3) : (Math.random() - 0.5) * 3, go = off ? -1 - Math.random() * 2 : speed * 0.3;
+      this.loose = { u: this.cam.u + (at.x - this.W / 2) / this.scale(d, z), d, z, vu: du * go + dd * side, vd: dd * go - du * side, vz: off ? Math.random() * 3 - 1.5 : clamp(speed * 0.22, 2.6, 5), angle: 0.4, spin: off ? 9 : 14 };
+      if (!off) this.thud(this.loose.u, d);
+    }
+    const l = this.loose;
+    l.vz -= FALL * dt;
+    l.u += l.vu * dt; l.d += l.vd * dt; l.z += l.vz * dt; l.angle += l.spin * dt;
+    if (l.z > GRASS) return;
+    l.z = GRASS;
+    if (l.vz < -2.2) { // it's a football: no two bounces go the same way
+      if (l.vz < -6) this.thud(l.u, l.d);
+      const kick = (Math.random() - 0.5) * 2.4;
+      l.vz *= -0.42; l.vu = l.vu * 0.66 + kick; l.vd = l.vd * 0.66 + (Math.random() - 0.5) * 1.2; l.spin *= -0.7;
+    } else { // rolls to a stop
+      const q = Math.exp(-6 * dt);
+      l.vz = 0; l.vu *= q; l.vd *= q; l.spin *= q;
+      l.angle = lerp(l.angle, Math.round(l.angle / Math.PI) * Math.PI + 0.15, 1 - Math.exp(-5 * dt)); // and lies flat
+    }
+  }
+  private thud(u: number, d: number): void { for (let i = 0; i < 4; i++) this.puffs.push({ u: u + (i - 1.5) * 0.35, d: d + (i & 1 ? 0.15 : -0.1), a: 0.05 * i, s: 1.1 }); }
+
   // ---------- drawing ----------
-  draw(g: CanvasRenderingContext2D, s: Shot): void {
-    const { W, H, cam } = this, A = AIR[s.theme.light];
+  draw(ctx: CanvasRenderingContext2D, s: Shot): void {
+    const { cam, scr } = this, A = AIR[s.theme.light];
     const dt = s.still ? 0 : clamp(s.clock - this.clock, 0, 0.05);
     if (!s.still) this.clock = s.clock;
     this.tick++;
     if (s.players) { this.follow(s.sim, s.ballOn, dt); this.move(s, dt); }
     this.prepare(s);
-    g.imageSmoothingEnabled = false;
 
-    // the stadium and the field: redrawn when the camera moves, and now and then for the crowd
-    const key = `${W}x${H},${this.themeKey},${s.ballOn},${s.lineToGain},${s.zones.far.name},${s.zones.far.color},${cam.u.toFixed(2)},${cam.d.toFixed(2)},${cam.zoom.toFixed(3)}`;
+    // the stadium and the field, then everything that moves on top
+    const key = `${s.ballOn},${s.lineToGain},${s.players},${s.zones.far.name},${s.zones.far.color},${cam.u.toFixed(2)},${cam.d.toFixed(2)},${cam.zoom.toFixed(3)}`;
     this.bgAge++;
     if (!this.bg || key !== this.bgKey || this.bgAge >= (s.hype > 0.25 ? 3 : 9)) {
-      this.bg ??= canvasOf(W, H);
-      const b = this.bg.getContext('2d')!;
-      b.imageSmoothingEnabled = false;
-      this.backdrop(b, s);
+      this.bg ??= new Px(this.W, this.H);
+      this.backdrop(this.bg, s);
       this.bgKey = key;
       this.bgAge = 0;
     }
-    g.drawImage(this.bg, 0, 0);
-
-    if (s.players) this.marks(g, s);
+    scr.d.set(this.bg.d);
+    if (s.players) this.marks(s);
 
     const jobs: [number, () => void][] = [];
-    if (s.players) this.cast(g, s, jobs);
-    this.sidelines(g, s, jobs);
+    if (s.players) this.cast(s, jobs);
+    this.sidelines(s, jobs);
     const end = 110 - s.ballOn;
-    for (const d of [end - 10, end]) for (const u of [-SIDE, SIDE]) jobs.push([d, () => this.pylon(g, u, d)]);
-    jobs.push([end + 0.1, () => this.goalpost(g, end)]);
+    for (const d of [end - 10, end]) for (const u of [-SIDE, SIDE]) jobs.push([d, () => this.pylon(u, d)]);
+    jobs.push([end + 0.1, () => this.goalpost(end)]);
     jobs.sort((p, q) => q[0] - p[0]);
     for (const j of jobs) j[1]();
 
     for (const q of this.puffs) {
       const k = this.scale(q.d), X = this.px(q.u, q.d), Y = this.py(q.d), r = (0.12 + q.a * 0.3) * k * q.s;
-      g.fillStyle = `rgba(240,248,214,${0.42 * (1 - q.a)})`;
-      for (const [m, n] of [[-1, 0], [0.9, -0.3], [0, -0.9]]) g.fillRect(R(X + m * r), R(Y + n * r * 0.7), Math.max(2, R(r)), Math.max(2, R(r * 0.8)));
+      for (const [m, n] of [[-1, 0], [0.9, -0.3], [0, -0.9]]) scr.mix(R(X + m * r), R(Y + n * r * 0.7), Math.max(2, R(r)), Math.max(2, R(r * 0.8)), DUST, 0.42 * (1 - q.a));
     }
-    if (s.players && s.aim) this.arcDots(g, s);
-    if (A.tint) { g.fillStyle = A.tint; g.fillRect(0, 0, W, H); }
-    if (s.party) this.confetti(g, s); else this.partyAt = -1;
+    if (s.players && s.aim) this.arcDots(s);
+    if (s.party) this.confetti(s); else this.partyAt = -1;
+    ctx.putImageData(this.img, 0, 0);
+    if (A.tint) { ctx.fillStyle = A.tint; ctx.fillRect(0, 0, this.W, this.H); }
   }
 
-  /** Paints what this game needs (once): the field, the end zones, the fans, the sky. */
+  /** Paints what this game needs: the field, the end zones, the fans, the sky. Once, before the first snap. */
   prepare(s: Pick<Shot, 'theme' | 'zones'>): void {
-    const t = s.theme, key = JSON.stringify(t);
-    if (key !== this.themeKey) {
-      this.themeKey = key;
+    const t = s.theme;
+    if (t !== this.theme) {
+      this.theme = t;
       this.field = paintField(t);
       this.ends.clear();
       this.fans = new Fans(t);
       this.sky = null;
+      this.bg = null;
+      this.bench = [];
     }
     this.sky ??= paintSky(this.W, this.H * 0.4, t.light);
-    for (const far of [true, false]) {
-      const z = far ? s.zones.far : s.zones.near, k = `${far}${z.name}${z.color}`;
-      if (!this.ends.has(k)) this.ends.set(k, paintEnd(t, z.name, z.color, far));
-    }
+    this.end(true, s.zones.far);
+    this.end(false, s.zones.near);
+    // the teams swap ends when the ball changes hands: have both ways round ready
+    this.end(true, s.zones.near);
+    this.end(false, s.zones.far);
+  }
+  private end(far: boolean, z: { name: string; color: string }): Strip {
+    const k = `${far}${z.name}${z.color}`;
+    let e = this.ends.get(k);
+    if (!e) this.ends.set(k, (e = paintEnd(this.theme!, z.name, z.color, far)));
+    return e;
   }
 
   /** Where row i of the stands is behind the wall: yards back and up (a college deck starts higher). */
@@ -340,31 +499,28 @@ export class Stage {
     return [0.4 + i * 0.8 + up, WALL_Z + i * 0.8 + up * 2.6];
   }
 
-  private backdrop(g: CanvasRenderingContext2D, s: Shot): void {
+  private backdrop(g: Px, s: Shot): void {
     const { W, H, cam } = this, t = s.theme, A = AIR[t.light], fans = this.fans!, F = this.f * cam.zoom, deep = 110 + GAP - s.ballOn, wall = R(this.py(deep));
-    const far = this.ends.get(`true${s.zones.far.name}${s.zones.far.color}`)!, near = this.ends.get(`false${s.zones.near.name}${s.zones.near.color}`)!;
-    g.fillStyle = shade('#3c4168', A.dim - 0.2);
-    g.fillRect(0, 0, W, H);
-    g.drawImage(this.sky!, 0, 0);
+    const far = this.end(true, s.zones.far), near = this.end(false, s.zones.near), seat = (i: number) => pack(shade('#4a4f78', A.dim - 0.2 - i * 0.012));
+    g.d.fill(pack(shade('#3c4168', A.dim - 0.2)));
+    if (wall > 0) g.stamp(this.sky!, 0, 0);
     const bob = (n: number, k: number) => Math.abs(Math.sin(this.clock * (5 + s.hype * 4) + n)) * s.hype * 4 * k;
 
-    // the stands behind the end zone, back to front
-    for (let i = ROWS - 1; i >= 0; i--) {
-      const [back, z] = this.rowAt(i, t.big), d = deep + back, sc = this.scale(d, z), k = sc / FAN_DOTS, y = this.py(d, z);
-      if (y < -44 * k) continue;
-      const top = R(y - 4 * k);
-      g.fillStyle = shade('#4a4f78', A.dim - 0.2 - i * 0.012);
-      g.fillRect(0, top, W, Math.max(0, wall - top + 2));
-      const size = nearestSize(k), m = k / FAN_SIZES[size], pics = fans.row(i, size), w = pics[0].width * m;
+    // the stands behind the end zone, back to front; each row only down to where the next one starts
+    if (wall > 0) for (let i = ROWS - 1; i >= 0; i--) {
+      const [back, z] = this.rowAt(i, t.big), d = deep + back, sc = this.scale(d, z), k = sc / FAN_DOTS, y = this.py(d, z), size = nearestSize(k), m = k / FAN_SIZES[size];
+      if (y < -30 * k) continue;
+      const nx = i ? this.rowAt(i - 1, t.big) : null, foot = nx ? R(this.py(deep + nx[0], nx[1])) + 2 : wall, top = R(y - 4 * k);
+      g.rect(0, top, W, Math.max(1, foot - top), seat(i));
+      const pics = fans.rows[i][size], w = pics[0].w * m;
       pics.forEach((p, n) => {
         const Y = R(y - 20 * k - bob(n * 1.7 + i * 1.3, k));
-        for (let X = this.px(-90 + (i % 3) * 2, d, z); X < W; X += w) if (X > -w) g.drawImage(p, R(X), Y, R(w), R(FAN_CELL * m));
+        for (let X = this.px(-90 + (i % 3) * 2, d, z); X < W; X += w) if (X > -w) g.scaled(p, R(X), Y, m, foot);
       });
       if (t.big && i === 9) { // the club level between the decks, its suites lit
-        const h = R(2.3 * sc);
-        g.fillStyle = shade('#232848', A.dim * 0.4); g.fillRect(0, R(y) + 2, W, h);
-        g.fillStyle = t.light === 'day' ? '#8fb4d8' : '#ffd98a';
-        for (let X = this.px(-90, d, z); X < W; X += 3.4 * sc) g.fillRect(R(X), R(y + h * 0.35), R(2.5 * sc), Math.max(1, R(h * 0.36)));
+        const h = R(2.3 * sc), glass = pack(t.light === 'day' ? '#8fb4d8' : '#ffd98a');
+        g.rect(0, R(y) + 2, W, h, pack(shade('#232848', A.dim * 0.4)));
+        for (let X = this.px(-90, d, z); X < W; X += 3.4 * sc) if (X > -4 * sc) g.rect(R(X), R(y + h * 0.35), R(2.5 * sc), Math.max(1, R(h * 0.36)), glass);
       }
     }
 
@@ -372,19 +528,22 @@ export class Stage {
     for (let Y = Math.max(0, wall); Y < H; Y++) {
       const q = (H * LOW - Y) / F, dx = (q * BACK) / (SN - q * CS), depth = BACK + dx * CS, k = F / depth, along = (F * SN * BACK) / (depth * depth);
       const yard = s.ballOn + cam.d + dx, st = yard >= 100 ? far : yard < 0 ? near : this.field!;
-      const z = st.sizes[along > 6.5 ? 0 : along > 3.2 ? 1 : along > 1.7 ? 2 : 3], w = W / k;
-      g.drawImage(z.c, (44 + cam.u - w / 2) * z.across, clamp(Math.floor((st.to - yard) * z.along), 0, z.c.height - 1), w * z.across, 1, 0, Y, W, 1);
+      const z = st.sizes[along > 6.5 ? 0 : along > 3.2 ? 1 : along > 1.7 ? 2 : 3], src = z.p.d;
+      const row = (clamp(Math.floor((st.to - yard) * z.along), 0, z.p.h - 1) * z.p.w) | 0, step = z.across / k, at = (HALF + cam.u) * z.across - (W / 2) * step + step / 2;
+      const x0 = Math.max(0, Math.ceil(-at / step)), x1 = Math.min(W, Math.floor((z.p.w - at) / step));
+      const dv = R(step * 65536) | 0, o = Y * W, out = g.d;
+      for (let x = x0, v = R((at + x0 * step) * 65536) | 0; x < x1; x++, v = (v + dv) | 0) out[o + x] = src[row + (v >> 16)];
     }
     // the yard lines, then the line of scrimmage and the line to gain
-    const line = (yard: number, wide: number, color: string) => {
+    const line = (yard: number, wide: number, color: number) => {
       const d = yard - s.ballOn, y = this.py(d); if (y < wall || y > H + 4) return;
       const h = Math.max(this.py(d - wide / 2) - this.py(d + wide / 2), 0), x0 = R(this.px(-SIDE, d)), x1 = R(this.px(SIDE, d));
-      g.globalAlpha = clamp(h * 1.15, 0.42, 1); g.fillStyle = color; g.fillRect(x0, R(y - h / 2), x1 - x0, Math.max(1, R(h))); g.globalAlpha = 1;
+      g.mix(x0, R(y - h / 2), x1 - x0, Math.max(1, R(h)), color, clamp(h * 1.15, 0.42, 1));
     };
-    for (let y = 0; y <= 100; y += 5) line(y, y % 100 ? 0.28 : 0.5, '#fbf8ef');
+    for (let y = 0; y <= 100; y += 5) line(y, y % 100 ? 0.28 : 0.5, WHITE);
     if (s.players || s.lineToGain < 100) {
-      line(s.ballOn, 0.36, '#3f8cff');
-      if (s.lineToGain < 100) line(s.lineToGain, 0.38, '#ffd83d');
+      line(s.ballOn, 0.36, pack('#3f8cff'));
+      if (s.lineToGain < 100) line(s.lineToGain, 0.38, pack('#ffd83d'));
     }
 
     // the wall and its signs
@@ -392,36 +551,34 @@ export class Stage {
     if (wall > 0) {
       for (let i = 0; i < 6; i++) {
         const a = R(this.px(-39 + i * 13, deep)), b = R(this.px(-26 + i * 13, deep)), [bg, ink] = pads[i % pads.length], sign = t.signs[i % t.signs.length];
-        g.fillStyle = shade(bg, A.dim * 0.6); g.fillRect(a, wall - h, b - a, h);
-        if (h >= 8 && (sign.length * 6 - 1) * u < b - a - 4) letters(g, sign, (a + b) / 2, wall - h + (h - 7 * u) / 2, u, shade(ink, A.dim * 0.4));
+        g.rect(a, wall - h, b - a, h, pack(shade(bg, A.dim * 0.6)));
+        if (h >= 8 && (sign.length * 6 - 1) * u < b - a - 4) letters(g, sign, (a + b) / 2, wall - h + (h - 7 * u) / 2, u, pack(shade(ink, A.dim * 0.4)));
       }
-      g.fillStyle = shade(pads[0][0], 0.3 + A.dim * 0.4); g.fillRect(0, wall - h, W, Math.max(1, R(h / 9)));
-      g.fillStyle = shade('#172a63', A.dim); g.fillRect(0, wall - 2, W, 3);
+      g.rect(0, wall - h, W, Math.max(1, R(h / 9)), pack(shade(pads[0][0], 0.3 + A.dim * 0.4)));
+      g.rect(0, wall - 2, W, 3, pack(shade('#172a63', A.dim)));
     }
     for (const side of [-1, 1]) this.stand(g, s, side, deep, bob);
   }
 
   /** The stands along a sideline, running away from us. */
-  private stand(g: CanvasRenderingContext2D, s: Shot, side: number, deep: number, bob: (n: number, k: number) => number): void {
-    const { W } = this, t = s.theme, A = AIR[t.light], sheet = this.fans!.singles, from = this.cam.d - 6, wallU = WALL_U * side, pad = signColors(t)[0][0];
-    const face = (u: number, z0: number, z1: number, f: string) => {
-      g.fillStyle = f; g.beginPath();
-      [[deep, z0], [from, z0], [from, z1], [deep, z1]].forEach(([d, z], i) => { const x = R(this.px(u, d, z)), y = R(this.py(d, z)); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
-      g.fill();
-    };
+  private stand(g: Px, s: Shot, side: number, deep: number, bob: (n: number, k: number) => number): void {
+    const { W } = this, t = s.theme, A = AIR[t.light], pics = this.fans!.singles, from = this.cam.d - 6, wallU = WALL_U * side, pad = signColors(t)[0][0];
+    const face = (u: number, z0: number, z1: number, f: string) => g.quad([deep, z0, from, z0, from, z1, deep, z1].flatMap((d, i, a) => (i & 1 ? [] : [this.px(u, d, a[i + 1]), this.py(d, a[i + 1])])), pack(f));
+    const { cam, H } = this, F = this.f * cam.zoom, mid = H * LOW, A1 = (mid + 16) / F;
     for (let r = ROWS - 1; r >= 0; r--) {
-      const [back, z] = this.rowAt(r, t.big), u = wallU + side * (0.2 + back * 1.06), out = (d: number) => { const X = this.px(u, d, z); return X < -20 || X > W + 20; };
-      if (out(deep)) continue; // even its far end is off the picture
-      face(u, 0, z + 0.6, shade('#4a4f78', A.dim - 0.2 - r * 0.012));
-      for (let d = deep - 0.5, i = r * 5; d > from; i++) {
-        const k = this.scale(d, z) / FAN_DOTS;
-        if (out(d)) break; // from here on they are all behind the edge
-        const X = this.px(u, d, z), Y = this.py(d, z);
-        if (Y > -16) {
-          const size = nearestSize(k), m = k / FAN_SIZES[size], c = (i * 7 + r * 3) % 14, w = FAN_CELL * m;
-          g.drawImage(sheet.canvas, c * FAN_CELL, size * FAN_CELL, FAN_CELL, FAN_CELL, R(X - 20 * m), R(Y - 18 * m - bob(i * 1.3, k)), R(w), R(w));
-        }
-        d -= Math.max(1.15, 1.05 / k);
+      const [back, z] = this.rowAt(r, t.big), u = wallU + side * (0.2 + back * 1.06), far = this.px(u, deep, z);
+      if (far < -20 || far > W + 20) continue; // even its far end is off the picture
+      face(u, z - (t.big && r === 9 ? 6.5 : 3.6), z + 0.6, shade('#4a4f78', A.dim - 0.2 - r * 0.012)); // (the rows in front hide the rest)
+      // every fan has his seat; far away only every second one is drawn. Start at the first one below the top of the picture.
+      const top = cam.d + (A1 * (BACK - z * SN) - z * CS) / (SN - A1 * CS);
+      for (let i = Math.max(0, Math.ceil((deep - 0.5 - top) / 1.2)); ; ) {
+        const d = deep - 0.5 - i * 1.2;
+        if (d < from) break;
+        const dd = d - cam.d, sc = F / (BACK + dd * CS - z * SN), X = W / 2 + (u - cam.u) * sc, k = sc / FAN_DOTS;
+        if (X < -20 || X > W + 20) break; // from here on they are all behind the edge
+        const size = nearestSize(k), m = k / FAN_SIZES[size], n = i + r * 5;
+        if (k > 0.56 || !(i & 1)) g.scaled(pics[size][(n * 7 + r * 3) % 14], R(X - 20 * m), R(mid - (dd * SN + z * CS) * sc - 18 * m - bob(n * 1.3, k)), m);
+        i += k > 0.56 || i & 1 ? 1 : 2;
       }
     }
     face(wallU, 0, WALL_Z, shade(pad, A.dim * 0.6));
@@ -429,51 +586,48 @@ export class Stage {
   }
 
   /** What lies on the grass: routes, rings, the landing oval, the CPU QB's eyes. */
-  private marks(g: CanvasRenderingContext2D, s: Shot): void {
+  private marks(s: Shot): void {
     const { sim } = s, before = sim.phase === 'presnap', live = sim.phase === 'live';
     if (s.onOffense && (before || live)) {
-      const fade = before ? 1 : 1 - ease(sim.t / 1.1);
-      if (fade > 0.02) for (const r of sim.receivers) this.route(g, r, fade * 0.95);
-      for (const r of sim.receivers) this.ring(g, uOf(r.x), dOf(r.y), 1.15, 1.15, r.color);
+      const seen = before ? 0.95 : lerp(0.95, 0.34, ease(sim.t / 1.1)); // they stay, faintly, so you can lead your man
+      for (const r of sim.receivers) this.route(r, seen);
+      for (const r of sim.receivers) this.ring(uOf(r.x), dOf(r.y), 1.15, 1.15, pack(r.color));
     }
     const me = s.onOffense ? null : sim.user;
-    if (me) this.ring(g, uOf(me.x), dOf(me.y), 1.3, 1.3, '#ffe14a');
+    if (me) this.ring(uOf(me.x), dOf(me.y), 1.3, 1.3, YELLOW);
     if (s.aim) {
-      const a = s.aim, u = uOf(a.to.x), d = dOf(a.to.y), q = sim.qb, dir = Math.atan2(uOf(q.x) - u, dOf(q.y) - d), c = a.pressured ? '#ff9a3c' : '#ffe14a';
-      this.ring(g, u, d, a.lat / YD, a.along / YD, c, dir, 0.5);
-      this.ring(g, u, d, Math.max(0.5, (a.lat / YD) * a.inner), Math.max(0.5, (a.along / YD) * a.inner), c, dir);
-    } else if (s.onOffense && sim.phase === 'air' && sim.ball) this.ring(g, uOf(sim.ball.aim.x), dOf(sim.ball.aim.y), 1.6, 1.6, '#ffffff');
+      const a = s.aim, u = uOf(a.to.x), d = dOf(a.to.y), q = sim.qb, dir = Math.atan2(uOf(q.x) - u, dOf(q.y) - d), c = a.pressured ? ORANGE : YELLOW;
+      this.ring(u, d, Math.max(0.9, a.lat / YD), Math.max(0.9, a.along / YD), c, dir, Math.min(a.lat, a.along) * a.inner > 0.8 * YD ? 0.5 : 1);
+      if (Math.min(a.lat, a.along) * a.inner > 0.8 * YD) this.ring(u, d, (a.lat / YD) * a.inner, (a.along / YD) * a.inner, c, dir);
+      else this.spot(u, d, c, 1);
+    } else if (s.onOffense && sim.phase === 'air' && sim.ball) this.ring(uOf(sim.ball.aim.x), dOf(sim.ball.aim.y), 1.6, 1.6, pack('#ffffff'));
     if (s.eyes && live) { // where he's looking: dots on the grass, orange when he's about to let go
-      const u = uOf(sim.qb.x), d = dOf(sim.qb.y), du = Math.cos(s.eyes.angle), dd = -Math.sin(s.eyes.angle), f = s.eyes.hot ? '#ff9a3c' : '#ffe14a';
-      for (let i = 2; i < 10; i += s.eyes.hot ? 0.5 : 1) this.spot(g, u + du * i, d + dd * i, f, 1);
-      for (const w of [-1, 1]) for (let k = 0.5; k <= 1.6; k += 0.5) this.spot(g, u + du * (10 - k) - dd * w * k, d + dd * (10 - k) + du * w * k, f, 1);
+      const u = uOf(sim.qb.x), d = dOf(sim.qb.y), du = Math.cos(s.eyes.angle), dd = -Math.sin(s.eyes.angle), f = s.eyes.hot ? ORANGE : YELLOW;
+      for (let i = 2; i < 10; i += s.eyes.hot ? 0.5 : 1) this.spot(u + du * i, d + dd * i, f, 1);
+      for (const w of [-1, 1]) for (let k = 0.5; k <= 1.6; k += 0.5) this.spot(u + du * (10 - k) - dd * w * k, d + dd * (10 - k) + du * w * k, f, 1);
     }
   }
 
-  private spot(g: CanvasRenderingContext2D, u: number, d: number, f: string, r: number): void {
+  private spot(u: number, d: number, f: number, r: number): void {
     const X = R(this.px(u, d)), Y = R(this.py(d));
-    g.fillStyle = INK; g.fillRect(X - r - 1, Y - r, r * 2 + 3, r * 2 + 2);
-    g.fillStyle = f; g.fillRect(X - r, Y - r + 1, r * 2 + 1, r * 2);
+    this.scr.rect(X - r - 1, Y - r, r * 2 + 3, r * 2 + 2, EDGE);
+    this.scr.rect(X - r, Y - r + 1, r * 2 + 1, r * 2, f);
   }
 
   /** A dotted ring on the grass: ru yards across, rd yards along (turned by dir). */
-  private ring(g: CanvasRenderingContext2D, u: number, d: number, ru: number, rd: number, f: string, dir = 0, alpha = 1): void {
+  private ring(u: number, d: number, ru: number, rd: number, f: number, dir = 0, alpha = 1): void {
     const s = this.scale(d), n = clamp(R((ru + rd) * s * 0.42), 14, 64), sn = Math.sin(dir), cs = Math.cos(dir);
-    g.globalAlpha = alpha;
     for (const q of [2, 0]) {
-      g.fillStyle = q ? INK : f;
       for (let i = 0; i < n; i++) {
         const a = (i / n) * TAU, x = Math.cos(a) * ru, y = Math.sin(a) * rd, U = u + x * cs + y * sn, D = d - x * sn + y * cs;
-        g.fillRect(R(this.px(U, D)) - 1 - q / 2, R(this.py(D)) - 1 - q / 2, 2 + q, 2 + q);
+        this.scr.mix(R(this.px(U, D)) - 1 - q / 2, R(this.py(D)) - 1 - q / 2, 2 + q, 2 + q, q ? EDGE : f, alpha);
       }
     }
-    g.globalAlpha = 1;
   }
 
-  private route(g: CanvasRenderingContext2D, r: Actor, alpha: number): void {
+  private route(r: Actor, alpha: number): void {
     let x = r.x, y = r.y, X0 = this.px(uOf(x), dOf(y)), Y0 = this.py(dOf(y));
-    g.globalAlpha = alpha;
-    const pts = r.path.slice(r.leg);
+    const pts = r.path.slice(r.leg), f = pack(r.color);
     pts.forEach((q, i) => {
       const n = Math.max(1, Math.ceil(Math.hypot(q.x - x, q.y - y) / 1.2));
       for (let k = 1; k <= n; k++) {
@@ -481,167 +635,145 @@ export class Stage {
         const last = i === pts.length - 1 && k === n;
         if (!last && Math.hypot(X - X0, Y - Y0) < 7) continue;
         const w = last ? 2 : 1;
-        g.fillStyle = INK; g.fillRect(R(X) - w - 1, R(Y) - w, w * 2 + 3, w * 2 + 2);
-        g.fillStyle = r.color; g.fillRect(R(X) - w, R(Y) - w + 1, w * 2 + 1, w * 2);
+        this.scr.mix(R(X) - w - 1, R(Y) - w, w * 2 + 3, w * 2 + 2, EDGE, alpha);
+        this.scr.mix(R(X) - w, R(Y) - w + 1, w * 2 + 1, w * 2, f, alpha);
         X0 = X; Y0 = Y;
       }
       x = q.x; y = q.y;
     });
-    g.globalAlpha = 1;
   }
 
   /** The ball's path from the QB's hand: height in yards, f of the way there. */
   private arc(from: Vec, to: Vec, end: number, f: number): [number, number, number] {
-    const yd = Math.hypot(to.x - from.x, to.y - from.y) / YD, peak = clamp(yd * 0.155, 0.35, 8);
+    const yd = dist(from, to) / YD, peak = clamp(yd * 0.155, 0.35, 8);
     return [lerp(uOf(from.x) + 0.6, uOf(to.x), f), lerp(dOf(from.y), dOf(to.y), f), lerp(HAND, end, f) + 4 * peak * f * (1 - f)];
   }
 
-  private arcDots(g: CanvasRenderingContext2D, s: Shot): void {
-    const q = s.sim.qb, a = s.aim!, from = { x: q.x, y: q.y - 3 }, n = clamp(R(Math.hypot(a.to.x - q.x, a.to.y - q.y) / YD / 1.4), 6, 24), march = (this.clock * 2) % 1;
+  private arcDots(s: Shot): void {
+    const q = s.sim.qb, a = s.aim!, from = { x: q.x, y: q.y - 3 }, n = clamp(R(dist(a.to, q) / YD / 1.4), 6, 24), march = (this.clock * 2) % 1;
     for (let i = 1; i < n; i++) {
       const [u, d, z] = this.arc(from, a.to, 0.3, (i + march) / n), X = R(this.px(u, d, z)), Y = R(this.py(d, z));
-      g.fillStyle = INK; g.fillRect(X - 2, Y - 2, 5, 5);
-      g.fillStyle = '#ffe14a'; g.fillRect(X - 1, Y - 1, 3, 3);
+      this.scr.rect(X - 2, Y - 2, 5, 5, EDGE);
+      this.scr.rect(X - 1, Y - 1, 3, 3, YELLOW);
     }
   }
 
-  private shadow(g: CanvasRenderingContext2D, u: number, d: number, w: number): void {
+  private shadow(u: number, d: number, w: number): void {
     const X = R(this.px(u, d)), Y = R(this.py(d)), h = Math.max(1, R(w * 0.36));
-    g.fillStyle = 'rgba(20,40,50,0.32)';
-    for (let j = -h; j <= h; j++) { const q = R(w * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); g.fillRect(X - q + 2, Y + j, q * 2, 1); }
+    for (let j = -h; j <= h; j++) { const q = R(w * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - q + 2, Y + j, q * 2, 1, SHADE, 0.32); }
   }
 
   /** The 22 players and the ball. */
-  private cast(g: CanvasRenderingContext2D, s: Shot, jobs: [number, () => void][]): void {
-    const { sim } = s, seen: { p: Actor; m: Body; k: number }[] = [];
+  private cast(s: Shot, jobs: [number, () => void][]): void {
+    const { sim } = s, hot = [this.who, sim.carrier, sim.ball?.carrier, sim.phase === 'done' ? null : sim.qb];
     for (const p of sim.actors) {
-      const m = this.bodies.get(p)!, k = this.scale(m.d) * TALL, X = this.px(m.u, m.d), Y = this.py(m.d);
-      if (Y < -50 || Y > this.H + 90 || X < -50 || X > this.W + 50) continue;
-      seen.push({ p, m, k });
-      this.shadow(g, m.u, m.d, (m.look.big ? 15 : 12) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
-    }
-    for (const { m, k } of seen) { // half of them get a new drawing each frame
-      if (m.drawn && (m.cell + this.tick) & 1 && !s.still) continue;
-      m.drawn = true;
-      const c = this.sheet.cells[m.cell];
-      c.ox = FOOT_X; c.oy = FOOT_Y;
-      drawBody(c, m.look, m.b, Math.min(k, 1), m.yaw, m.gaze, m.ball);
-    }
-    this.sheet.upload();
-    for (const { p, m, k } of seen) {
+      const m = this.bodies.get(p);
+      if (!m) continue;
+      const k = this.scale(m.d) * TALL, X = this.px(m.u, m.d), Y = this.py(m.d);
+      if (Y < -50 || Y > this.H + 90 || X < -50 || X > this.W + 50) { m.drawn = false; continue; }
+      this.shadow(m.u, m.d, (m.look.big ? 15 : 12) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
+      const c = this.cells[m.cell]; // whoever matters is drawn anew every frame, the others every second one
+      if (!m.drawn || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, 1), m.yaw, m.gaze, m.ball); }
       jobs.push([m.d, () => {
-        const X = R(this.px(m.u, m.d)), Y = R(this.py(m.d)) - R(m.z * this.scale(m.d));
-        this.sheet.draw(g, m.cell, X - FOOT_X, Y - FOOT_Y);
-        if (p.user && !s.onOffense) { // your man: a marker over his head
-          const y = Y - R(88 * k);
-          for (const [e, f] of [[1, INK], [0, C.yellow]] as const) { g.fillStyle = f; for (let i = 0; i < 4; i++) g.fillRect(X - 4 + i - e, y - 5 + i - e, 9 - i * 2 + e * 2, 1 + e * 2); }
-        }
+        this.scr.stamp(c, R(X), R(Y) - R(m.z * this.scale(m.d)));
+        if (!p.user || s.onOffense) return; // your man: a marker over his head
+        const y = R(Y) - R(88 * k), x = R(X);
+        for (const [e, f] of [[1, EDGE], [0, YELLOW]]) for (let i = 0; i < 4; i++) this.scr.rect(x - 4 + i - e, y - 5 + i - e, 9 - i * 2 + e * 2, 1 + e * 2, f);
       }]);
     }
     const b = this.ballAt(s);
-    if (b) jobs.push([b[1] - 0.05, () => this.ball(g, s, b)]);
+    if (b) jobs.push([b.d - 0.05, () => this.ball(s, b)]);
   }
 
-  /** The ball when nobody has it: on the grass, on its way back from the center, in the air, or bouncing. */
-  private ballAt(s: Shot): [number, number, number] | null {
-    const { sim } = s, bu = sim.ballX, b = sim.ball;
-    if (sim.phase === 'presnap') return [bu, -0.15, 0.2];
-    if (sim.phase === 'live' && !b) {
+  /** The ball when nobody has it: on the grass, on its way back from the center, in the air, or loose. */
+  private ballAt(s: Shot): Spot | null {
+    const { sim } = s, bu = sim.ballX, on = (u: number, d: number, z: number): Spot => ({ x: this.px(u, d, z), y: this.py(d, z), d, z });
+    if (sim.phase === 'presnap') return on(bu, -0.15, 0.2);
+    if (sim.phase === 'live' && !sim.ball) {
       if (sim.t >= 0.2 || sim.play.run === 'sneak') return null;
       const k = sim.t / 0.2;
-      return [lerp(bu, uOf(sim.qb.x), k), lerp(-0.5, dOf(sim.qb.y) + 0.4, k), 1.4];
+      return on(lerp(bu, uOf(sim.qb.x), k), lerp(-0.5, dOf(sim.qb.y) + 0.4, k), 1.4);
     }
-    if (!b || b.carrier) return null;
-    const end = this.jumpBall(sim) ? 3.3 : 2.1;
-    if (sim.phase === 'air') return this.arc(b.from, b.to, end, clamp(b.t / b.dur, 0, 1));
-    if (!this.loose) return null;
-    const t = this.clock - this.loose.at, fall = Math.sqrt(this.loose.from / 6), n = Math.hypot(b.to.x - b.from.x, b.to.y - b.from.y) || 1, on = 2.6 * (1 - Math.exp(-t * 1.8));
-    const z = t < fall ? this.loose.from - 6 * t * t : Math.abs(Math.sin((t - fall) * 7)) * 1 * Math.exp(-(t - fall) * 2.6);
-    return [uOf(b.to.x) + ((b.to.x - b.from.x) / n) * on, dOf(b.to.y) - ((b.to.y - b.from.y) / n) * on, z + 0.2];
+    if (sim.phase === 'air') return this.last;
+    const m = sim.ball?.carrier && this.had === sim.ball.carrier ? this.bodies.get(this.had) : null, left = m ? this.slipping() : 0;
+    if (m && left > 0) { const h = this.hands(m), k = this.scale(h.d) * left; return { ...h, x: h.x + this.slip.x * k, y: h.y + this.slip.y * k }; }
+    return this.loose && on(this.loose.u, this.loose.d, this.loose.z);
   }
 
-  private ball(g: CanvasRenderingContext2D, s: Shot, [u, d, z]: [number, number, number]): void {
-    const { sim } = s, k = this.scale(d, z), X = this.px(u, d, z), Y = this.py(d, z), fly = sim.phase === 'air' && !!sim.ball;
-    if (z > 0.3) { g.fillStyle = 'rgba(20,40,50,0.42)'; g.fillRect(R(this.px(u, d)) - 4, R(this.py(d)) - 1, 8, 3); }
-    let angle = 0.2 + (this.loose ? (this.clock - this.loose.at) * 9 * Math.exp(-(this.clock - this.loose.at)) : 0);
-    if (fly) {
-      const b = sim.ball!, end = this.jumpBall(sim) ? 3.3 : 2.1, f = clamp(b.t / b.dur, 0, 1), n = this.arc(b.from, b.to, end, Math.min(1, f + 0.03));
-      angle = Math.atan2(Y - this.py(n[1], n[2]), this.px(...n) - X);
+  private ball(s: Shot, b: Spot): void {
+    const { sim } = s, { scr } = this, k = this.scale(b.d, b.z), c = this.ballPx, t = sim.phase === 'air' ? sim.ball : null;
+    { const w = clamp(R(k * 0.42) - R(b.z * 0.3), 2, 6), y = R(this.py(b.d)); scr.mix(R(b.x) - w, y - 1, w * 2, 3, SHADE, 0.45); } // right under it: how high it is
+    let angle = this.loose ? this.loose.angle : 0.2;
+    if (t) {
+      const f = clamp(t.t / t.dur, 0, 1), n = this.flight(t, Math.min(1, f + 0.03)), was = f > 0.97 ? this.flight(t, f - 0.03) : b;
+      angle = f > 0.97 ? Math.atan2(was.y - b.y, b.x - was.x) : Math.atan2(b.y - n.y, n.x - b.x);
       for (let i = 1; i < 10; i++) { // a fading trail
         const q = f - i * 0.028; if (q < 0) break;
-        const p = this.arc(b.from, b.to, end, q), w = Math.max(1, 5 - (i >> 1));
-        g.fillStyle = `rgba(255,250,235,${0.55 - i * 0.055})`;
-        g.fillRect(R(this.px(...p)) - (w >> 1), R(this.py(p[1], p[2])) - (w >> 1), w, w);
+        const p = this.flight(t, q), w = Math.max(1, 5 - (i >> 1));
+        scr.mix(R(p.x) - (w >> 1), R(p.y) - (w >> 1), w, w, PALE, 0.55 - i * 0.055);
       }
     }
-    const c = this.ballPx.cells[0];
-    c.ox = c.oy = 20;
     drawBall(c, clamp(k * 0.36, 3.4, 8), angle);
-    this.ballPx.upload();
-    this.ballPx.draw(g, 0, R(X) - 20, R(Y) - 20);
+    scr.stamp(c, R(b.x), R(b.y));
   }
 
   /** Teammates and opponents watching from the sidelines: you on the left. */
-  private sidelines(g: CanvasRenderingContext2D, s: Shot, jobs: [number, () => void][]): void {
-    const left = s.onOffense ? s.offKit : s.defKit, right = s.onOffense ? s.defKit : s.offKit, first = Math.ceil((s.ballOn + 3) / 3.7), key = `${this.themeKey}${s.onOffense}`;
-    if (key !== this.benchKey || !this.bench.length) {
-      this.benchKey = key;
+  private sidelines(s: Shot, jobs: [number, () => void][]): void {
+    const left = s.onOffense ? s.offKit : s.defKit, right = s.onOffense ? s.defKit : s.offKit, first = Math.ceil((s.ballOn + 3) / 3.7);
+    if (this.benchFor !== left || !this.bench.length) {
+      this.benchFor = left;
       this.bench = Array.from({ length: 16 }, (_, i) => {
         const pose: PoseName = i % 3 ? 'idle' : 'hips';
         const look = lookOf(`B${i}`, i % 4 === 0 ? 'ol' : ['wr', 'lb', 'db', 'te'][i % 4], i & 1 ? right : left);
-        return { u: (i & 1 ? 1 : -1) * (29.2 + ((i >> 1) % 2)), yard: 0, look, pose, b: [...POSES[pose]] };
+        return { u: (i & 1 ? 1 : -1) * (29.2 + ((i >> 1) % 2)), look, pose, b: [...POSES[pose]], k: 0 };
       });
-      this.tick = 0;
     }
     const cheer = s.sim.phase === 'done' && s.players && (s.party || s.sim.result === 'int');
     this.bench.forEach((m, i) => {
-      m.yard = (first + (i >> 1)) * 3.7 + (i % 3) * 0.4;
-      const d = m.yard - s.ballOn, mine = !(i & 1), up = cheer && mine === (s.party || !s.onOffense);
-      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 0.78);
-      if (m.yard > 108 || X < -30 || X > this.W + 30 || Y < -10 || Y > this.H + 60) return;
-      if (this.tick < 3 || (this.tick + i) % 8 === 0) {
-        const goal = POSES[up ? 'cheer' : m.pose], c = this.side.cells[i];
+      const yard = (first + (i >> 1)) * 3.7 + (i % 3) * 0.4, d = yard - s.ballOn, mine = !(i & 1), up = cheer && mine === (s.party || !s.onOffense);
+      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 0.78), c = this.side[i];
+      if (yard > 108 || X < -30 || X > this.W + 30 || Y < -10 || Y > this.H + 60) return;
+      if (Math.abs(k - m.k) > 0.03 || (this.tick + i) % 8 === 0) { // a new drawing now and then
+        const goal = POSES[up ? 'cheer' : m.pose], yaw = m.u < 0 ? 1.9 : -1.9;
         for (let n = 0; n < 16; n++) m.b[n] = lerp(m.b[n], goal[n] + (n ? 0 : Math.sin(this.clock * 3 + i) * 0.8), 0.6);
-        c.ox = 48; c.oy = 80;
-        drawBody(c, m.look, m.b, k, m.u < 0 ? 1.9 : -1.9, m.u < 0 ? 1.9 : -1.9, null);
+        drawBody(c, m.look, m.b, k, yaw, yaw, null);
+        m.k = k;
       }
       const hop = up ? Math.abs(Math.sin(this.clock * 7 + i)) * 0.5 : 0;
-      jobs.push([d, () => { this.shadow(g, m.u, d, 12 * k); this.side.draw(g, i, R(X) - 48, R(Y) - R(hop * this.scale(d)) - 80); }]);
+      jobs.push([d, () => { this.shadow(m.u, d, 12 * k); this.scr.stamp(c, R(X), R(Y) - R(hop * this.scale(d))); }]);
     });
-    if (this.tick < 3 || this.tick % 2 === 0) this.side.upload();
   }
 
-  private pylon(g: CanvasRenderingContext2D, u: number, d: number): void {
+  private pylon(u: number, d: number): void {
     const X = R(this.px(u, d)), Y = R(this.py(d)), s = this.scale(d), w = Math.max(2, R(0.42 * s)), h = Math.max(3, R(1.1 * s));
     if (Y < 0 || Y > this.H + h) return;
-    g.fillStyle = INK; g.fillRect(X - 1, Y - h - 1, w + 2, h + 2);
-    g.fillStyle = '#ff8a2e'; g.fillRect(X, Y - h, w, h);
-    g.fillStyle = '#ffb56b'; g.fillRect(X, Y - h, w >> 1, h);
+    this.scr.rect(X - 1, Y - h - 1, w + 2, h + 2, EDGE);
+    this.scr.rect(X, Y - h, w, h, pack('#ff8a2e'));
+    this.scr.rect(X, Y - h, w >> 1, h, pack('#ffb56b'));
   }
 
-  private goalpost(g: CanvasRenderingContext2D, d: number): void {
+  private goalpost(d: number): void {
     const P = (u: number, z: number) => [R(this.px(u, d, z)), R(this.py(d, z))], w = Math.max(1, R(this.scale(d) * 0.17));
     const parts = [[P(0, 3.4), P(0, 0)], [P(-3.1, 3.4), P(3.1, 3.4)], [P(-3.1, 13), P(-3.1, 3.4)], [P(3.1, 13), P(3.1, 3.4)]];
     if (P(0, 0)[1] < 0) return;
     // (the uprights lean out with the lens: a straight bar from the crossbar up looks right at this size)
     for (const p of parts.slice(2)) p[0][0] = p[1][0];
-    for (const [o, f] of [[w + 1, INK], [w, '#ffcb2e']] as const) for (const [a, b] of parts) { g.fillStyle = f; g.fillRect(a[0] - o + 1, a[1] - o + 1, b[0] - a[0] + o * 2 - 1, b[1] - a[1] + o * 2 - 1); }
-    g.fillStyle = '#fff0a8';
-    for (const [a, b] of parts) g.fillRect(a[0], a[1], Math.max(1, b[0] - a[0]), Math.max(1, b[1] - a[1]));
+    for (const [o, f] of [[w + 1, EDGE], [w, pack('#ffcb2e')]]) for (const [a, b] of parts) this.scr.rect(a[0] - o + 1, a[1] - o + 1, b[0] - a[0] + o * 2 - 1, b[1] - a[1] + o * 2 - 1, f);
+    for (const [a, b] of parts) this.scr.rect(a[0], a[1], Math.max(1, b[0] - a[0]), Math.max(1, b[1] - a[1]), pack('#fff0a8'));
   }
 
   private partyAt = -1;
-  private confetti(g: CanvasRenderingContext2D, s: Shot): void {
+  private confetti(s: Shot): void {
     if (this.partyAt < 0) this.partyAt = this.clock;
-    const k = this.clock - this.partyAt, r = rng(3), cols = [s.theme.home[0], '#ffcb2e', '#ffffff', '#ff7d6b', '#7be08a'];
+    const k = this.clock - this.partyAt, r = rng(3), cols = [s.theme.home[0], '#ffcb2e', '#ffffff', '#ff7d6b', '#7be08a'].map(pack);
     for (let i = 0; i < 90; i++) {
       const x = r() * this.W + Math.sin(k * 3 + i) * 8, y = -20 - r() * this.H * 0.5 + k * (110 + r() * 60);
-      g.fillStyle = cols[i % 5]; g.fillRect(R(x), R(y), 3, Math.abs(Math.sin(k * 7 + i)) > 0.5 ? 4 : 2);
+      this.scr.rect(R(x), R(y), 3, Math.abs(Math.sin(k * 7 + i)) > 0.5 ? 4 : 2, cols[i % 5]);
     }
   }
 }
 
-const nearestSize = (k: number): number => { let best = 0; FAN_SIZES.forEach((f, i) => { if (Math.abs(f - k) < Math.abs(FAN_SIZES[best] - k)) best = i; }); return best; };
+const nearestSize = (k: number): number => { let best = 0; for (let i = 1; i < FAN_SIZES.length; i++) if (Math.abs(FAN_SIZES[i] - k) < Math.abs(FAN_SIZES[best] - k)) best = i; return best; };
 
 /** The wall's pads: background and lettering, in the home colours. */
 function signColors(t: Theme): [string, string][] {
