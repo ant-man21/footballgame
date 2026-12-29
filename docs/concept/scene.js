@@ -233,7 +233,7 @@ class Scene {
     if (t < CATCH) { plate(mid - 26, y + h + 4, 52, 13, '#24408f'); text(g, '3RD & 8', mid, y + h + 7, 1, '#ffe14a', { align: 'center' }); }
     if (tall && t > 2.3 && t < THROW) { text(g, 'DRAG TO THE SPOT', mid, v.h * 0.885, 2, '#fff6e9', { ...E, align: 'center' }); text(g, 'LET GO TO THROW', mid, v.h * 0.885 + 22, 2, '#ffe14a', { ...E, align: 'center' }); }
     if (t > SCORE + 0.1) {
-      const k = t - SCORE - 0.1, r = rng(3), pop = k < 0.12 ? 0.5 : k < 0.2 ? 1.25 : 1, U = Math.max(2, Math.round((W / (tall ? 68 : 100)) * pop)), Y = tall ? v.h * 0.235 : v.h * 0.2;
+      const k = t - SCORE - 0.1, r = rng(3), pop = k < 0.12 ? 0.5 : k < 0.2 ? 1.25 : 1, U = Math.max(2, Math.round((W / (tall ? 68 : 100)) * pop)), Y = v.h * (tall ? 0.235 : this.corner ? 0.165 : 0.2);
       for (let i = 0; i < 90; i++) { const x = r() * W + Math.sin(k * 3 + i) * 8, q = -20 - r() * v.h * 0.5 + k * (110 + r() * 60), f = ['#ffcb2e', '#2f7fe8', '#ffffff', '#ff7d6b', '#7be08a'][i % 5]; g.fillStyle = f; g.fillRect(Math.round(x), Math.round(q), 3, Math.abs(Math.sin(k * 7 + i)) > 0.5 ? 4 : 2); }
       text(g, 'TOUCHDOWN!', W / 2, Y, U, '#ffcb2e', { align: 'center', edge: INK, lit: '#fff0a0' });
     }

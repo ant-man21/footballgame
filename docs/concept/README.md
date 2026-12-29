@@ -8,14 +8,19 @@ The players are drawn like those in the volleyball game (`beachvball`): small, a
 |---|---|
 | `art.js` | Pixel buffer, pixel letters, the players from the side |
 | `scene.js` | Sideline view: stadium, field, one scripted play |
-| `top.js` | View from above, behind the quarterback: small players from the back, front and side |
-| `now-*.png` | The game as it looked when this was made, to compare |
+| `madden.js` | Play view: low behind the quarterback. The sideline players with a 3D skeleton (`turned()`), so they can face any way |
+| `now-sideways.png` | The game as it looked when this was made, to compare |
+
+The picture is always sideways. On a phone held upright the page turns it a quarter, so turning the phone fills the screen even with the phone's rotation locked.
 
 ## What the owner said
 - Large cartoon characters with angry faces: "they look demonic". Turned down.
-- Sideline view: "looks awesome", but playing needs a top-down view "for visibility".
+- Sideline view: "looks awesome", and the nicest art, but hard to play from.
+- View from above with its own, chunkier players: "a little rushed and just fatter". Turned down and removed (it's in this branch's history).
+- "The Madden angle is what we need for a real football game."
+- Players could be made to hold the phone sideways.
 - Keep the sideline view for the flavor part, such as halftime shows.
 
 ## So
-- **Playing**: from above (`top.js`). Not yet seen by the owner when this was written.
+- **Playing**: the Madden angle with the sideline players, phone sideways (`madden.js`). Not yet seen by the owner when this was written.
 - **Halftime shows and other flavor**: the sideline view (`scene.js`).

@@ -190,4 +190,4 @@ effects:
 - Saving a game in progress (closing the app mid-game replays the week).
 
 ## New look (concept only)
-`docs/concept/` holds an animated mock-up in the pixel style of the owner's volleyball and fish games: a view from above for playing, and a sideline view the owner wants to keep for flavor such as halftime shows. None of it is in the game yet; its README says what was liked and turned down.
+`docs/concept/` holds an animated mock-up in the pixel style of the owner's volleyball and fish games: a Madden-style view from behind the quarterback for playing (phone held sideways), and a sideline view the owner wants to keep for flavor such as halftime shows. None of it is in the game yet; its README says what was liked and turned down.
