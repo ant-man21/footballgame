@@ -129,7 +129,13 @@ export interface Ball {
   dur: number;
   t: number;
   carrier: Actor | null;
+  dice?: [number, number]; // rolled at the throw, so the picture can see a catch or a break-up coming
 }
+
+/** Who gets the ball where it comes down: the nearest receiver and defender who can reach it, and how that ends. */
+export interface Contest { result: Result; off: Actor | null; def: Actor | null; offD: number; defD: number }
+/** Why a pass wasn't caught. yds: how far it was from the man it was thrown to. */
+export interface Miss { kind: 'broken' | 'dropped' | 'covered' | 'over' | 'short' | 'ahead' | 'behind' | 'wide' | 'nobody' | 'out'; yds: number; text: string }
 
 function gauss(): number {
   return Math.sqrt(-2 * Math.log(1 - Math.random() * 0.999)) * Math.cos(Math.random() * Math.PI * 2);
@@ -178,7 +184,8 @@ export class Sim {
   speedFactor = 1; // game speed setting: scales the whole simulation together
   catchBias = 0; // difficulty: nudges contested catches toward (or away from) the receiver
   shell: Shell = 'one'; // what the safeties showed before the snap
-  lastContest: { off: number | null; def: number | null; outcome: Result } | null = null;
+  landed: Contest | null = null; // how the ball's landing was decided
+  miss: Miss | null = null; // an incompletion: why
   goalY = -1e9; // pixel y of the goal line we're attacking
   get endLineY() { return this.goalY - 10 * YD; }
   screenTarget: Actor | null = null; // the receiver a screen is for (blockers set up in front of him)
@@ -562,9 +569,10 @@ export class Sim {
       to = { x: aim.x + u.x * a * along - u.y * b * lat, y: aim.y + u.y * a * along + u.x * b * lat };
     }
     to.x = clamp(to.x, FIELD_LEFT, FIELD_RIGHT);
-    this.ball = { aim, from, to, ...flightFor(from, to, this.zip), t: 0, carrier: null };
+    this.ball = { aim, from, to, ...flightFor(from, to, this.zip), t: 0, carrier: null, dice: [Math.random(), Math.random()] };
     this.phase = 'air';
     this.airT = 0;
+    this.landed = this.miss = null;
     this.intended = null;
     // who he threw to: the receiver whose route takes him nearest the aim point when the ball gets there
     let best: Actor | null = null, bestD = 6 * YD;
@@ -955,48 +963,70 @@ export class Sim {
     const pos = this.ballGround();
     // The catch is decided where the ball comes down: whoever is at the spot
     // when it gets there. (Defenders jump routes by breaking to that spot.)
-    if (s >= 1) {
-      // past the end line it's out of the back of the end zone: nobody can come down with it in bounds
-      if (pos.y < this.endLineY) { this.finish('inc', this.qb.y); return; }
-      // nearest receiver and nearest defender who can reach the ball
-      const defReach = defenderReach(dist(ball.from, ball.to));
-      const reachOf = (p: Actor) => p.team === 'off' ? CATCH_RADIUS * clamp(1 + this.rd(p, 'hnd') * 0.006, 0.85, 1.15) : defReach;
-      const nearest = (team: Team) => {
-        let best: Actor | null = null, bestD = Infinity;
-        for (const p of this.actors) {
-          if (p.team !== team) continue;
-          const eligible = team === 'off' ? p.job === 'route' : (p.user || p.job === 'man' || p.job === 'zone') && !this.held(p);
-          const d = dist(p, pos);
-          if (eligible && d <= reachOf(p) && d < bestD) { best = p; bestD = d; }
-        }
-        return { p: best, d: bestD };
-      };
-      // the receiver it was thrown to has the right of way (a go route running past doesn't take an out away)
-      const it = this.intended, itD = it ? dist(it, pos) : Infinity;
-      const o = it && itD <= reachOf(it) ? { p: it, d: itD } : nearest('off'), d = nearest('def');
-      let outcome: Result | null = null;
-      const roll = Math.random();
-      if (o.p && !d.p) outcome = 'catch';
-      else if (d.p && !o.p) outcome = roll < 0.12 * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8) ? 'int' : 'inc'; // defenders drop plenty
-      else if (o.p && d.p) {
-        // Contested: the closer the receiver is to the ball than the defender
-        // (edge, px), the likelier the catch; the longer the ball hangs, the
-        // more time the defender has to play it.
-        const edge = d.d - o.d;
-        const hang = clamp(1.45 - dist(ball.from, ball.to) / 150, 0.4, 1.2); // quick throws favour the receiver
-        const pCatch = clamp(0.55 + edge * 0.06, 0.12, 0.85) * hang + this.catchBias
-          + this.rd(o.p, 'hnd') * 0.004 - this.rd(d.p, 'cov') * 0.002;
-        const pInt = clamp(0.02 + Math.max(0, -edge) * 0.02, 0.02, 0.12) * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8)
-          * clamp(1 - this.rd(this.qb, 'dec') * 0.02, 0.6, 1.4); // a QB who reads it well puts it where only his man can get it
-        outcome = roll < pCatch ? 'catch' : roll < pCatch + pInt ? 'int' : 'inc';
+    if (s < 1) return;
+    // past the end line it's out of the back of the end zone: nobody can come down with it in bounds
+    if (pos.y < this.endLineY) { this.miss = { kind: 'out', yds: 0, text: 'OUT OF THE END ZONE' }; this.finish('inc', this.qb.y); return; }
+    const c = this.landed = this.contest(ball);
+    if (c.result === 'catch') { this.startRun(c.off!); return; }
+    if (c.result === 'int') { ball.carrier = c.def; this.finish('int', c.def!.y); return; }
+    this.miss = this.whyMissed(c, pos);
+    this.finish('inc', this.qb.y); // nobody there, or knocked away
+  }
+
+  /** How it ends if the ball comes down now, with everybody where they are. */
+  contest(ball = this.ball!): Contest {
+    const pos = ball.to, [roll, hands] = ball.dice ?? [Math.random(), Math.random()];
+    // nearest receiver and nearest defender who can reach the ball
+    const defReach = defenderReach(dist(ball.from, ball.to));
+    const reachOf = (p: Actor) => p.team === 'off' ? CATCH_RADIUS * clamp(1 + this.rd(p, 'hnd') * 0.006, 0.85, 1.15) : defReach;
+    const nearest = (team: Team) => {
+      let best: Actor | null = null, bestD = Infinity;
+      for (const p of this.actors) {
+        if (p.team !== team) continue;
+        const eligible = team === 'off' ? p.job === 'route' : (p.user || p.job === 'man' || p.job === 'zone') && !this.held(p);
+        const d = dist(p, pos);
+        if (eligible && d <= reachOf(p) && d < bestD) { best = p; bestD = d; }
       }
-      if (outcome) this.lastContest = { off: o.p ? o.d : null, def: d.p ? d.d : null, outcome }; // for tuning
-      if (outcome === 'catch' && o.p) { this.startRun(o.p); return; }
-      // linebackers and linemen have worse hands: half their picks are drops
-      if (outcome === 'int' && d.p && d.p.kind !== 'db' && Math.random() < 0.5) outcome = 'inc';
-      if (outcome === 'int' && d.p) { ball.carrier = d.p; this.finish('int', d.p.y); return; }
-      this.finish('inc', this.qb.y); // nobody there, or knocked away
+      return { p: best, d: bestD };
+    };
+    // the receiver it was thrown to has the right of way (a go route running past doesn't take an out away)
+    const it = this.intended, itD = it ? dist(it, pos) : Infinity;
+    const o = it && itD <= reachOf(it) ? { p: it, d: itD } : nearest('off'), d = nearest('def');
+    let result: Result = 'inc';
+    if (o.p && !d.p) result = 'catch';
+    else if (d.p && !o.p) result = roll < 0.12 * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8) ? 'int' : 'inc'; // defenders drop plenty
+    else if (o.p && d.p) {
+      // Contested: the closer the receiver is to the ball than the defender
+      // (edge, px), the likelier the catch; the longer the ball hangs, the
+      // more time the defender has to play it.
+      const edge = d.d - o.d;
+      const hang = clamp(1.45 - dist(ball.from, ball.to) / 150, 0.4, 1.2); // quick throws favour the receiver
+      const pCatch = clamp(0.55 + edge * 0.06, 0.12, 0.85) * hang + this.catchBias
+        + this.rd(o.p, 'hnd') * 0.004 - this.rd(d.p, 'cov') * 0.002;
+      const pInt = clamp(0.02 + Math.max(0, -edge) * 0.02, 0.02, 0.12) * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8)
+        * clamp(1 - this.rd(this.qb, 'dec') * 0.02, 0.6, 1.4); // a QB who reads it well puts it where only his man can get it
+      result = roll < pCatch ? 'catch' : roll < pCatch + pInt ? 'int' : 'inc';
     }
+    // linebackers and linemen have worse hands: half their picks are drops
+    if (result === 'int' && d.p!.kind !== 'db' && hands < 0.5) result = 'inc';
+    return { result, off: o.p, def: d.p, offD: o.d, defD: d.d };
+  }
+
+  /** In a fight for the ball that nobody wins: did the defender get a hand in, or did the receiver drop it? */
+  dropped(c: Contest): boolean { return !!c.off && (!c.def || c.defD - c.offD > YD); }
+
+  private whyMissed(c: Contest, pos: Vec): Miss {
+    const it = this.intended ?? this.target ?? this.receivers.reduce((a, b) => (dist(a, pos) < dist(b, pos) ? a : b)), yds = Math.round(dist(it, pos) / YD);
+    if (c.off && c.def) return this.dropped(c) ? { kind: 'dropped', yds, text: 'DROPPED' } : { kind: 'broken', yds, text: 'BROKEN UP' };
+    if (c.def) return { kind: 'covered', yds, text: 'THE DEFENDER GOT THERE FIRST' };
+    if (yds > 9) return { kind: 'nobody', yds, text: 'NOBODY THERE' };
+    // which way it missed him: along the throw, or along his run when he's running across it
+    const dx = pos.x - it.x, dy = pos.y - it.y, thrown = unit(this.ball!.from, pos), v = Math.hypot(it.vel.x, it.vel.y), n = `${yds} YD${yds === 1 ? '' : 'S'}`;
+    const run = v > 2 * YD ? { x: it.vel.x / v, y: it.vel.y / v } : thrown, deep = run.x * thrown.x + run.y * thrown.y > 0.7 || run === thrown;
+    const along = dx * run.x + dy * run.y, side = Math.abs(dx * run.y - dy * run.x);
+    if (side > Math.abs(along)) return { kind: 'wide', yds, text: `${n} WIDE` };
+    if (deep) return along > 0 ? { kind: 'over', yds, text: `OVERTHROWN BY ${n}` } : { kind: 'short', yds, text: `${n} SHORT` };
+    return along > 0 ? { kind: 'ahead', yds, text: `${n} TOO FAR AHEAD OF HIM` } : { kind: 'behind', yds, text: `${n} BEHIND HIM` };
   }
 
   private finish(r: Result, spotY: number): void {

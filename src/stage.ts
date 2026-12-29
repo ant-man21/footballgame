@@ -57,7 +57,7 @@ interface Body {
 }
 interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; side?: number; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean }
 /** Where something is: on the picture, and how far downfield and off the ground. */
-interface Spot { x: number; y: number; d: number; z: number }
+interface Spot { x: number; y: number; u: number; d: number; z: number }
 
 interface Puff { u: number; d: number; a: number; s: number }
 
@@ -92,14 +92,16 @@ export class Stage {
   // the ball
   private who: Actor | null = null; // the man it's coming down to, if anybody can get there
   private rival: Actor | null = null; // the defender closest to it
+  private stretch: Actor | null = null; // it's out of his reach, but he tries
   private grab = 0; // how sure that is: 1 = into his hands, 0 = down to the grass
-  private pull = { x: 0, y: 0 }; // from where it would come down to his hands (dots)
-  private last: Spot | null = null; // where the ball was in the last frame
+  private pull = { u: 0, d: 0, z: 0 }; // from the spot it's thrown to, to his hands (yards)
+  private last: Spot | null = null; // where the ball was in the last frame of its flight
+  private shown: Spot | null = null; // where it was last drawn, unless somebody has it
   private had: Actor | null = null; // who caught it, and when
   private caughtAt = -9;
-  private slip = { x: 0, y: 0 }; // how far from his hands it was then: it flies the rest
+  private slip = { u: 0, d: 0, z: 0 }; // how far from his hands it was then: it flies the rest
   private overAt = -9; // when the play ended
-  private loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; angle: number; spin: number } | null = null;
+  private loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; g: number; angle: number; spin: number } | null = null;
 
   /** The picture is w by h art dots, each of them `unit` logical (HUD) pixels. */
   size(w: number, h: number, unit: number): void {
@@ -148,7 +150,7 @@ export class Stage {
     this.cam = { ...this.rest };
     this.vel = { u: 0, d: 0, zoom: 0 };
     this.puffs = [];
-    this.who = this.rival = this.had = this.last = this.loose = null;
+    this.who = this.rival = this.stretch = this.had = this.last = this.loose = null;
     this.grab = 0;
   }
 
@@ -271,6 +273,8 @@ export class Stage {
         m.grip ??= { arms: 'swat', side: 0, yaw: toward(sim.ball.to.x, sim.ball.to.y), jump: dist(sim.ball.from, sim.ball.to) > 14 * YD };
         return this.gripAct(m, null);
       }
+      if (p === this.stretch) m.grip ??= { arms: 'snatch', side: Math.sign(turnTo(going, toward(sim.ball.to.x, sim.ball.to.y))) * 4, yaw: going, jump: dist(sim.ball.from, p) < dist(sim.ball.from, sim.ball.to) - YD };
+      if (m.grip) return this.gripAct(m, null);
     }
     // hands on somebody
     const mate = p.engaged ?? p.engagedBy ?? p.heldBy ?? (p.blockTarget?.heldBy === p ? p.blockTarget : null);
@@ -352,7 +356,8 @@ export class Stage {
   /** Where his hands are on the picture (or, tucked, where he has the ball). */
   private hands(m: Body, ball: Hold = 'hold'): Spot {
     const k = this.scale(m.d) * TALL, [x, y] = handOnPicture(m.look, m.b, Math.min(k, 1), m.yaw, ball), X = this.px(m.u, m.d) + x, Y = this.py(m.d) - m.z * this.scale(m.d) + y;
-    return { x: X, y: Y, d: m.d, z: this.heightOf(Y, m.d) };
+    const z = this.heightOf(Y, m.d);
+    return { x: X, y: Y, u: this.cam.u + (X - this.W / 2) / this.scale(m.d, z), d: m.d, z };
   }
   /** How high something at that depth is, from where it is on the picture. */
   private heightOf(y: number, d: number): number {
@@ -361,70 +366,93 @@ export class Stage {
     return Math.max(0, z);
   }
 
-  /** The thrown ball f of the way there: out of the QB's hand, over in an arc, and into somebody's hands or down on the grass. */
+  private at(u: number, d: number, z: number): Spot { return { x: this.px(u, d, z), y: this.py(d, z), u, d, z }; }
+
+  /**
+   * The thrown ball f of the way there: out of the QB's hand and over in an arc that's chest high at the
+   * spot (that's where the sim decides the catch), bending into the hands of whoever gets there.
+   */
   private flight(b: Ball, f: number): Spot {
-    const end = lerp(GRASS, CHEST, this.grab), [u, d, z] = this.arc(b.from, b.to, end, f), w = ease((f - 0.45) / 0.55) * this.grab;
-    return { x: this.px(u, d, z) + this.pull.x * w, y: this.py(d, z) + this.pull.y * w, d, z };
+    const [u, d, z] = this.arc(b.from, b.to, CHEST, f), w = ease((f - 0.45) / 0.55) * this.grab, q = this.pull;
+    return this.at(u + q.u * w, d + q.d * w, z + q.z * w);
   }
 
   /** 1 as it reaches him, 0 once it's in his hands. */
   private slipping(): number {
-    const secs = clamp((Math.hypot(this.slip.x, this.slip.y) - 0.4) * 0.08, 0, 0.14);
+    const secs = clamp((Math.hypot(this.slip.u, this.slip.d, this.slip.z) - 0.4) * 0.08, 0, 0.14);
     return secs ? clamp(1 - (this.clock - this.caughtAt) / secs, 0, 1) : 0;
   }
 
   private moveBall(sim: Sim, dt: number): void {
     const b = sim.ball;
-    if (sim.phase === 'air' && b) {
-      const first = this.last === null, who = this.reacher(sim), near = 1 - Math.exp(-(first ? 1e3 : 16) * dt);
-      if (who) this.who = who;
-      this.rival = null;
-      let close = 2.6 * YD;
-      for (const p of sim.actors) if (p.team === 'def' && p !== this.who && (p.job === 'man' || p.job === 'zone') && dist(p, b.to) < close) { this.rival = p; close = dist(p, b.to); }
-      this.grab = lerp(this.grab, who ? 1 : 0, near);
-      const m = this.who && this.bodies.get(this.who);
-      if (m) { // where the ball has to go to land in his hands instead of on the spot
-        const [u, d, z] = this.arc(b.from, b.to, CHEST, 1), h = this.hands(m, m.grip?.arms === 'swat' ? 'high' : 'hold'), f = clamp(b.t / b.dur, 0, 1), q = f > 0.8 ? 1 - Math.exp(-40 * dt) : near;
-        const x = h.x - this.px(u, d, z), y = h.y - this.py(d, z), far = Math.hypot(x, y), most = 5 * this.scale(d) / Math.max(far, 1);
-        this.pull.x = lerp(this.pull.x, x * Math.min(1, most), q); this.pull.y = lerp(this.pull.y, y * Math.min(1, most), q);
-      }
-      this.last = this.flight(b, clamp(b.t / b.dur, 0, 1));
-      return;
-    }
+    if (sim.phase === 'air' && b) { this.fly(sim, b, dt); return; }
     if (b?.carrier) {
+      const m = this.bodies.get(b.carrier);
       if (this.had !== b.carrier) {
         this.had = b.carrier; this.caughtAt = this.clock;
-        const m = this.bodies.get(b.carrier);
         if (m && !m.grip) m.grip = { arms: 'grab', side: 0, yaw: m.yaw, jump: false };
-        const h = m && this.hands(m), k = h ? this.scale(h.d) : 1;
-        this.slip = h && this.last ? { x: (this.last.x - h.x) / k, y: (this.last.y - h.y) / k } : { x: 0, y: 0 };
+        const h = m && this.hands(m), a = this.last;
+        this.slip = h && a ? { u: a.u - h.u, d: a.d - h.d, z: a.z - h.z } : { u: 0, d: 0, z: 0 };
       }
-      const m = this.bodies.get(b.carrier);
       if (m && this.slipping() > 0) m.ball = null;
       return;
     }
     if (sim.phase !== 'done' || sim.result !== 'inc' || !b) return;
-    if (!this.loose) { // nobody has it: off his hands, or straight into the grass
-      const at = this.last ?? this.flight(b, 1), n = Math.hypot(b.to.x - b.from.x, b.to.y - b.from.y) || 1, speed = (n / YD / b.dur) * TIME_SCALE, du = (b.to.x - b.from.x) / n, dd = -(b.to.y - b.from.y) / n;
-      const off = this.grab > 0.5, m = off && this.who ? this.bodies.get(this.who) : null, d = m ? m.d : at.d, z = off ? this.heightOf(at.y, d) : GRASS, side = off ? (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3) : (Math.random() - 0.5) * 3, go = off ? -1 - Math.random() * 2 : speed * 0.3;
-      this.loose = { u: this.cam.u + (at.x - this.W / 2) / this.scale(d, z), d, z, vu: du * go + dd * side, vd: dd * go - du * side, vz: off ? Math.random() * 3 - 1.5 : clamp(speed * 0.22, 2.6, 5), angle: 0.4, spin: off ? 9 : 14 };
-      if (!off) this.thud(this.loose.u, d);
+    this.loose ??= this.letGo(b);
+    this.roll(this.loose, dt);
+  }
+
+  private fly(sim: Sim, b: Ball, dt: number): void {
+    const first = this.last === null, left = (b.dur - b.t) / TIME_SCALE, f = clamp(b.t / b.dur, 0, 1);
+    let who = this.reacher(sim), rate = first ? 1e3 : 16, close = 2.6 * YD;
+    this.rival = null;
+    for (const p of sim.actors) if (p.team === 'def' && p !== who && (p.job === 'man' || p.job === 'zone' || p.user) && dist(p, b.to) < close) { this.rival = p; close = dist(p, b.to); }
+    if (left < 0.1) { // about to come down: whose hands it really ends up in, or on
+      const c = sim.contest(b);
+      who = c.result === 'catch' || sim.dropped(c) ? c.off : c.def;
+      rate = 40;
     }
-    const l = this.loose;
-    l.vz -= FALL * dt;
+    if (who) this.who = who;
+    else if (left < 0.22) { // nobody gets there: the nearest man stretches for it as it goes by
+      const near = sim.intended ?? sim.target;
+      if (near && dist(near, b.to) < 5 * YD) this.stretch = near;
+    }
+    const e = 1 - Math.exp(-rate * dt), m = this.who && this.bodies.get(this.who);
+    this.grab = lerp(this.grab, who ? 1 : 0, e);
+    if (m) {
+      const h = this.hands(m, m.grip?.arms === 'swat' ? 'high' : 'hold'), q = f > 0.8 ? 1 - Math.exp(-40 * dt) : e, u = h.u - uOf(b.to.x), d = h.d - dOf(b.to.y), k = Math.min(1, 3.2 / Math.max(Math.hypot(u, d), 0.1));
+      this.pull = { u: lerp(this.pull.u, u * k, q), d: lerp(this.pull.d, d * k, q), z: lerp(this.pull.z, h.z - CHEST, q) };
+    }
+    this.last = this.flight(b, f);
+  }
+
+  /** Incomplete: it comes off somebody's hands, or keeps going down into the grass. */
+  private letGo(b: Ball): NonNullable<Stage['loose']> {
+    const at = this.last ?? this.flight(b, 1), secs = b.dur / TIME_SCALE, was = this.flight(b, 0.97), now = this.flight(b, 1), v = 1 / (0.03 * secs), [, , top] = this.arc(b.from, b.to, 0, 0.5), spot = { u: at.u, d: at.d, z: at.z, angle: 0.4 };
+    if (this.grab <= 0.5) return { ...spot, vu: (now.u - was.u) * v, vd: (now.d - was.d) * v, vz: (now.z - was.z) * v, g: (8 * (top - HAND / 2)) / (secs * secs), spin: 5 };
+    return { ...spot, vu: (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3), vd: -1 - Math.random() * 2, vz: Math.random() * 3 - 1.5, g: FALL, spin: 9 };
+  }
+
+  private roll(l: NonNullable<Stage['loose']>, dt: number): void {
+    l.vz -= l.g * dt;
     l.u += l.vu * dt; l.d += l.vd * dt; l.z += l.vz * dt; l.angle += l.spin * dt;
     if (l.z > GRASS) return;
     l.z = GRASS;
     if (l.vz < -2.2) { // it's a football: no two bounces go the same way
-      if (l.vz < -6) this.thud(l.u, l.d);
-      const kick = (Math.random() - 0.5) * 2.4;
-      l.vz *= -0.42; l.vu = l.vu * 0.66 + kick; l.vd = l.vd * 0.66 + (Math.random() - 0.5) * 1.2; l.spin *= -0.7;
+      const hard = l.g !== FALL || l.vz < -6;
+      if (hard) this.thud(l.u, l.d);
+      const keep = l.g !== FALL ? 0.34 : 0.66; // it loses most of its speed the first time it digs in
+      l.g = FALL;
+      l.vz = Math.min(-l.vz * 0.42, 5); l.vu = l.vu * keep + (Math.random() - 0.5) * 2.4; l.vd = l.vd * keep + (Math.random() - 0.5) * 1.2; l.spin = l.spin < 0 ? 9 : -13;
     } else { // rolls to a stop
       const q = Math.exp(-6 * dt);
-      l.vz = 0; l.vu *= q; l.vd *= q; l.spin *= q;
+      l.vz = 0; l.g = FALL; l.vu *= q; l.vd *= q; l.spin *= q;
       l.angle = lerp(l.angle, Math.round(l.angle / Math.PI) * Math.PI + 0.15, 1 - Math.exp(-5 * dt)); // and lies flat
     }
   }
+  /** The ball right now, in yards, as it was last drawn (for the play log); null in somebody's hands. */
+  ballNow(): { u: number; d: number; z: number } | null { return this.shown && { u: this.shown.u, d: this.shown.d, z: this.shown.z }; }
+
   private thud(u: number, d: number): void { for (let i = 0; i < 4; i++) this.puffs.push({ u: u + (i - 1.5) * 0.35, d: d + (i & 1 ? 0.15 : -0.1), a: 0.05 * i, s: 1.1 }); }
 
   // ---------- drawing ----------
@@ -681,28 +709,28 @@ export class Stage {
         for (const [e, f] of [[1, EDGE], [0, YELLOW]]) for (let i = 0; i < 4; i++) this.scr.rect(x - 4 + i - e, y - 5 + i - e, 9 - i * 2 + e * 2, 1 + e * 2, f);
       }]);
     }
-    const b = this.ballAt(s);
+    const b = this.shown = this.ballAt(s);
     if (b) jobs.push([b.d - 0.05, () => this.ball(s, b)]);
   }
 
   /** The ball when nobody has it: on the grass, on its way back from the center, in the air, or loose. */
   private ballAt(s: Shot): Spot | null {
-    const { sim } = s, bu = sim.ballX, on = (u: number, d: number, z: number): Spot => ({ x: this.px(u, d, z), y: this.py(d, z), d, z });
-    if (sim.phase === 'presnap') return on(bu, -0.15, 0.2);
+    const { sim } = s, bu = sim.ballX;
+    if (sim.phase === 'presnap') return this.at(bu, -0.15, 0.2);
     if (sim.phase === 'live' && !sim.ball) {
       if (sim.t >= 0.2 || sim.play.run === 'sneak') return null;
       const k = sim.t / 0.2;
-      return on(lerp(bu, uOf(sim.qb.x), k), lerp(-0.5, dOf(sim.qb.y) + 0.4, k), 1.4);
+      return this.at(lerp(bu, uOf(sim.qb.x), k), lerp(-0.5, dOf(sim.qb.y) + 0.4, k), 1.4);
     }
     if (sim.phase === 'air') return this.last;
     const m = sim.ball?.carrier && this.had === sim.ball.carrier ? this.bodies.get(this.had) : null, left = m ? this.slipping() : 0;
-    if (m && left > 0) { const h = this.hands(m), k = this.scale(h.d) * left; return { ...h, x: h.x + this.slip.x * k, y: h.y + this.slip.y * k }; }
-    return this.loose && on(this.loose.u, this.loose.d, this.loose.z);
+    if (m && left > 0) { const h = this.hands(m), q = this.slip; return this.at(h.u + q.u * left, h.d + q.d * left, h.z + q.z * left); }
+    return this.loose && this.at(this.loose.u, this.loose.d, this.loose.z);
   }
 
   private ball(s: Shot, b: Spot): void {
     const { sim } = s, { scr } = this, k = this.scale(b.d, b.z), c = this.ballPx, t = sim.phase === 'air' ? sim.ball : null;
-    { const w = clamp(R(k * 0.42) - R(b.z * 0.3), 2, 6), y = R(this.py(b.d)); scr.mix(R(b.x) - w, y - 1, w * 2, 3, SHADE, 0.45); } // right under it: how high it is
+    { const w = clamp(R(k * 0.42) - R(b.z * 0.3), 2, 6), y = R(this.py(b.d)); scr.mix(R(this.px(b.u, b.d)) - w, y - 1, w * 2, 3, SHADE, 0.45); } // right under it: how high it is
     let angle = this.loose ? this.loose.angle : 0.2;
     if (t) {
       const f = clamp(t.t / t.dur, 0, 1), n = this.flight(t, Math.min(1, f + 0.03)), was = f > 0.97 ? this.flight(t, f - 0.03) : b;

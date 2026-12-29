@@ -6,9 +6,10 @@
 // warning, auto-play a whole game, and check every call fields 11 players.
 // Usage: npm run build && npx vite preview --port 4173 &  then  npm run test:smoke
 const { chromium, devices } = require('playwright');
+const fs = require('fs'), os = require('os');
 
 const URL = process.env.GAME_URL || 'http://localhost:4173/';
-const OUT = process.env.SHOT_DIR || '.';
+const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog.json`;
 
 (async () => {
   const browser = await chromium.launch();
@@ -206,14 +207,14 @@ const OUT = process.env.SHOT_DIR || '.';
         out.gaps.push(jump);
       }
       if (!away || g.sim.result !== 'inc') continue;
-      const low = st.loose ? st.loose.z : 9; for (let i = 0; i < 110; i++) step();
-      out.falls.push([low, st.loose.z, Math.hypot(st.loose.vu, st.loose.vd)]);
+      let down = 0; for (let i = 0; i < 110; i++) { step(); if (!down && st.loose.z < 0.25) down = i + 1; } // (frames until it hits the grass)
+      out.falls.push([down, st.loose.z, Math.hypot(st.loose.vu, st.loose.vd)]);
     }
     C.putImageData = put; C.drawImage = pic; g.sim.forceCall = null; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
     return out;
   });
   check(fly.pulls >= 4 && fly.off < 0.01, `a pull throws where your finger points on the screen (off by ${fly.off.toExponential(0)} rad)`);
-  check(fly.falls.length === 3 && fly.falls.every(([low, z, v]) => low < 0.6 && z < 0.2 && v < 0.5), `a ball nobody can reach lands on the grass and comes to rest (${fly.falls.map((f) => f.map((v) => v.toFixed(1)).join('/')).join(' ')})`);
+  check(fly.falls.length === 3 && fly.falls.every(([down, z, v]) => down > 0 && down < 30 && z < 0.2 && v < 0.5), `a ball nobody can reach lands on the grass and comes to rest (${fly.falls.map((f) => f.map((v) => v.toFixed(1)).join('/')).join(' ')})`);
   check(fly.gaps.length >= 4 && fly.gaps.every((v) => v < 1.2), `a catch is made with the hands (the ball moves ${fly.gaps.map((v) => v.toFixed(1)).join(' ')} yds a frame at most)`);
   check(fly.puts === fly.frames && fly.pics === 0, `the field is sent to the screen in one piece, thrown ball or not (${fly.puts} pictures in ${fly.frames} frames)`);
 
@@ -234,7 +235,15 @@ const OUT = process.env.SHOT_DIR || '.';
     check(r.cov === 'COVER 3' && r.s, `${mode}: ${r.result} vs ${r.cov} -> "${r.s.headline} ${r.s.detail}"`);
   }
   await throwPlay('pull', { x: 200, y: 100 }, { x: 206, y: 130 }, 'smoke-pull.png');
+  // 4b. The play log: every play is written down; FLAG PLAY keeps a recording; the text can be read back.
+  await tap(mid(await G(() => window.__game.flagButton)));
   await page.screenshot({ path: `${OUT}/smoke-result.png` });
+  const plog = await G(() => { const g = window.__game, still = g.screen, last = g.log.last; return { still, flag: last.flag, res: last.result, sim: g.sim.result, thrown: last.throwAt, text: g.log.text(g) }; });
+  check(plog.still === 'banner' && plog.flag === 1 && plog.res === plog.sim && plog.thrown > 0, `play log: that throw is in it (${plog.res}, let go after ${plog.thrown} s), and FLAG PLAY marks it`);
+  fs.writeFileSync(LOGFILE, plog.text);
+  const readLog = (...a) => require('child_process').execFileSync('node', [`${__dirname}/playlog.cjs`, LOGFILE, ...a], { encoding: 'utf8' });
+  const flagged = JSON.parse(plog.text).tapes.at(-1);
+  check(/FLAGGED 1\n/.test(readLog()) && / air /.test(readLog(String(flagged.n))), `play log: scripts/playlog.cjs reads it, with the recording of the flagged play (${plog.text.length} characters)`);
   await tap({ x: 90, y: 150 });
   check((await G(() => window.__game.screen)) === 'huddle', 'tap after the result goes back to the huddle');
   // (if that throw happened to be picked off, the CPU has the ball: put us back on offense)

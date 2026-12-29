@@ -20,7 +20,7 @@ export type MenuAction =
   | { type: 'pick'; play: Play }
   | { type: 'pickCall'; call: Call }
   | { type: 'same' } | { type: 'auto' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
-  | { type: 'close' } | { type: 'settings' } | { type: 'start'; level: Level } | { type: 'team' } | { type: 'career' }
+  | { type: 'close' } | { type: 'settings' } | { type: 'log' } | { type: 'start'; level: Level } | { type: 'team' } | { type: 'career' }
   | null;
 
 export interface MenuOptions {
@@ -56,6 +56,7 @@ export class Menu {
   tab: string;
   page = 0;
   showSettings: boolean;
+  logNote = ''; // what COPY PLAY LOG did
   pickLevel = false; // the title screen: PLAY NOW's level picker is open
   private items: Item[];
   private cats: readonly { id: string; name: string }[];
@@ -144,7 +145,8 @@ export class Menu {
     });
     const mid = Math.round(v.w / 2);
     const done = title && !v.landscape ? { x: mid - 40, y: v.h - 40, w: 80, h: 18 } : { x: mid - 30, y: v.h - 18, w: 60, h: 14 };
-    return { rows, done };
+    const log = title && !v.landscape ? { x: mid - 45, y: v.h - 18, w: 90, h: 14 } : { x: mid + 38, y: v.h - 18, w: 90, h: 14 }; // COPY PLAY LOG
+    return { rows, done, log };
   }
 
   tap(p: Vec, v: View): MenuAction {
@@ -163,7 +165,8 @@ export class Menu {
       return null;
     }
     if (this.showSettings) {
-      const { rows, done } = this.settingsLayout(v);
+      const { rows, done, log } = this.settingsLayout(v);
+      if (hit(log, p)) return { type: 'log' };
       for (const r of rows) {
         const dir = hit(r.left, p) ? -1 : hit(r.right, p) ? 1 : 0;
         if (!dir) continue;
@@ -281,7 +284,7 @@ export class Menu {
   private renderSettings(ctx: CanvasRenderingContext2D, v: View): void {
     const title = !!this.o.title;
     drawText(ctx, 'SETTINGS', v.w / 2, v.landscape ? 6 : 20, { scale: 2, color: C.yellow, shadow: C.navy, align: 'center' });
-    const { rows, done } = this.settingsLayout(v);
+    const { rows, done, log } = this.settingsLayout(v);
     const s = this.o.settings as unknown as Record<string, string>;
     for (const r of rows) {
       drawText(ctx, r.row.label, r.mid, r.y, { align: 'center', color: C.grey });
@@ -296,6 +299,8 @@ export class Menu {
       : this.o.settings.difficulty === 'pro' ? 'A LITTLE HELP' : 'NO HELP';
     const diffRow = rows.find((r) => r.row.key === 'difficulty')!;
     if (!v.landscape || !title) drawText(ctx, note, v.w / 2, diffRow.y + 28, { align: 'center', color: C.grey });
+    box(ctx, log, C.ink, this.logNote ? C.green : C.blue);
+    drawText(ctx, this.logNote || 'COPY PLAY LOG', log.x + log.w / 2, log.y + Math.floor((log.h - 5) / 2), { align: 'center', color: this.logNote ? C.green : C.blue });
     box(ctx, done, C.ink, C.white);
     drawText(ctx, 'DONE', done.x + done.w / 2, done.y + Math.floor((done.h - 5) / 2), { align: 'center' });
   }

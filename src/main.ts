@@ -103,12 +103,13 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 let last = performance.now();
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const gap = now - last, dt = Math.min(0.05, gap / 1000), start = performance.now();
   last = now;
   game.update(dt);
   ctx.setTransform(HD, 0, 0, HD, 0, 0);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);
+  game.log.tick(game, gap, performance.now() - start);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

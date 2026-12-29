@@ -16,6 +16,8 @@ import { HD, grassTile } from './hd';
 import { type Kit, type TeamColor, shade } from './sprites';
 import type { Light, Theme } from './arena';
 import { INK, outfit } from './body';
+import { PlayLog } from './playlog';
+import { copyText } from './ui/export';
 import { type Shot, Stage } from './stage';
 import { type Crowd, drawEndStands, drawGoalpost, padColor } from './stadium';
 import { drawBlimp } from './blimp';
@@ -104,6 +106,7 @@ export class Game {
   throws: { who: string | null; depth: number }[] = [];
   private queuedScramble = false; // a scramble called before he had the snap // your recent throws: who to, how deep (the defense adjusts)
   view: View = PORTRAIT;
+  log = new PlayLog(); // your last plays, to copy and paste into a chat (main.ts feeds it every frame)
   stage = new Stage(); // the field during a play: camera, players, stadium
   fieldCtx: CanvasRenderingContext2D | null = null; // its own canvas, under the HUD's (main.ts)
   private light: Light = 'day'; // the time of day, when the game doesn't say
@@ -190,6 +193,24 @@ export class Game {
     const e = this.edge;
     return this.screen === 'huddle' ? { x: this.view.w - this.view.right - 45, y: 3, w: 42, h: 13 } : { x: e.r - 36, y: 4, w: 36, h: 15 };
   }
+  /** FLAG PLAY: under the result, and in the huddle (the play before). */
+  get flagButton(): Rect | null {
+    const e = this.edge, w = 62;
+    if (!this.log.last || this.pauseOpen) return null;
+    if (this.screen === 'banner' && this.banner?.kind === 'play') return { x: e.r - w, y: e.b - 16, w, h: 16 };
+    return this.screen === 'huddle' && this.view.landscape ? { x: this.view.left + 3, y: 3, w, h: 13 } : null;
+  }
+  private renderFlag(ctx: CanvasRenderingContext2D): void {
+    const b = this.flagButton, done = !!this.log.last?.flag;
+    if (b) button(ctx, b, done ? 'FLAGGED' : this.screen === 'huddle' ? 'FLAG LAST' : 'FLAG PLAY', done ? C.orange : C.grey);
+  }
+  private copyLog(): void {
+    const menu = this.menu;
+    if (!menu) return;
+    if (!this.log.count) { menu.logNote = 'NO PLAYS YET'; return; }
+    this.afterTap = () => { const n = Math.min(100, this.log.count); void copyText(this.log.text(this)).then((ok) => { menu.logNote = ok ? `COPIED ${n} PLAYS` : ''; }); };
+  }
+
   /** Pause menu buttons. */
   get pauseButtons(): { resume: Rect; timeout: Rect; settings: Rect; team: Rect; restart: Rect; title: Rect } {
     const v = this.view, w = 96, x = Math.round(v.w / 2 - w / 2);
@@ -582,6 +603,7 @@ export class Game {
     if (this.screen === 'title' && this.menu) {
       const a = this.menu.tap(p, this.view);
       if (a?.type === 'settings') this.applySettings();
+      if (a?.type === 'log') this.copyLog();
       if (a?.type === 'team') this.openRoster('title');
       if (a?.type === 'start') { this.applySettings(); this.level = a.level; this.newGame(); }
       if (a?.type === 'career') { this.applySettings(); this.onCareer?.(); }
@@ -591,11 +613,15 @@ export class Game {
     if (this.menu?.showSettings) {
       const a = this.menu.tap(p, this.view);
       if (a?.type === 'settings') this.applySettings();
+      if (a?.type === 'log') this.copyLog();
       if (a?.type === 'close') { this.menu = this.huddleMenu; this.huddleMenu = null; }
       return;
     }
     if (this.pauseOpen) { this.pauseTap(p); return; }
     if (this.screen !== 'final' && hit(this.pauseButton, p)) { this.pauseOpen = true; this.confirmRestart = false; return; }
+
+    const flag = this.flagButton;
+    if (flag && hit(flag, p)) { if (!this.log.last?.flag) { this.log.flag(); if (this.screen === 'huddle') this.showToast('FLAGGED! COPY THE LOG IN SETTINGS', C.orange); } return; } // (on the result the button turning orange says it: a toast would cover why it was incomplete)
 
     if (this.screen === 'huddle' && this.menu) { this.huddleAction(this.menu.tap(p, this.view)); return; }
     if (this.screen === 'final') { if (this.careerGame && !this.careerGame.exhibition) this.finishCareerGame(); else this.newGame(); return; }
@@ -794,6 +820,7 @@ export class Game {
         else if (sim.result === 'int' || b.headline === 'TURNOVER ON DOWNS') this.match.drive.ballX = -spot; // their view is flipped
         // (after a touchdown the new drive starts in the middle)
       }
+      if (sim.miss && b.headline === 'INCOMPLETE') b.detail = sim.miss.text; // why, so you know what to fix
       if (this.match.drive.isTry) this.match.drive.ballX = 0; // the try is snapped from the middle
       if (this.match.over) b.note = 'FINAL';
       else if (this.match.quarter !== q) b.note = this.match.ot ? 'TIED: OVERTIME!' : q === 2 ? 'HALFTIME' : `END OF Q${q}`;
@@ -850,6 +877,7 @@ export class Game {
     if (this.screen === 'huddle' && this.menu) {
       this.menu.render(ctx, this.view);
       this.renderPauseButton(ctx);
+      this.renderFlag(ctx);
       this.renderToast(ctx);
       if (this.pauseOpen) this.renderPause(ctx);
       return;
@@ -1173,6 +1201,7 @@ export class Game {
       if (!this.stick) drawText(ctx, 'YOU: MIKE LB - DRAG TO TAKE OVER', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
     }
 
+    this.renderFlag(ctx);
     const b = this.banner;
     if (this.screen === 'banner' && b) {
       // up top between the score and PAUSE, so you still see the tackle or the celebration; lower if it doesn't fit there
