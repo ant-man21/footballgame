@@ -13,11 +13,15 @@
       body { display: flex; align-items: center; justify-content: center;
              touch-action: none; user-select: none; -webkit-user-select: none;
              -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-      canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; } /* sized to fit in main.ts */
+      #screen { position: relative; flex: none; overflow: hidden; } /* sized (and turned sideways for a game) in main.ts */
+      canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; }
+      #safe { position: fixed; visibility: hidden; pointer-events: none; /* measures the notch and the home bar */
+              padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
     </style>
   </head>
   <body>
-    <canvas id="game"></canvas>
+    <div id="screen"><canvas id="field"></canvas><canvas id="game"></canvas></div>
+    <div id="safe"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -20,10 +20,7 @@ const OUT = process.env.SHOT_DIR || '.';
   const cdp = await context.newCDPSession(page);
 
   const G = (fn, arg) => page.evaluate(fn, arg);
-  const toScreen = (p) => G(({ x, y }) => {
-    const r = document.getElementById('game').getBoundingClientRect();
-    return { x: r.left + (x / 180) * r.width, y: r.top + (y / 320) * r.height };
-  }, p);
+  const toScreen = (p) => G((p) => window.__toPage(p), p); // logical -> page pixels (a game is turned sideways on an upright phone)
   const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
   const tap = async (p) => { await touch('touchStart', [await toScreen(p)]); await touch('touchEnd', []); };
   const phase = () => G(() => window.__game.sim.phase);
@@ -149,8 +146,32 @@ const OUT = process.env.SHOT_DIR || '.';
   const tabs = await G(() => window.__game.menu.layout(window.__game.view).tabs.map((t) => ({ id: t.cat.id, x: t.r.x + t.r.w / 2, y: t.r.y + t.r.h / 2 })));
   const crossers = tabs.find((t) => t.id === 'crossers');
   await tap(crossers); // CROSSERS tab
-  await tap({ x: 47, y: 80 }); // first card
+  const card0 = await G(() => window.__game.menu.layout(window.__game.view).cards[0].r);
+  await tap(mid(card0)); // first card
   check(await G(() => !window.__game.menuOpen && window.__game.play.id === 'mesh'), 'picked MESH from the CROSSERS tab');
+
+  // 3b. A game is played sideways: on a phone held upright the picture is turned, and touches turn with it.
+  const turn = await G(() => {
+    const g = window.__game, v = g.view, r = document.getElementById('game').getBoundingClientRect();
+    const a = window.__toPage({ x: 0, y: 0 }), b = window.__toPage({ x: v.w, y: 0 });
+    return { landscape: v.landscape, fills: r.height > r.width && r.height > innerHeight * 0.9, down: Math.abs(b.x - a.x) < 1 && b.y - a.y > 300, corner: a.x > innerWidth / 2 };
+  });
+  check(turn.landscape && turn.fills && turn.down && turn.corner, 'on an upright phone the game is turned sideways and fills the screen');
+
+  // 3c. The play camera: a spot on the grass goes to the screen and back; the field and the players are drawn.
+  const cam = await G(async () => {
+    const g = window.__game, st = g.stage, frame = () => new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f)));
+    await frame();
+    let worst = 0;
+    for (const x of [30, 90, 150]) for (const d of [-7, 0, 12, 30, 50]) { const p = { x, y: 230 - d * 3.15 }, q = st.ground(st.project(p)); worst = Math.max(worst, Math.hypot(q.x - p.x, q.y - p.y)); }
+    const off = g.sim.actors.filter((a) => a.team === 'off').map((a) => st.project(a)), v = g.view;
+    const c = document.getElementById('field'), px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, seen = new Set();
+    for (let i = 0; i < px.length; i += 4 * 97) seen.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
+    const far = st.project({ x: 90, y: 230 - 40 * 3.15 }), near = st.project({ x: 90, y: 230 });
+    return { worst, inView: off.every((p) => p.x > 2 && p.x < v.w - 2 && p.y > 20 && p.y < v.h), colours: seen.size, up: far.y < near.y - 40, w: c.width, h: c.height };
+  });
+  check(cam.worst < 0.01 && cam.up, `the camera maps the field to the screen and back (off by ${cam.worst.toExponential(0)} px)`);
+  check(cam.inView && cam.colours > 60, `the whole offense is in the picture (${cam.w}x${cam.h}, ${cam.colours} colours)`);
 
   // 4. One touch snaps and starts the aim; release throws.
   async function throwPlay(mode, fromL, toL, shot) {
@@ -168,7 +189,7 @@ const OUT = process.env.SHOT_DIR || '.';
     const r = await G(() => ({ result: window.__game.sim.result, cov: window.__game.sim.call.coverage, s: window.__game.banner }));
     check(r.cov === 'COVER 3' && r.s, `${mode}: ${r.result} vs ${r.cov} -> "${r.s.headline} ${r.s.detail}"`);
   }
-  await throwPlay('pull', { x: 90, y: 200 }, { x: 96, y: 230 }, 'smoke-pull.png');
+  await throwPlay('pull', { x: 200, y: 100 }, { x: 206, y: 130 }, 'smoke-pull.png');
   await page.screenshot({ path: `${OUT}/smoke-result.png` });
   await tap({ x: 90, y: 150 });
   check((await G(() => window.__game.screen)) === 'huddle', 'tap after the result goes back to the huddle');
@@ -177,7 +198,7 @@ const OUT = process.env.SHOT_DIR || '.';
   const same = await G(() => { const q = window.__game.menu.layout(window.__game.view).quick.find((b) => b.type === 'same'); return q && { x: q.r.x + q.r.w / 2, y: q.r.y + q.r.h / 2 }; });
   await tap(same);
   check(await G(() => window.__game.screen === 'play' && window.__game.play.id === 'mesh'), 'SAME PLAY lines up the last call');
-  await throwPlay('aim', { x: 90, y: 230 }, { x: 60, y: 160 }, 'smoke-aim.png');
+  await throwPlay('aim', { x: 200, y: 130 }, { x: 150, y: 105 }, 'smoke-aim.png');
 
   // 5. Run after the catch: the receiver keeps going until tackled, out, or in.
   const yac = await G(() => {
@@ -234,10 +255,10 @@ const OUT = process.env.SHOT_DIR || '.';
   // 7. Buttons: MODE toggles; PLAYS reopens the playbook between snaps.
   await G(new Function(offense + ' g.startHuddle(); g.pickPlay(g.play);')); // at the line
   const before = await G(() => window.__game.mode);
-  await tap({ x: 150, y: 310 });
+  await tap(mid(await G(() => window.__game.modeButton)));
   check((await G(() => window.__game.mode)) !== before, 'MODE button toggles aim mode');
   await G(new Function(offense + ' g.startHuddle(); g.pickPlay(g.play);'));
-  await tap({ x: 24, y: 310 });
+  await tap(mid(await G(() => window.__game.playsButton)));
   check(await G(() => window.__game.screen === 'huddle'), 'PLAYS button goes back to the huddle before the snap');
 
   // 8. 4th down: you choose GO FOR IT or PUNT.
@@ -261,9 +282,8 @@ const OUT = process.env.SHOT_DIR || '.';
   check(await G(() => !!window.__game.cpuQb), 'defense: the CPU snapped the ball on its own');
   await page.waitForFunction(() => window.__game.cpuQb && window.__game.cpuQb.eyes, null, { timeout: 3000 });
   const start = await G(() => ({ x: window.__game.sim.user.x, y: window.__game.sim.user.y }));
-  const s0 = await toScreen({ x: 90, y: 200 });
-  await touch('touchStart', [s0]);
-  for (let i = 1; i <= 5; i++) await touch('touchMove', [{ x: s0.x + i * 12, y: s0.y }]); // drag right
+  await touch('touchStart', [await toScreen({ x: 200, y: 120 })]);
+  for (let i = 1; i <= 5; i++) await touch('touchMove', [await toScreen({ x: 200 + i * 5, y: 120 })]); // drag right
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${OUT}/smoke-defense-live.png` });
   const moved = await G((s) => window.__game.sim.user.x - s.x, start);
@@ -514,9 +534,9 @@ const OUT = process.env.SHOT_DIR || '.';
   // on offense: the coach's call is lined up, one touch snaps and throws
   const off = await G(() => { const g = window.__game; g.match.offense = 'you'; g.startHuddle(); return { screen: g.screen, phase: g.sim.phase, toast: g.toast && g.toast.text }; });
   check(off.screen === 'play' && off.phase === 'presnap' && /^COACH: /.test(off.toast || ''), `the coach calls the play (${off.toast})`);
-  const c0 = await toScreen({ x: 90, y: 230 }), c1 = await toScreen({ x: 90, y: 262 });
+  const c0 = await toScreen({ x: 200, y: 110 }), c1 = await toScreen({ x: 206, y: 142 });
   await touch('touchStart', [c0]);
-  for (let i = 1; i <= 6; i++) await touch('touchMove', [{ x: c0.x, y: c0.y + ((c1.y - c0.y) * i) / 6 }]);
+  for (let i = 1; i <= 6; i++) await touch('touchMove', [{ x: c0.x + ((c1.x - c0.x) * i) / 6, y: c0.y + ((c1.y - c0.y) * i) / 6 }]);
   await touch('touchEnd', []);
   await page.waitForFunction(() => window.__game.screen === 'banner' || window.__game.screen === 'final' || !window.__game.careerGame, null, { timeout: 15000 });
   check(true, `a career snap resolves (${await G(() => window.__game.banner ? window.__game.banner.headline : window.__game.screen)})`);
@@ -817,7 +837,7 @@ const OUT = process.env.SHOT_DIR || '.';
   check(mig && mig.v === 2 && mig.saved === 2 && mig.stars >= 1 && mig.watching > 0, `an old (v1) save mid senior year gets recruiting caught up: ${mig && mig.stars} stars, ${mig && mig.offers} offers`);
   await G(() => { window.__game.showTitle(); });
 
-  // 8. Landscape: turn the phone sideways; same game, bigger field between side panels.
+  // 8. Landscape: turn the phone sideways; same game, not turned.
   const lctx = await browser.newContext({ ...devices['Pixel 7 landscape'] });
   const lp = await lctx.newPage();
   lp.on('pageerror', (e) => errors.push(e.message));
@@ -825,10 +845,7 @@ const OUT = process.env.SHOT_DIR || '.';
   const lcdp = await lctx.newCDPSession(lp);
   const LG = (fn, arg) => lp.evaluate(fn, arg);
   const ltouch = (type, pts) => lcdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
-  const lscreen = (q) => LG(({ x, y }) => {
-    const r = document.getElementById('game').getBoundingClientRect(), v = window.__game.view;
-    return { x: r.left + (x / v.w) * r.width, y: r.top + (y / v.h) * r.height };
-  }, q);
+  const lscreen = (q) => LG((q) => window.__toPage(q), q);
   const lw = await LG(() => window.__game.view.landscape ? document.getElementById('game').width / 3 : 0);
   check(lw >= 320, `landscape: ${lw}x180 view (fills a ${(915/412).toFixed(2)}:1 phone) when the phone is sideways`);
   const ldone = await LG(() => { const g = window.__game; return g.menu.titleLayout(g.view).play; });
@@ -852,7 +869,9 @@ const OUT = process.env.SHOT_DIR || '.';
   check(await LG(() => !!window.__game.banner), `landscape: touch-drag throw resolves (${await LG(() => window.__game.banner.headline)})`);
   await lp.setViewportSize({ width: 412, height: 915 });
   await lp.waitForTimeout(200);
-  check(await LG(() => !window.__game.view.landscape && document.getElementById('game').width === 180 * 3), 'rotating back switches to portrait (canvas at 3x for HD)');
+  check(await LG(() => { const r = document.getElementById('game').getBoundingClientRect(); return window.__game.view.landscape && r.height > r.width; }), 'turning the phone upright mid-game keeps the game sideways (the picture turns)');
+  await LG(() => { window.__game.showTitle(); });
+  check(await LG(() => !window.__game.view.landscape && document.getElementById('game').width === 180 * 3), '...and the title screen is upright again (canvas at 3x for HD)');
 
   await browser.close();
   if (errors.length) throw new Error('page errors: ' + errors.join('; '));

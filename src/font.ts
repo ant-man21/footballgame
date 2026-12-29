@@ -2,7 +2,7 @@
 // and drawn with the finer 5x7 font: each of its pixels is 2 canvas pixels on the HD grid (2/3 of a
 // layout pixel), so a letter is 10x14 canvas pixels in the same 12x15 cell. The 3x5 glyphs stay for
 // glyphMask and for canvases where 5x7 would not land on whole pixels.
-const GLYPHS: Record<string, string> = {
+export const GLYPHS: Record<string, string> = {
   A: '010101111101101', B: '110101110101110', C: '011100100100011', D: '110101101101110',
   E: '111100110100111', F: '111100110100100', G: '011100101101011', H: '101101111101101',
   I: '111010010010111', J: '001001001101010', K: '101101110101101', L: '100100100100111',
@@ -19,7 +19,7 @@ const GLYPHS: Record<string, string> = {
   '%': '101001010100101', ',': '000000000010100', '#': '101111101111101', '=': '000111000111000',
 };
 
-const FINE: Record<string, string> = {
+export const FINE: Record<string, string> = {
   'A': '01110100011000111111100011000110001',
   'B': '11110100011000111110100011000111110',
   'C': '01110100011000010000100001000101110',

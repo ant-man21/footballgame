@@ -189,5 +189,10 @@ effects:
 - Camps in the high school off-season.
 - Saving a game in progress (closing the app mid-game replays the week).
 
-## New look (concept only)
-`docs/concept/` holds an animated mock-up in the pixel style of the owner's volleyball and fish games: a Madden-style view from behind the quarterback for playing (phone held sideways), and a sideline view the owner wants to keep for flavor such as halftime shows. None of it is in the game yet; its README says what was liked and turned down.
+## New look (first version is in the game)
+Plays are drawn from the Madden angle with the phone sideways: `src/stage.ts` (camera, animation, drawing), `body.ts` (players), `arena.ts` (stadium), `px.ts`. The simulation did not change. The mock-up it came from, and what the owner liked and turned down, is in `docs/concept/`.
+
+Next, asked for by the owner ("it needs more quality to the animations and the players; it's not there but close"):
+- **Art and animation pass**: more poses and in-between frames (throwing motion, cuts, stiff arms, different tackles, getting up, blocking with footwork, one-handed and diving catches), more detail on the bodies and gear, plays that end with some life (celebrations, helping a man up).
+- **The old look that is left**: the title, the pregame show and the halftime show still use `hd.ts` / `stadium.ts` / `blimp.ts` seen from above. The owner wants the sideline view (`docs/concept/scene.js`) for these. `hd.ts` can go once they're redrawn.
+- Upright layouts of the huddle, pregame and halftime screens (`v.landscape ? .. : ..`) are never shown now and can be removed with them.

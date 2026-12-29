@@ -135,9 +135,6 @@ function gauss(): number {
   return Math.sqrt(-2 * Math.log(1 - Math.random() * 0.999)) * Math.cos(Math.random() * Math.PI * 2);
 }
 
-/** Height of the ball above the ground at flight progress s (0..1). */
-export const arcHeight = (peak: number, s: number) => 4 * peak * s * (1 - s);
-
 /** Ball flight for a throw. zip (<= 1, from the QB's arm) makes it faster and flatter; 1 = the base speed. */
 export function flightFor(from: Vec, to: Vec, zip = 1): { dur: number; peak: number } {
   const d = dist(from, to);
@@ -1158,10 +1155,5 @@ export class Sim {
     if (b.carrier) return { x: b.carrier.x, y: b.carrier.y };
     const s = Math.min(1, b.t / b.dur);
     return { x: lerp(b.from.x, b.to.x, s), y: lerp(b.from.y, b.to.y, s) };
-  }
-
-  ballHeight(): number {
-    const b = this.ball!;
-    return b.carrier ? 0 : arcHeight(b.peak, Math.min(1, b.t / b.dur));
   }
 }

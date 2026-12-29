@@ -1,0 +1,184 @@
+// The place the game is played: the field painted once from straight above (stage.ts lays it down
+// in perspective a screen row at a time), and the fans, drawn once in a few sizes.
+import { FINE } from './font';
+import { SKIN } from './body';
+import { Px, Sheet, canvasOf, pack, shade, tone } from './px';
+import { deltaE } from './sprites';
+import { clamp } from './util';
+
+export type Light = 'day' | 'sunset' | 'night';
+/** What a stadium looks like: everything here is painted once and kept until it changes. */
+export interface Theme {
+  light: Light;
+  snow: boolean;
+  home: [string, string]; // the home school's colours: the crowd, the wall, the logo at midfield
+  away: [string, string];
+  signs: string[]; // on the wall
+  logo: string | null; // letters at midfield
+  big: boolean; // a college stadium: an upper deck
+}
+
+/** dim: how dark the stands are; tint: laid over everything. */
+export const AIR: Record<Light, { sky: string[]; grass: [string, string]; dim: number; tint: string }> = {
+  day: { sky: ['#1f78d8', '#2f97ea', '#5bb8f5', '#96dbfa', '#d9f4f8'], grass: ['#62bb58', '#56ad50'], dim: 0, tint: '' },
+  sunset: { sky: ['#2d2263', '#6b3488', '#c44c80', '#f5785f', '#ffb45e', '#ffe08c'], grass: ['#6fb053', '#61a14c'], dim: -0.16, tint: 'rgba(255,120,70,0.13)' },
+  night: { sky: ['#080c2a', '#0f1741', '#1d2a63', '#324384'], grass: ['#58b763', '#4ba85a'], dim: -0.36, tint: 'rgba(30,24,110,0.07)' },
+};
+
+export const rng = (seed: number) => () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
+
+/** Pixel letters, u canvas pixels a dot. */
+export function letters(g: CanvasRenderingContext2D, s: string, x: number, y: number, u: number, color: string, edge = '', lit = ''): void {
+  const w = (s.length * 6 - 1) * u;
+  x = Math.round(x - w / 2); y = Math.round(y);
+  const pass = (dy: number, f: string, e: number, rows = 7) => {
+    g.fillStyle = f;
+    for (let i = 0; i < s.length; i++) {
+      const b = FINE[s[i]] ?? FINE[' '];
+      for (let k = 0; k < rows * 5; k++) if (b[k] === '1') g.fillRect(x + (i * 6 + (k % 5)) * u - e, y + Math.floor(k / 5) * u + dy - e, u + e * 2, u + e * 2);
+    }
+  };
+  if (edge) { const e = Math.max(1, Math.round(u * 0.7)); pass(0, edge, e); pass(e, edge, e); }
+  pass(0, color, 0);
+  if (lit) pass(0, lit, 0, 3);
+}
+
+// ---------- the field, from above ----------
+export const SIDE = 26.65; // yards from the middle to a sideline
+const DOTS = 18, HALF = 44; // dots a yard, and yards painted either side of the middle
+const WHITE = '#fbf8ef';
+
+/** A stretch of field between two yard lines, in several sizes (far away it is drawn from a smaller one). */
+export interface Strip { from: number; to: number; sizes: { c: HTMLCanvasElement; across: number; along: number }[] }
+type Box = (u: number, yard: number, w: number, h: number, f: string) => void;
+
+function strip(from: number, to: number, paint: (box: Box) => void): Strip {
+  const c = canvasOf(HALF * 2 * DOTS, (to - from) * DOTS), g = c.getContext('2d')!;
+  paint((u, yard, w, h, f) => {
+    g.fillStyle = f;
+    g.fillRect(Math.round((u + HALF) * DOTS), Math.round((to - yard - h) * DOTS), Math.max(1, Math.round(w * DOTS)), Math.max(1, Math.round(h * DOTS)));
+  });
+  const sizes = [{ c, across: DOTS, along: DOTS }];
+  for (const [x, y] of [[2, 2], [1, 2], [2, 2]]) { // halve it step by step, so nothing drops out
+    const p = sizes[sizes.length - 1], n = canvasOf(p.c.width / x, p.c.height / y), ng = n.getContext('2d')!;
+    ng.imageSmoothingEnabled = true;
+    ng.drawImage(p.c, 0, 0, n.width, n.height);
+    sizes.push({ c: n, across: p.across / x, along: p.along / y });
+  }
+  return { from, to, sizes };
+}
+
+/** Letters lying on the grass, dw by dh yards a dot, starting at (u, yard). */
+function paintWord(box: Box, s: string, u: number, yard: number, dw: number, dh: number, f: string, grow = 0): void {
+  for (let i = 0; i < s.length; i++) {
+    const b = FINE[s[i]] ?? FINE[' '];
+    for (let k = 0; k < 35; k++) if (b[k] === '1') box(u + (i * 6 + (k % 5)) * dw - grow, yard + (6 - Math.floor(k / 5)) * dh - grow, dw + 0.03 + grow * 2, dh + 0.03 + grow * 2, f);
+  }
+}
+
+const grassOf = (t: Theme): [string, string] => (t.snow ? [shade(AIR[t.light].grass[0], 0.42), shade(AIR[t.light].grass[1], 0.36)] : AIR[t.light].grass);
+
+function turf(box: Box, r: () => number, [a, b]: [string, string], from: number, to: number, snow: boolean): void {
+  box(-HALF, from, HALF * 2, to - from, shade(b, -0.1));
+  const n = Math.round((to - from) * 110);
+  for (let i = 0; i < n; i++) {
+    const q = r();
+    box(-HALF + r() * HALF * 2, from + r() * (to - from), 0.12 + r() * 0.5, 0.1, q < 0.5 ? shade(b, -0.12) : q < 0.9 ? shade(a, 0.12) : shade(a, snow ? 0.7 : 0.24));
+  }
+}
+
+/** Goal line to goal line. The yard lines themselves are drawn by the stage, so they stay sharp far away. */
+export function paintField(t: Theme): Strip {
+  const r = rng(5), [a, b] = grassOf(t);
+  return strip(0, 100, (box) => {
+    box(-HALF, 0, HALF * 2, 100, shade(b, -0.1));
+    for (let y = 0; y < 100; y += 5) box(-SIDE, y, SIDE * 2, 5, (y / 5) & 1 ? a : b);
+    for (let i = 0; i < 11500; i++) {
+      const q = r();
+      box(-HALF + r() * HALF * 2, r() * 100, 0.12 + r() * 0.5, 0.1, q < 0.5 ? shade(b, -0.12) : q < 0.9 ? shade(a, 0.12) : shade(a, t.snow ? 0.7 : 0.24));
+    }
+    if (!t.snow) for (let i = 0; i < 110; i++) box(-5 + r() * 10, r() * 100, 0.5 + r() * 0.8, 0.12, '#959f53'); // worn between the hashes
+    if (t.logo) { // the home team's letters at midfield
+      const n = t.logo.length * 6 - 1, d = Math.min(1.5, 27 / n), u = (-n * d) / 2, ink = deltaE(t.home[0], a) > 28 ? t.home[0] : t.home[1];
+      paintWord(box, t.logo, u, 50 - 3.5 * d, d, d, WHITE, 0.24);
+      paintWord(box, t.logo, u, 50 - 3.5 * d, d, d, ink);
+    }
+    for (let y = 10; y < 100; y += 10) for (const u of [-19.6, 13.6]) paintWord(box, String(Math.min(y, 100 - y)), u, y - 1.9, 0.54, 0.54, WHITE);
+    for (let y = 1; y < 100; y++) if (y % 5) for (const u of [-SIDE + 0.3, -7, 6.3, SIDE - 1]) box(u, y - 0.09, 0.7, 0.2, WHITE);
+    for (const u of [-SIDE - 1.2, SIDE]) box(u, 0, 1.2, 100, WHITE);
+  });
+}
+
+/** An end zone and the grass behind it: far (yards 100 to 118) or near (-18 to 0). */
+export function paintEnd(t: Theme, name: string, color: string, far: boolean): Strip {
+  const r = rng(far ? 7 : 8), y0 = far ? 100 : -10, from = far ? 100 : -18, to = far ? 118 : 0;
+  return strip(from, to, (box) => {
+    turf(box, r, grassOf(t), from, to, t.snow);
+    box(-SIDE, y0, SIDE * 2, 10, color);
+    for (let i = 0; i < 1100; i++) box(-SIDE + r() * SIDE * 2, y0 + r() * 9.8, 0.3, 0.1, t.snow && r() < 0.3 ? '#e8edf2' : shade(color, r() < 0.5 ? 0.12 : -0.14));
+    const n = name.length * 6 - 1, d = Math.min(1.5, 47 / n), h = clamp(d * 0.9, 0.7, 1.05);
+    paintWord(box, name, (-n * d) / 2, y0 + 5 - 3.5 * h, d, h, WHITE);
+    for (const u of [-SIDE - 1.2, SIDE]) box(u, y0, 1.2, 10, WHITE);
+    box(-SIDE - 1.2, far ? 110 : -11.2, SIDE * 2 + 2.4, 1.2, WHITE);
+  });
+}
+
+// ---------- the crowd ----------
+const HAIR = ['#2b1a26', '#5a3420', '#f3cf6b', '#a8452e', '#1c1420'];
+/** How big a fan can be drawn (1 = 12.4 dots a yard). */
+export const FAN_SIZES = [1, 0.7, 0.48, 0.33];
+export const FAN_DOTS = 12.4;
+const FAN = 44; // a fan's cell
+
+/** One fan, about 14 by 30 dots at size 1, his face at (x, y). */
+function fan(g: Px, x: number, y: number, r: () => number, dim: number, k: number, tops: string[], flag: [string, string]): void {
+  const pick = (l: string[]) => l[Math.floor(r() * l.length)];
+  const sk = tone(shade(pick(SKIN), dim), 0.7), top = tone(shade(pick(tops), dim), 0.7), hr = pack(shade(pick(HAIR), dim)), up = r();
+  g.oval(x, y + 11 * k, 5.6 * k, 8 * k, top);
+  g.oval(x, y, 3.8 * k, 4.3 * k, sk);
+  g.oval(x - 0.5 * k, y - 2.2 * k, 4.1 * k, 2.8 * k, [hr, hr, hr]);
+  if (up < 0.24) { // an arm up, some with a flag, some with both
+    g.limb(x + 4 * k, y + 8 * k, x + 7 * k, y - 6 * k, 1.5 * k, 1.3 * k, sk);
+    if (up < 0.08) { g.rect(x + 3 * k, y - 13 * k, 9 * k, 6 * k, pack(shade(flag[0], dim))); g.rect(x + 3 * k, y - 11 * k, 9 * k, 2 * k, pack(shade(flag[1], dim))); }
+    else if (up < 0.15) g.limb(x - 4 * k, y + 8 * k, x - 7 * k, y - 6 * k, 1.5 * k, 1.3 * k, sk);
+  } else if (up < 0.4) g.rect(x - 4 * k, y - 4 * k, 8 * k, 2 * k, pack(shade(up < 0.33 ? flag[0] : '#ffffff', dim))); // a cap
+}
+
+export class Fans {
+  readonly tops: string[];
+  readonly dim: number;
+  private rows = new Map<number, HTMLCanvasElement[]>();
+  /** Single fans for the side stands: 14 of them, a row of the sheet for each size. */
+  readonly singles: Sheet;
+  constructor(readonly t: Theme) {
+    const [h0, h1] = t.home;
+    this.tops = [h0, h0, h0, h0, h1, h1, t.away[0], '#c9d0e2', '#f2f0ea', '#4a5378', shade(h0, 0.3), shade(h0, -0.3)];
+    this.dim = AIR[t.light].dim;
+    this.singles = new Sheet(FAN, 14, FAN_SIZES.length);
+    const r = rng(23);
+    FAN_SIZES.forEach((f, i) => { for (let n = 0; n < 14; n++) fan(this.singles.cells[i * 14 + n], 20, 18, r, this.dim - 0.16, 1.1 * f, this.tops, t.home); });
+    this.singles.upload();
+  }
+  /** Row i of the stands behind an end zone at size f: two halves that jump in turn. 560 x 44 dots at size 1. */
+  row(i: number, size: number): HTMLCanvasElement[] {
+    const key = i * 8 + size;
+    let p = this.rows.get(key);
+    if (p) return p;
+    const f = FAN_SIZES[size], r = rng(11 + i * 31), pics = [0, 1].map(() => new Px(Math.ceil(560 * f), FAN));
+    let x = 8;
+    for (let n = 0; x < 552; n++) { fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, this.tops, this.t.home); x += 12 + r() * 3.8; }
+    this.rows.set(key, (p = pics.map((q) => q.bake())));
+    return p;
+  }
+}
+export const FAN_CELL = FAN;
+
+/** A soft dithered sky. */
+export function paintSky(w: number, h: number, light: Light): HTMLCanvasElement {
+  const p = new Px(Math.round(w), Math.round(h)), stops = AIR[light].sky.map(pack), bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  for (let y = 0; y < p.h; y++) {
+    const f = (y / p.h) * (stops.length - 1), k = Math.floor(f), t = clamp((f - k) * 1.6 - 0.3, 0, 1);
+    for (let x = 0; x < p.w; x++) p.d[y * p.w + x] = stops[Math.min(stops.length - 1, k + (t > (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16 ? 1 : 0))];
+  }
+  return p.bake();
+}

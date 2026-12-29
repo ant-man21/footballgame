@@ -21,7 +21,6 @@ export const TIME_SCALE = 1.2; // simulation runs this much faster than real tim
 export const MAX_THROW = 165; // longest throw, in pixels (~52 yards)
 export const PULL_POWER = 2.2; // pull mode: target offset = drag distance * this
 export const RESULT_TIME = 2.6; // seconds the result banner stays up
-export const CAM_ANCHOR = 130; // camera follows a runner once he's above this screen y
 
 // Colours (PICO-8-ish palette)
 export const C = {
@@ -29,4 +28,4 @@ export const C = {
   darkGrey: '#5f574f', navy: '#1d2b53', blue: '#29adff', ink: '#111d2b', orange: '#ffa300', pink: '#ff77a8',
 };
 // One colour per receiver, used for routes on the field and in play art.
-export const ROUTE_COLORS = [C.yellow, C.pink, C.orange, C.green, C.white];
+export const ROUTE_COLORS = ['#ffe14a', '#ff8fc0', '#ff9a3c', '#8ff0ff', '#ffffff'];

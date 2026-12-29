@@ -24,28 +24,59 @@ const careerScreens = new CareerScreens(game);
 game.onCareer = () => careerScreens.open();
 (window as unknown as { __careerUI: CareerScreens }).__careerUI = careerScreens;
 
-/** Portrait or landscape follows the screen: turn the phone and the game turns with it. */
+const box = document.getElementById('screen')!, safe = document.getElementById('safe')!;
+const field = document.getElementById('field') as HTMLCanvasElement; // the play itself, under the HUD
+game.fieldCtx = field.getContext('2d', { alpha: false });
+const ART = 680; // about how many art dots wide the field is; each is a whole number of screen pixels
+
+/** The picture is turned a quarter: a game on a phone held upright. */
+let turned = false;
+
+/**
+ * Menus and the career follow the phone, upright or sideways. A game is always sideways: on a phone held
+ * upright the picture is turned, so turning the phone fills the screen even with its rotation locked.
+ */
 function fit(): void {
-  const aspect = window.innerWidth / window.innerHeight;
-  const v = aspect > 1 ? landscapeView(aspect) : PORTRAIT;
-  if (v.landscape !== game.view.landscape || canvas.width !== v.w * HD) {
-    game.setView(v);
-    canvas.width = v.w * HD; // HD: a finer pixel grid for the players and the grass; everything else draws in logical pixels
+  const iw = window.innerWidth, ih = window.innerHeight;
+  turned = game.sideways && ih > iw && navigator.maxTouchPoints > 0;
+  const w = turned ? ih : iw, h = turned ? iw : ih, pad = getComputedStyle(safe), px = (s: string) => parseFloat(s) || 0;
+  const inset = turned // the top of the phone is at the left of the picture
+    ? { left: px(pad.paddingTop) / w, right: px(pad.paddingBottom) / w, bottom: px(pad.paddingLeft) / h }
+    : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h };
+  const v = game.sideways || w > h ? landscapeView(w / h, inset) : PORTRAIT;
+  const scale = Math.min(w / v.w, h / v.h), cw = Math.floor(v.w * scale), ch = Math.floor(v.h * scale);
+  game.setView(v);
+  if (canvas.width !== v.w * HD || canvas.height !== v.h * HD) {
+    canvas.width = v.w * HD; // HD: a finer pixel grid; everything draws in logical pixels
     canvas.height = v.h * HD;
   }
-  const scale = Math.min(window.innerWidth / v.w, window.innerHeight / v.h);
-  canvas.style.width = `${Math.floor(v.w * scale)}px`;
-  canvas.style.height = `${Math.floor(v.h * scale)}px`;
+  box.style.width = canvas.style.width = `${cw}px`;
+  box.style.height = canvas.style.height = `${ch}px`;
+  box.style.transform = turned ? 'rotate(90deg)' : '';
   ctx.imageSmoothingEnabled = false;
+  if (!v.landscape) return;
+  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((cw * dpr) / ART)); // screen pixels per art dot
+  const fw = Math.ceil((cw * dpr) / dot), fh = Math.ceil((ch * dpr) / dot);
+  if (field.width !== fw || field.height !== fh) { field.width = fw; field.height = fh; }
+  field.style.width = `${(fw * dot) / dpr}px`;
+  field.style.height = `${(fh * dot) / dpr}px`;
+  game.stage.size(fw, fh, (dot / dpr) * (v.w / cw));
 }
 fit();
+game.onTurn = fit;
 window.addEventListener('resize', fit);
 window.addEventListener('orientationchange', () => setTimeout(fit, 100));
 
 function toLogical(e: PointerEvent) {
-  const r = canvas.getBoundingClientRect();
-  return { x: ((e.clientX - r.left) / r.width) * game.view.w, y: ((e.clientY - r.top) / r.height) * game.view.h };
+  const r = canvas.getBoundingClientRect(), v = game.view;
+  if (turned) return { x: ((e.clientY - r.top) / r.height) * v.w, y: ((r.right - e.clientX) / r.width) * v.h };
+  return { x: ((e.clientX - r.left) / r.width) * v.w, y: ((e.clientY - r.top) / r.height) * v.h };
 }
+/** Tests: where a logical point is on the page. */
+(window as unknown as { __toPage: unknown }).__toPage = (p: { x: number; y: number }) => {
+  const r = canvas.getBoundingClientRect(), v = game.view;
+  return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + (p.x / v.w) * r.width, y: r.top + (p.y / v.h) * r.height };
+};
 
 let activePointer: number | null = null;
 canvas.addEventListener('pointerdown', (e) => {

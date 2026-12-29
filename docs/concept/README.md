@@ -1,6 +1,6 @@
 # Art concept
 
-A mock-up of a new look, on a loop. **Nothing here is part of the game**: open `index.html` in a browser.
+The mock-up the game's new look came from, on a loop: open `index.html` in a browser. The play view is now in the game, rewritten in `src/stage.ts`, `body.ts`, `arena.ts` and `px.ts`; nothing in this folder is used by it.
 
 The players are drawn like those in the volleyball game (`beachvball`): small, a dark outline, three tones a colour, plain faces.
 
@@ -22,5 +22,5 @@ The picture is always sideways. On a phone held upright the page turns it a quar
 - Keep the sideline view for the flavor part, such as halftime shows.
 
 ## So
-- **Playing**: the Madden angle with the sideline players, phone sideways (`madden.js`). Not yet seen by the owner when this was written.
+- **Playing**: the Madden angle with the sideline players, phone sideways (`madden.js`). The owner: "needs more quality to the animations and the players. It's not there but close. We can ship it", so it's in the game, with an art and animation pass to follow.
 - **Halftime shows and other flavor**: the sideline view (`scene.js`).

@@ -18,7 +18,6 @@ export type Pose = 'stand' | 'run' | 'stance' | 'block' | 'throw' | 'hold' | 'ca
 const OUTLINE = '#111d2b';
 const SHOE = '#1d1d24';
 const MASK = '#c2c3c7';
-const BALL = '#9b4a2c', BALL_HI = '#c46a3f', LACE = '#fff1e8';
 const INK = OUTLINE;
 export const SKINS = ['#f1c7a1', '#d9a06f', '#a86d45', '#7a4b2e', '#5a3620'];
 
@@ -402,21 +401,6 @@ export function hdPlayer(l: PlayerLook): { img: HTMLCanvasElement; hand: { x: nu
     cache.set(key, hit);
   }
   return hit;
-}
-
-let balls: HTMLCanvasElement[] | null = null;
-/** The ball in flight, in 4 spin frames (8 x 6 sprite pixels). */
-export function hdBall(frame: number): HTMLCanvasElement {
-  balls ??= [0, 1, 2, 3].map((f) => {
-    const g = new Grid(8, 6);
-    g.rect(2, 1, 4, 1, BALL); g.rect(1, 2, 6, 2, BALL); g.rect(2, 4, 4, 1, BALL);
-    g.rect(2, 2, 2, 1, BALL_HI);
-    g.set(1, 2, LACE); g.set(6, 2, LACE); g.set(1, 3, LACE); g.set(6, 3, LACE); // white stripes at the tips
-    if (f !== 3) { const lx = 2 + f; g.set(lx, 2, LACE); g.set(lx + 1, 2, LACE); } // laces roll round as it spins
-    g.outline();
-    return g.bake();
-  });
-  return balls[frame & 3];
 }
 
 let grass: HTMLCanvasElement | null = null;

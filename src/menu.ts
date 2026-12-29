@@ -86,13 +86,14 @@ export class Menu {
     const tabX0 = Math.round((v.w - (tabW * n + gap * (n - 1))) / 2);
     const tabs = this.cats.map((c, i) => ({ cat: c, r: { x: tabX0 + i * (tabW + gap), y: tabY, w: tabW, h: tabH } }));
     const top = tabY + tabH + 4, bottom = v.h - 22;
-    const cw = Math.floor((v.w - 8 - 4 * (cols - 1)) / cols);
+    const x0 = v.left + 4, x1 = v.w - v.right - 4; // clear of the notch and the home bar
+    const cw = Math.floor((x1 - x0 - 4 * (cols - 1)) / cols);
     const ch = Math.floor((bottom - top - 4 * (rows - 1)) / rows);
     const all = this.items.filter((it) => it.cat === this.tab);
     const pages = Math.max(1, Math.ceil(all.length / per));
     const page = Math.min(this.page, pages - 1);
     const cards = all.slice(page * per, page * per + per).map((it, i) => ({
-      it, r: { x: 4 + (i % cols) * (cw + 4), y: top + Math.floor(i / cols) * (ch + 4), w: cw, h: ch },
+      it, r: { x: x0 + (i % cols) * (cw + 4), y: top + Math.floor(i / cols) * (ch + 4), w: cw, h: ch },
     }));
     // quick buttons along the bottom
     const by = v.h - 18;
@@ -104,8 +105,8 @@ export class Menu {
     if (this.o.fieldGoal) labels.push({ type: 'fg', label: `FG ${this.o.fieldGoal}` });
     const bw = 52, total = labels.length * bw + (labels.length - 1) * 4;
     const quick = labels.map((l, i) => ({ ...l, r: { x: Math.round(v.w / 2 - total / 2 + i * (bw + 4)), y: by, w: bw, h: 14 } }));
-    const prev = pages > 1 ? { x: 4, y: by, w: 22, h: 14 } : null;
-    const next = pages > 1 ? { x: v.w - 26, y: by, w: 22, h: 14 } : null;
+    const prev = pages > 1 ? { x: x0, y: by, w: 22, h: 14 } : null;
+    const next = pages > 1 ? { x: x1 - 22, y: by, w: 22, h: 14 } : null;
     return { tabs, cards, quick, prev, next, page, pages };
   }
 
@@ -238,7 +239,7 @@ export class Menu {
       drawText(ctx, '<', prev.x + prev.w / 2, prev.y + 5, { align: 'center', color: C.yellow });
       box(ctx, next, C.ink, C.yellow);
       drawText(ctx, '>', next.x + next.w / 2, next.y + 5, { align: 'center', color: C.yellow });
-      drawText(ctx, `${page + 1}/${pages}`, v.w - 6, v.landscape ? 14 : 21, { align: 'right', color: C.yellow });
+      drawText(ctx, `${page + 1}/${pages}`, v.w - v.right - 6, v.landscape ? 20 : 21, { align: 'right', color: C.yellow });
     }
   }
 

@@ -11,14 +11,17 @@ import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
 import { DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
-import { type Actor, HASH_YD, Sim, type Tendency, arcHeight, flightFor, throwSpread } from './sim';
-import { type Facing, HD, type Pose, grassTile, hdBall, hdPlayer, identity } from './hd';
+import { HASH_YD, Sim, type Tendency, throwSpread } from './sim';
+import { HD, grassTile } from './hd';
 import { type Kit, type TeamColor, shade } from './sprites';
+import type { Light, Theme } from './arena';
+import { INK, outfit } from './body';
+import { type Shot, Stage } from './stage';
 import { type Crowd, drawEndStands, drawGoalpost, padColor } from './stadium';
 import { drawBlimp } from './blimp';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
-import { type Vec, clamp, dist, lerp } from './util';
+import { type Vec, clamp, dist } from './util';
 import { type Roster, loadRoster, makeRoster, saveRoster } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View } from './view';
@@ -46,6 +49,9 @@ const hit = (r: Rect, p: Vec) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && 
 
 
 type Screen = 'title' | 'intro' | 'huddle' | 'play' | 'banner' | 'halftime' | 'final' | 'roster' | 'career';
+/** The screens of a game in progress: always played with the phone sideways. */
+const GAME_SCREENS: Screen[] = ['intro', 'huddle', 'play', 'banner', 'halftime', 'final'];
+const LIGHTS: Light[] = ['day', 'sunset', 'night'];
 
 /** A career game handed to the field: the match (maybe already in progress) and how to run it. */
 export interface CareerGameSetup {
@@ -98,12 +104,24 @@ export class Game {
   throws: { who: string | null; depth: number }[] = [];
   private queuedScramble = false; // a scramble called before he had the snap // your recent throws: who to, how deep (the defense adjusts)
   view: View = PORTRAIT;
+  stage = new Stage(); // the field during a play: camera, players, stadium
+  fieldCtx: CanvasRenderingContext2D | null = null; // its own canvas, under the HUD's (main.ts)
+  private light: Light = 'day'; // the time of day, when the game doesn't say
   clock = 0;
   paused = false; // tests step the sim by hand
   pauseOpen = false; // the pause menu
   private confirmRestart = false;
   autoplay = false; // tests: the CPU brain plays your side too
-  screen: Screen = 'title';
+  private scr: Screen = 'title';
+  get screen(): Screen { return this.scr; }
+  set screen(s: Screen) {
+    const was = this.sideways;
+    this.scr = s;
+    if (this.sideways !== was) this.onTurn?.();
+  }
+  /** A game is on: the picture is sideways, whichever way the phone is held. */
+  get sideways(): boolean { return GAME_SCREENS.includes(this.scr); }
+  onTurn: (() => void) | null = null; // main.ts refits the screen when a game starts or ends
   banner: (Banner & { kind: 'play' | 'punt' | 'note' | 'kick' }) | null = null; // kick: your kickoff, deep or onside
   private bannerAt = 0;
   private halftimeAt = 0; // the halftime show started (school games)
@@ -115,7 +133,7 @@ export class Game {
   private snapAt = 0;
   private queuedThrow: Vec | null = null; // released before the QB had the snap
   runoff = 0; // game seconds run off since the last play ended (the play clock)
-  camY = 0; // how far (world px) the view has scrolled upfield to follow the ball
+  camY = 0; // scrolls the flat field (the title screen and the pregame show)
   careerGame: CareerGameSetup | null = null; // playing a career game (coach calls the plays), or a high school / college exhibition
   level: Level = 'pro'; // PLAY NOW's level of play
   intro: Intro | null = null; // the pregame show
@@ -157,47 +175,20 @@ export class Game {
   /** Kept for tests and older callers: the huddle menu is the "playbook". */
   get menuOpen(): boolean { return this.screen === 'huddle' || this.screen === 'title' || !!(this.menu && this.menu.showSettings); }
 
-  setView(v: View): void {
-    this.view = v; this.drag = null; this.stick = null;
-    this.camY = Math.min(this.camY, this.camLimit());
-    if (this.sim.phase === 'presnap' || this.screen !== 'play') this.camY = this.camBase();
-  }
+  setView(v: View): void { this.view = v; this.drag = null; this.stick = null; }
 
-  /**
-   * The camera stops a little past the back of the end zone: near the goal line
-   * the field shifts so the end zone sits near the top of the screen, with the
-   * goalposts and the first rows of the stands above it.
-   * This is the largest camY that keeps the end line that far down.
-   */
-  camLimit(): number {
-    const v = this.view;
-    const endLine = LOS_Y - (110 - this.fieldBallOn) * YD; // back of the end zone, world y
-    const top = v.landscape ? 26 : 19 + 34; // below the portrait scoreboard, plus a view of the stands
-    return (top - v.oy) / v.s - endLine;
-  }
-  /** Where the camera rests before the snap: normally 0, shifted up in the red zone. */
-  camBase(): number { return Math.min(0, this.camLimit()); }
-
-  // world <-> screen
+  // world <-> screen on the flat field (the play itself goes through stage.project / stage.ground)
   sx = (x: number) => this.view.ox + x * this.view.s;
   sy = (y: number) => this.view.oy + (y + this.camY) * this.view.s;
-  wx = (x: number) => (x - this.view.ox) / this.view.s;
-  wy = (y: number) => (y - this.view.oy) / this.view.s - this.camY;
 
-  get playsButton(): Rect {
-    return this.view.landscape ? { x: 3, y: this.view.h - 16, w: this.view.panel - 6, h: 13 } : { x: 4, y: this.view.h - 16, w: 40, h: 12 };
-  }
-  get modeButton(): Rect {
-    const v = this.view;
-    return v.landscape ? { x: v.w - v.panel + 3, y: v.h - 16, w: v.panel - 6, h: 13 } : { x: v.w - 62, y: v.h - 16, w: 58, h: 12 };
-  }
-  get flipButton(): Rect {
-    const v = this.view;
-    return v.landscape ? { x: 3, y: v.h - 50, w: v.panel - 6, h: 13 } : { x: 4, y: v.h - 30, w: 40, h: 12 };
-  }
+  // buttons over the field, clear of the notch and the home bar
+  private get edge() { const v = this.view; return { l: v.left + 4, r: v.w - v.right - 4, b: v.h - Math.min(v.bottom, 8) - 4 }; }
+  get playsButton(): Rect { const e = this.edge; return { x: e.l, y: e.b - 16, w: 46, h: 16 }; }
+  get flipButton(): Rect { const e = this.edge; return { x: e.l, y: e.b - 36, w: 46, h: 16 }; }
+  get modeButton(): Rect { const e = this.edge; return { x: e.r - 46, y: e.b - 16, w: 46, h: 16 }; }
   get pauseButton(): Rect {
-    const v = this.view;
-    return v.landscape ? { x: v.w - v.panel + 3, y: 3, w: v.panel - 6, h: 13 } : { x: v.w - 17, y: 2, w: 15, h: 15 };
+    const e = this.edge;
+    return this.screen === 'huddle' ? { x: this.view.w - this.view.right - 45, y: 3, w: 42, h: 13 } : { x: e.r - 36, y: 4, w: 36, h: 15 };
   }
   /** Pause menu buttons. */
   get pauseButtons(): { resume: Rect; timeout: Rect; settings: Rect; team: Rect; restart: Rect; title: Rect } {
@@ -247,6 +238,7 @@ export class Game {
     this.pauseOpen = false;
     this.confirmSim = false;
     this.cardAt = null;
+    this.light = LIGHTS[(setup.match.names.you.length * 7 + setup.match.names.cpu.charCodeAt(0) + setup.match.names.you.charCodeAt(0)) % 3];
     this.halfShown = setup.match.quarter >= 3; // (a game picked up in the second half has had its halftime)
     const go = () => { this.startHuddle(); if (setup.label) this.showToast(setup.label); };
     if (setup.intro) this.startIntro(setup.intro, go); else go();
@@ -301,6 +293,7 @@ export class Game {
     }
     this.careerGame = null;
     this.match = new Match('you', Number(this.settings.quarter) * 60);
+    this.light = LIGHTS[Math.floor(Math.random() * 3)];
     this.hookMatch();
     this.cpuTeam = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength); // a new opponent each game
     this.history = [];
@@ -349,7 +342,6 @@ export class Game {
     this.fieldBallOn = d.ballOn;
     this.lineToGain = d.ballOn + d.toGo;
     this.attackingYours = !this.onOffense;
-    this.camY = this.camBase();
     this.cpuTimeout();
 
     if (cg && !this.autoplay && this.careerHuddle(cg)) return;
@@ -461,6 +453,7 @@ export class Game {
       });
       this.snapAt = this.clock + DEF_PRESNAP;
     }
+    this.stage.cut(this.sim);
   }
 
   /** 4th down decided by the CPU or your coach: punts or kicks (true), or goes for it (false). */
@@ -505,7 +498,7 @@ export class Game {
 
   /** The kickoff buttons on the kick banner. */
   get kickButtons(): { deep: Rect; onside: Rect } {
-    const v = this.view, mid = v.landscape ? v.w / 2 : v.w / 2, y = (v.landscape ? 40 : 96) + 46;
+    const mid = this.view.w / 2, y = 86;
     return { deep: { x: mid - 68, y, w: 64, h: 16 }, onside: { x: mid + 4, y, w: 64, h: 16 } };
   }
 
@@ -551,11 +544,11 @@ export class Game {
     const qb = this.sim.qb;
     let t: Vec;
     if (this.mode === 'pull') {
-      const dx = start.x - cur.x, dy = start.y - cur.y; // screen px; same feel in both orientations
+      const dx = start.x - cur.x, dy = start.y - cur.y; // screen px
       if (Math.hypot(dx, dy) < 5) return null;
       t = { x: qb.x + dx * PULL_POWER, y: qb.y + dy * PULL_POWER };
     } else {
-      t = { x: this.wx(cur.x), y: this.wy(cur.y - AIM_OFFSET) }; // just above the finger
+      t = this.stage.ground({ x: cur.x, y: cur.y - AIM_OFFSET }); // just above the finger
       if (dist(t, qb) < 12) return null;
     }
     const d = dist(t, qb);
@@ -613,8 +606,9 @@ export class Game {
     if (!this.onOffense) { this.stick = { origin: p, cur: p }; return; } // defense: joystick anywhere
     if (phase === 'run' && this.sim.carrier === this.sim.qb) { this.stick = { origin: p, cur: p }; return; } // your QB is running: steer him
 
-    if (hit(this.modeButton, p)) { this.settings.aim = this.mode === 'pull' ? 'aim' : 'pull'; this.applySettings(); return; }
-    if (hit(this.playsButton, p) && !this.careerGame?.coachCalls) { // back to the huddle to change the call
+    const calm = phase === 'presnap' || phase === 'done'; // (the corner buttons are away while the play runs)
+    if (calm && hit(this.modeButton, p)) { this.settings.aim = this.mode === 'pull' ? 'aim' : 'pull'; this.applySettings(); return; }
+    if (calm && hit(this.playsButton, p) && !this.careerGame?.coachCalls) { // back to the huddle to change the call
       if (phase === 'presnap') this.startHuddle();
       return;
     }
@@ -809,14 +803,6 @@ export class Game {
       }
     }
 
-    // camera follows the ball upfield: the runner, or a deep ball in the air
-    let focus: number | null = null;
-    if (sim.carrier) focus = sim.carrier.y;
-    else if (sim.phase === 'air' && sim.ball) focus = sim.ballGround().y - sim.ballHeight();
-    if (focus !== null) {
-      const want = Math.min(Math.max(this.camY, this.view.camAnchor - focus, this.camBase()), this.camLimit());
-      this.camY = lerp(this.camY, want, Math.min(1, dt * 6));
-    }
   }
 
   /** Where (across the field) the next snap goes after this play: the hash rule. */
@@ -865,15 +851,9 @@ export class Game {
       if (this.pauseOpen) this.renderPause(ctx);
       return;
     }
-    drawField(ctx, this, this.fieldBallOn, this.lineToGain, this.attackingYours);
-    if (this.screen === 'play' || this.banner?.kind === 'play') {
-      if (this.onOffense || this.screen === 'banner') this.renderRoutes(ctx);
-      this.renderPlayers(ctx);
-      this.renderEyes(ctx);
-      this.renderOffscreen(ctx);
-      this.renderAim(ctx);
-      this.renderBall(ctx);
-    }
+    ctx.clearRect(0, 0, this.view.w, this.view.h); // the field shows through from its own canvas
+    if (this.fieldCtx) this.stage.draw(this.fieldCtx, this.shot());
+    this.renderDrag(ctx);
     this.renderWeather(ctx);
     this.renderHud(ctx);
     this.renderStick(ctx);
@@ -946,6 +926,7 @@ export class Game {
     return w; // its width
   }
 
+  private cardEnd = 60; // where that card ends (a toast goes under it)
   /** Career games: who's who as you take the field (both schools, which one is you), the storyline and the weather. */
   private renderCard(ctx: CanvasRenderingContext2D): void {
     const cg = this.careerGame;
@@ -953,18 +934,20 @@ export class Game {
     if (this.cardAt === null) this.cardAt = this.clock;
     const t = this.clock - this.cardAt;
     if (t > 4.5) return;
-    const v = this.view, mid = v.landscape ? v.w / 2 : W / 2, w = Math.min(170, v.w - 10);
-    const story = cg.card?.story, h = story ? 56 : 46, y0 = v.landscape ? 26 : 50;
+    const story = cg.card?.story, h = story ? 56 : 46;
+    const longest = Math.max(...(['you', 'cpu'] as const).map((q) => textWidth(`${cg.schools![q].name} ${cg.schools![q].mascot}`) + textWidth(this.match.names[q])));
+    const { x: x0, y: y0, w } = this.topSpot(Math.max(longest + 34, 160)), mid = x0 + w / 2;
     ctx.globalAlpha = t > 3.8 ? Math.max(0, (4.5 - t) / 0.7) : 1;
     ctx.fillStyle = 'rgba(17,29,43,0.92)';
-    ctx.fillRect(Math.round(mid - w / 2), y0, w, h);
+    ctx.fillRect(x0, y0, w, h);
+    this.cardEnd = y0 + h;
     let y = y0 + 4;
     if (story) { drawText(ctx, story, mid, y, { align: 'center', color: /RIVAL/.test(story) ? C.orange : C.yellow }); y += 10; }
     const row = (side: Side) => {
-      this.teamChip(ctx, side, mid - w / 2 + 4, y);
+      const chip = this.teamChip(ctx, side, x0 + 4, y);
       const sc = cg.schools![side];
-      drawText(ctx, `${sc.name} ${sc.mascot}`, mid - w / 2 + 26, y + 2, { color: C.white });
-      if (side === 'you') drawText(ctx, 'YOU', mid + w / 2 - 4, y + 2, { align: 'right', color: C.yellow });
+      drawText(ctx, `${sc.name} ${sc.mascot}`, x0 + 8 + Math.max(chip, 18), y + 2, { color: C.white });
+      if (side === 'you') drawText(ctx, 'YOU', x0 + w - 4, y + 2, { align: 'right', color: C.yellow });
       y += 13;
     };
     row('you');
@@ -990,21 +973,25 @@ export class Game {
     }
   }
 
+  /** Room for a w wide box between the score and PAUSE, as near the middle as it goes; under them if it doesn't fit. */
+  private topSpot(w: number): { x: number; y: number; w: number } {
+    const x0 = this.edge.l + 129, x1 = this.pauseButton.x - 5, mid = this.view.w / 2;
+    if (w > x1 - x0) { const bw = Math.min(w, this.view.w - 20); return { x: Math.round(mid - bw / 2), y: 34, w: bw }; }
+    const bw = Math.min(Math.max(w, 130), x1 - x0);
+    return { x: Math.round(clamp(mid - bw / 2, x0, x1 - bw)), y: 4, w: bw };
+  }
+
   private renderPauseButton(ctx: CanvasRenderingContext2D): void {
     const b = this.pauseButton;
-    if (this.view.landscape) { button(ctx, b, 'PAUSE', C.white); return; }
-    ctx.fillStyle = 'rgba(17,29,43,0.9)';
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.fillStyle = C.white;
-    ctx.fillRect(b.x + 4, b.y + 4, 2, 7); // "II"
-    ctx.fillRect(b.x + 9, b.y + 4, 2, 7);
+    button(ctx, b, 'PAUSE', C.white);
   }
 
   private renderToast(ctx: CanvasRenderingContext2D): void {
     const t = this.toast;
     if (!t || this.clock > t.until) return;
-    const v = this.view, mid = v.landscape ? v.w / 2 : W / 2, y = v.landscape ? 16 : 34;
-    const tw = textWidth(t.text) + 10;
+    const v = this.view, tw = textWidth(t.text) + 10, clear = this.screen === 'huddle' ? 0 : this.edge.l + 130; // right of the score
+    const card = this.careerGame?.schools && this.cardAt !== null && this.clock - this.cardAt < 4.5; // under the who's-who card
+    const mid = Math.max(v.w / 2, clear + tw / 2), y = this.screen === 'huddle' ? 16 : card ? this.cardEnd + 7 : 24;
     ctx.fillStyle = 'rgba(17,29,43,0.92)';
     ctx.fillRect(Math.round(mid - tw / 2), y - 3, tw, 11);
     drawText(ctx, t.text, mid, y, { align: 'center', color: t.color });
@@ -1029,8 +1016,6 @@ export class Game {
     }
   }
 
-  /** Per-player animation: where he was last frame, how fast he's moving, how far through his stride. */
-  private anim = new WeakMap<Actor, { x: number; y: number; t: number; vx: number; vy: number; stride: number; side: boolean }>();
   private hype = 0;
   private hypeClock = 0;
   /** The crowd: the home school's colours, and how loud it is (follows the play: a catch and run, a pick, a touchdown). */
@@ -1048,214 +1033,58 @@ export class Game {
     };
   }
 
-  /** Screen spot of the ball carrier's (or the QB's) ball hand this frame: the ball is drawn there. */
-  private ballHand: Vec | null = null;
-
-  private poseFor(p: Actor, speed: number): Pose {
-    const sim = this.sim;
-    if (sim.phase === 'presnap') return p.kind === 'ol' || p.kind === 'dl' ? 'stance' : 'stand';
-    if (sim.phase === 'done') {
-      const tackled = sim.result === 'sack' ? sim.qb : (sim.result === 'catch' || sim.result === 'run') && !sim.touchdown && !sim.outOfBounds ? sim.carrier : null;
-      if (p === tackled) return 'down';
-      return speed > 8 ? 'run' : 'stand';
-    }
-    if (p === sim.qb) {
-      if (sim.phase === 'air' && sim.airT < 0.3) return 'throw'; // follow-through
-      if (sim.phase === 'live') return this.cpuQb?.windup && !this.onOffense ? 'throw' : speed > 8 ? 'carry' : 'hold';
-    }
-    if (sim.phase === 'run' && p === sim.carrier) return 'carry';
-    if (sim.phase === 'air' && sim.ball) { // hands up as the ball arrives
-      const left = sim.ball.dur - sim.ball.t;
-      if (left < 0.45 && dist(p, sim.ball.to) < 9 * YD && (p === sim.intended || p.team === 'def')) return 'catch';
-    }
-    if (p.engaged || p.engagedBy || p.heldBy || (p.job === 'block' && speed < 20)) return 'block';
-    return speed > 8 ? 'run' : 'stand';
+  private themeOf: { cg: CareerGameSetup | null; light: Light; t: Theme } | null = null;
+  /** The stadium this game is in. */
+  private theme(): Theme {
+    const cg = this.careerGame, c = cg?.crowd, w = cg?.weather;
+    const light: Light = w ? (w.night ? 'night' : 'day') : cg && !c?.big ? 'night' : this.light; // high school is Friday night
+    if (this.themeOf?.cg === cg && this.themeOf.light === light) return this.themeOf.t;
+    const t: Theme = {
+      light, snow: w?.sky === 'SNOW', big: !!c?.big, logo: c?.abbr ?? (c ? c.homeName.slice(0, 1) : null),
+      home: c?.home ?? ['#2f7fe8', '#24408f'], away: c?.away ?? ['#e2463f', '#8c2230'],
+      signs: c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
+    };
+    this.themeOf = { cg, light, t };
+    return t;
   }
 
-  private renderPlayers(ctx: CanvasRenderingContext2D): void {
-    const kits = this.careerGame?.kits;
-    const offColor = kits ? (this.attackingYours ? kits.cpu : kits.you) : this.attackingYours ? 'red' : 'blue';
-    const defColor = kits ? (this.attackingYours ? kits.you : kits.cpu) : this.attackingYours ? 'blue' : 'red';
-    const s = this.view.s;
-    this.ballHand = null;
-    for (const p of [...this.sim.actors].sort((a, b) => a.y - b.y)) {
-      const build = p.kind === 'qb' ? 'qb' : p.kind === 'ol' || p.kind === 'dl' ? 'big' : 'skill';
-      // movement since the last frame drives the run cycle, the lean and which way he faces
-      let a = this.anim.get(p);
-      if (!a) { a = { x: p.x, y: p.y, t: this.clock, vx: 0, vy: 0, stride: Math.random() * 4, side: false }; this.anim.set(p, a); }
-      const dt = this.clock - a.t;
-      if (dt > 0) {
-        const k = Math.min(1, dt * 12);
-        a.vx += ((p.x - a.x) / dt - a.vx) * k;
-        a.vy += ((p.y - a.y) / dt - a.vy) * k;
-        a.stride += Math.hypot(p.x - a.x, p.y - a.y) / (1.1 * YD); // a frame every ~1.1 yards
-        a.x = p.x; a.y = p.y; a.t = this.clock;
-      }
-      const speed = Math.hypot(a.vx, a.vy);
-      const pose = this.poseFor(p, speed);
-      // running across the field: the side view (with a little hysteresis so he doesn't flicker on diagonals)
-      const moving = pose === 'run' || pose === 'carry' || pose === 'catch';
-      const ax = Math.abs(a.vx), ay = Math.abs(a.vy);
-      if (!moving || speed < 12) a.side = false;
-      else if (ax > ay * 1.3) a.side = true;
-      else if (ay > ax * 0.9) a.side = false;
-      let facing: Facing = p.team === 'off' ? 'up' : 'down';
-      if (a.side) facing = a.vx > 0 ? 'right' : 'left';
-      else if (pose === 'run' && speed > 12 && ay > ax * 0.7) facing = a.vy < 0 ? 'up' : 'down'; // turned to run
-      const lean = !a.side && (pose === 'run' || pose === 'carry') ? (a.vx > 14 && ax > ay * 0.6 ? 1 : a.vx < -14 && ax > ay * 0.6 ? -1 : 0) : 0;
-      const id = identity(p.pl?.name ?? p.id, p.kind);
-      const { img, hand } = hdPlayer({ team: p.team === 'off' ? offColor : defColor, build, facing, pose, frame: Math.floor(a.stride) & 3, lean, num: id.num, skin: id.skin });
-      const x = this.sx(p.x), y = this.sy(p.y);
-      const w = (img.width / HD) * s, h = (img.height / HD) * s;
-      const px = Math.round((x - w / 2) * HD) / HD, py = Math.round((y - h / 2 - 1) * HD) / HD;
-      // shadow under his feet
-      ctx.fillStyle = p.user ? 'rgba(255,236,39,0.55)' : 'rgba(0,0,0,0.28)';
-      ctx.beginPath();
-      ctx.ellipse(Math.round(x * HD) / HD, py + h - 1 / HD * 2, w * 0.42, 1.1 * s, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.drawImage(img, px, py, w, h);
-      const sim = this.sim;
-      if (hand && (p === sim.ball?.carrier || (p === sim.qb && !sim.ball))) this.ballHand = { x: px + ((hand.x + 0.5) / HD) * s, y: py + ((hand.y + 0.5) / HD) * s };
-      if (p.user) { // a little marker over your linebacker
-        const mx = Math.round(x), my = Math.round(py - 4);
-        ctx.fillStyle = C.yellow;
-        ctx.fillRect(mx - 2, my, 5, 1);
-        ctx.fillRect(mx - 1, my + 1, 3, 1);
-        ctx.fillRect(mx, my + 2, 1, 1);
-      }
+  /** This moment of the game, for the stage to draw. */
+  private shot(): Shot {
+    const kits = this.careerGame?.kits, mine = !this.attackingYours, sim = this.sim; // (whose ball it was at the snap: the match may have moved on)
+    const you: TeamColor = kits?.you ?? 'blue', cpu: TeamColor = kits?.cpu ?? 'red', qb = this.cpuQb;
+    const zone = (side: Side) => {
+      const k = kits?.[side], color = k ? shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3) : outfit(side === 'you' ? 'blue' : 'red').helmet;
+      return { name: this.careerGame?.schools?.[side].name ?? this.match.names[side], color };
+    };
+    const play = this.screen === 'play', to = play && this.drag ? this.target() : null, throwing = !!to && !this.isScramble(to);
+    let aim: Shot['aim'] = null;
+    if (to && throwing) { // the ball comes down somewhere inside this oval: it stretches with distance and grows under pressure
+      const from = { x: sim.qb.x, y: sim.qb.y - 3 }, sp = throwSpread(dist(from, to), sim.pressured, sim.armFactor, sim.poise);
+      const k = sim.movingFactor * sim.accFactor; // throwing on the run spreads it; accuracy tightens it
+      aim = { to, along: sp.along * k, lat: sp.lat * k, pressured: sim.pressured, inner: HALF_RING };
     }
+    return {
+      clock: this.clock, still: this.paused || this.pauseOpen || !!this.menu?.showSettings, sim,
+      players: play || this.banner?.kind === 'play', onOffense: mine,
+      ballOn: this.fieldBallOn, lineToGain: this.lineToGain,
+      offKit: mine ? you : cpu, defKit: mine ? cpu : you,
+      theme: this.theme(), zones: { far: zone(mine ? 'cpu' : 'you'), near: zone(mine ? 'you' : 'cpu') },
+      hype: this.crowd().hype, windup: qb ? !!qb.windup : throwing, aim,
+      eyes: !mine && qb?.eyes ? { angle: qb.eyeAngle, hot: !!qb.windup } : null,
+      party: mine && sim.phase === 'done' && sim.touchdown && this.screen !== 'final',
+    };
   }
 
-  /** Defense: where the CPU quarterback is looking. Turns orange when he's about to throw. */
-  private renderEyes(ctx: CanvasRenderingContext2D): void {
-    const sim = this.sim;
-    const qb = this.cpuQb;
-    if (this.onOffense || !qb?.eyes || sim.phase !== 'live') return;
-    const qx = this.sx(sim.qb.x), qy = this.sy(sim.qb.y);
-    const ux = Math.cos(qb.eyeAngle), uy = Math.sin(qb.eyeAngle);
-    const len = 26;
-    ctx.fillStyle = qb.windup ? C.orange : C.yellow;
-    for (let i = 5; i < len; i += qb.windup ? 1 : 2) ctx.fillRect(Math.round(qx + ux * i), Math.round(qy + uy * i), 1, 1);
-    const tx = qx + ux * len, ty = qy + uy * len;
-    for (const side of [-1, 1]) {
-      for (let k = 1; k <= 3; k++) {
-        ctx.fillRect(Math.round(tx - ux * k + -uy * side * k), Math.round(ty - uy * k + ux * side * k), 1, 1);
-      }
-    }
-  }
-
-  /** Little arrows at the top edge for receivers who have run off the screen. */
-  private renderOffscreen(ctx: CanvasRenderingContext2D): void {
-    const top = this.view.landscape ? 0 : 20;
-    for (const r of this.sim.receivers) {
-      if (this.sy(r.y) >= top) continue;
-      const x = Math.round(this.sx(r.x));
-      ctx.fillStyle = this.onOffense ? r.color : C.red;
-      ctx.fillRect(x, top + 1, 1, 1);
-      ctx.fillRect(x - 1, top + 2, 3, 1);
-      ctx.fillRect(x - 2, top + 3, 5, 1);
-    }
-  }
-
-  /** Faint route lines for your plays: strong before the snap, a light reminder after. */
-  private renderRoutes(ctx: CanvasRenderingContext2D): void {
-    const sim = this.sim;
-    if (sim.phase === 'done' || sim.phase === 'run') return;
-    ctx.globalAlpha = sim.phase === 'presnap' ? 0.55 : 0.18;
-    for (const r of sim.receivers) {
-      ctx.fillStyle = r.color;
-      let prev: Vec = r; // from where he is now through the rest of the route
-      for (const q of r.path.slice(r.leg)) {
-        const n = Math.max(1, Math.floor((dist(prev, q) * this.view.s) / 3));
-        for (let i = 0; i <= n; i++) {
-          const x = prev.x + ((q.x - prev.x) * i) / n, y = prev.y + ((q.y - prev.y) * i) / n;
-          ctx.fillRect(Math.round(this.sx(x)), Math.round(this.sy(y)), 1, 1);
-        }
-        prev = q;
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  private renderAim(ctx: CanvasRenderingContext2D): void {
+  /** Your finger on a throw: the pull line, or RUN when it's aimed straight back. */
+  private renderDrag(ctx: CanvasRenderingContext2D): void {
     const to = this.target();
-    if (!to || !this.drag) return;
-    const s = this.view.s;
+    if (!to || !this.drag || this.screen !== 'play') return;
     if (this.mode === 'pull') {
-      const { start, cur } = this.drag;
-      const n = Math.max(1, Math.floor(dist(start, cur) / 3));
-      ctx.fillStyle = 'rgba(255,241,232,0.35)';
-      for (let i = 0; i <= n; i++) {
-        ctx.fillRect(Math.round(start.x + ((cur.x - start.x) * i) / n), Math.round(start.y + ((cur.y - start.y) * i) / n), 1, 1);
-      }
+      const { start, cur } = this.drag, n = Math.max(1, Math.floor(dist(start, cur) / 3));
+      ctx.fillStyle = 'rgba(255,241,232,0.5)';
+      for (let i = 0; i <= n; i++) ctx.fillRect(Math.round(start.x + ((cur.x - start.x) * i) / n), Math.round(start.y + ((cur.y - start.y) * i) / n), 1, 1);
     }
-    const qb = this.sim.qb;
-    if (this.isScramble(to)) { // aimed straight back: letting go means scramble
-      drawText(ctx, 'RUN', Math.round(this.sx(qb.x)), Math.round(this.sy(qb.y)) + 8 * s, { align: 'center', color: C.yellow, shadow: '#000' });
-      return;
-    }
-    const from = { x: qb.x, y: qb.y - 3 };
-    const { peak } = flightFor(from, to, this.sim.zip);
-    const steps = Math.max(6, Math.floor((dist(from, to) * s) / 6));
-    const march = (this.clock * 2) % 1;
-    for (let i = 0; i < steps; i++) {
-      const f = (i + march) / steps;
-      const gx = this.sx(from.x + (to.x - from.x) * f), gy = this.sy(from.y + (to.y - from.y) * f);
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
-      ctx.fillRect(Math.round(gx), Math.round(gy), 1, 1);
-      ctx.fillStyle = C.white;
-      ctx.fillRect(Math.round(gx), Math.round(gy - arcHeight(peak, f) * s), 2, 2);
-    }
-    // Landing oval: the ball will come down somewhere inside it. It stretches
-    // along the throw line with distance and grows under pressure (orange).
-    const pressured = this.sim.pressured;
-    const sp = throwSpread(dist(from, to), pressured, this.sim.armFactor, this.sim.poise);
-    const k = this.sim.movingFactor * this.sim.accFactor; // throwing on the run spreads it; accuracy tightens it
-    const along = sp.along * s * k, lat = sp.lat * s * k;
-    const u = { x: (to.x - from.x) / (dist(from, to) || 1), y: (to.y - from.y) / (dist(from, to) || 1) };
-    const x = Math.round(this.sx(to.x)), y = Math.round(this.sy(to.y));
-    ctx.fillStyle = pressured ? C.orange : C.yellow;
-    // the outer ring (faint) is as far off as the ball can land; the inner ring is where half the throws land
-    const ring = (k: number, alpha: number, gap: number) => {
-      const ra = along * k, rb = lat * k, n = Math.max(12, Math.round((ra + rb) * 2.5));
-      ctx.globalAlpha = alpha;
-      for (let i = 0; i < n; i += gap) {
-        const t = (i / n) * Math.PI * 2;
-        const a = Math.cos(t) * ra, b = Math.sin(t) * rb;
-        ctx.fillRect(Math.round(x + u.x * a - u.y * b), Math.round(y + u.y * a + u.x * b), 1, 1);
-      }
-      ctx.globalAlpha = 1;
-    };
-    ring(1, 0.4, 3);
-    if (along > 4) ring(HALF_RING, 1, 2);
-    ctx.fillRect(x - 1, y, 3, 1); // aim point
-    ctx.fillRect(x, y - 1, 1, 3);
-    if (along > 6) { // faint fill of the likely area so the big ovals read as an area
-      ctx.globalAlpha = 0.14;
-      ctx.beginPath();
-      ctx.ellipse(x, y, along * HALF_RING, lat * HALF_RING, Math.atan2(u.y, u.x), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  private renderBall(ctx: CanvasRenderingContext2D): void {
-    const sim = this.sim, s = this.view.s;
-    const draw = (img: HTMLCanvasElement, x: number, y: number) => {
-      const bw = (img.width / HD) * s, bh = (img.height / HD) * s;
-      ctx.drawImage(img, Math.round((x - bw / 2) * HD) / HD, Math.round((y - bh / 2) * HD) / HD, bw, bh);
-    };
-    // in someone's hands: the one ball, drawn at his ball hand (sprites have no ball of their own)
-    if (!sim.ball || sim.ball.carrier) {
-      if (this.ballHand) draw(hdBall(0), this.ballHand.x, this.ballHand.y);
-      return;
-    }
-    const g = sim.ballGround();
-    const h = sim.ballHeight() * s;
-    const x = this.sx(g.x), y = this.sy(g.y);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fillRect(Math.round(x - 1), Math.round(y), 3, 1);
-    draw(hdBall(Math.floor(sim.airT * 14)), x, y - h);
+    if (this.isScramble(to)) { const q = this.stage.project(this.sim.qb); drawText(ctx, 'RUN', q.x, Math.min(q.y + 4, this.view.h - 8), { align: 'center', color: C.yellow, shadow: '#000' }); }
   }
 
   /** Defense: the joystick under your thumb. */
@@ -1283,122 +1112,79 @@ export class Game {
     return '';
   }
 
-  private renderHud(ctx: CanvasRenderingContext2D): void {
-    const sim = this.sim;
-    const v = this.view;
-    const m = this.match;
-    const d = m.drive;
-    const offense = this.onOffense;
-    const showDown = this.screen === 'play';
-    const fieldMid = v.landscape ? v.w / 2 : W / 2;
-    const live = sim.phase === 'live' || sim.phase === 'air' || sim.phase === 'run';
-    const q = m.over ? (m.ot ? 'FINAL OT' : 'FINAL') : m.periodText;
-    const playClock = m.clockRunning && this.screen !== 'final' ? Math.max(0, Math.ceil(PLAY_CLOCK - this.runoff)) : null;
-    const pips = (x: number, y: number, n: number, color: string) => {
-      for (let i = 0; i < 3; i++) { ctx.fillStyle = i < n ? color : C.darkGrey; ctx.fillRect(x + i * 4, y, 3, 2); }
+  /** The score in the corner: both teams, the clock, then the down and where the ball is. */
+  private renderScore(ctx: CanvasRenderingContext2D): void {
+    const m = this.match, d = m.drive, cg = this.careerGame, x0 = this.edge.l, y0 = 4, h = 15, w = 45, mid = 32;
+    const plate = (x: number, y: number, pw: number, ph: number, f: string) => {
+      ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, pw + 2, ph + 2);
+      ctx.fillStyle = f; ctx.fillRect(x, y, pw, ph);
+      ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x, y, pw, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.fillRect(x, y + ph - 1, pw, 1);
     };
+    const team = (side: Side, x: number, left: boolean) => {
+      const bg = cg?.kits ? cg.kits[side].jersey : outfit(side === 'you' ? 'blue' : 'red').jersey, ink = inkOn(bg), name = m.names[side];
+      plate(x, y0, w, h, bg);
+      drawText(ctx, name, left ? x + 3 : x + w - 3, y0 + 3, { align: left ? 'left' : 'right', color: ink });
+      drawText(ctx, String(m.score[side]), left ? x + w - 3 : x + 3, y0 + 3, { scale: 2, align: left ? 'right' : 'left', color: ink });
+      for (let i = 0; i < 3; i++) { // timeouts left
+        ctx.globalAlpha = i < m.timeouts[side] ? 1 : 0.25; ctx.fillStyle = ink;
+        ctx.fillRect(left ? x + 3 + i * 5 : x + w - 6 - i * 5, y0 + 11, 3, 1);
+      }
+      ctx.globalAlpha = 1;
+    };
+    team('you', x0, true);
+    team('cpu', x0 + w + mid + 2, false);
+    if (cg?.kits) { ctx.fillStyle = C.yellow; ctx.fillRect(x0, y0 + h, w, 1); } // which one is you
+    plate(x0 + w + 1, y0, mid, h, '#f6f3ea');
+    const cx = x0 + w + 1 + mid / 2, over = m.over ? 'FINAL' : null, [q, clock] = m.periodText.split(' ');
+    drawText(ctx, over ?? q, cx, clock && !over ? y0 + 2 : y0 + 5, { align: 'center', color: INK });
+    if (clock && !over) drawText(ctx, clock, cx, y0 + 8, { align: 'center', color: INK });
+    if (this.screen !== 'play') return;
+    const y = y0 + h + 2, bar = w * 2 + mid + 2, playClock = m.clockRunning ? Math.max(0, Math.ceil(PLAY_CLOCK - this.runoff)) : null;
+    plate(x0, y, bar, 9, '#24305f');
+    drawText(ctx, d.downText, x0 + 3, y + 2, { color: C.yellow });
+    drawText(ctx, this.onOffense ? d.spotText : flipSpot(d.spotText), x0 + bar - 3, y + 2, { align: 'right', color: C.white });
+    if (playClock !== null && this.sim.phase === 'presnap') drawText(ctx, `:${String(playClock).padStart(2, '0')}`, cx, y + 2, { align: 'center', color: playClock <= 5 ? C.orange : C.grey });
+  }
 
-    if (v.landscape) { // plain panels for the HUD, edged by the low sideline wall
-      ctx.fillStyle = C.ink;
-      ctx.fillRect(0, 0, v.panel, v.h);
-      ctx.fillRect(v.w - v.panel, 0, v.panel, v.h);
-      ctx.fillStyle = '#1d2b53';
-      ctx.fillRect(v.panel - 2, 0, 2, v.h);
-      ctx.fillRect(v.w - v.panel, 0, 2, v.h);
-      ctx.fillStyle = padColor(this.crowd());
-      ctx.fillRect(v.panel - 1 / HD, 0, 1 / HD, v.h);
-      ctx.fillRect(v.w - v.panel, 0, 1 / HD, v.h);
-      const lx = 3;
-      if (this.careerGame?.kits) {
-        drawText(ctx, String(m.score.you), lx + this.teamChip(ctx, 'you', lx, 3) + 3, 5);
-        pips(lx + 34, 7, m.timeouts.you, C.yellow);
-        drawText(ctx, String(m.score.cpu), lx + this.teamChip(ctx, 'cpu', lx, 13) + 3, 15);
-        pips(lx + 34, 17, m.timeouts.cpu, C.grey);
-      } else {
-        drawText(ctx, `${m.names.you} ${m.score.you}`, lx, 5, { color: C.blue });
-        pips(lx + 30, 7, m.timeouts.you, C.blue);
-        drawText(ctx, `${m.names.cpu} ${m.score.cpu}`, lx, 13, { color: C.red });
-        pips(lx + 30, 15, m.timeouts.cpu, C.red);
-      }
-      drawText(ctx, q, lx, 25);
-      if (playClock !== null) drawText(ctx, `PLAY CLK ${playClock}`, lx, 33, { color: playClock <= 5 ? C.orange : C.grey });
-      drawText(ctx, offense ? 'OFFENSE' : 'DEFENSE', lx, 41, { color: offense ? C.blue : C.red });
-      if (showDown) {
-        drawText(ctx, d.downText, lx, 49, { color: C.yellow });
-        drawText(ctx, offense ? d.spotText : flipSpot(d.spotText), lx, 57);
-      }
-      if (offense) {
-        drawText(ctx, 'PLAY', lx, v.h - 34, { color: C.grey });
-        drawText(ctx, this.play.name, lx, v.h - 26, { color: C.yellow });
-        button(ctx, this.playsButton, this.careerGame?.coachCalls ? 'COACH' : 'PLAYS', live || this.careerGame?.coachCalls ? C.darkGrey : C.white);
-        if (sim.phase === 'presnap') button(ctx, this.flipButton, this.flipped ? 'FLIPPED' : 'FLIP', this.flipped ? C.yellow : C.white);
-        drawText(ctx, 'MODE', v.w - v.panel / 2, v.h - 26, { align: 'center', color: C.grey });
-        button(ctx, this.modeButton, this.mode.toUpperCase(), C.white);
-      } else {
-        drawText(ctx, 'YOU: MIKE', lx, v.h - 34, { color: C.yellow });
-        drawText(ctx, 'DRAG TO', v.w - v.panel + 3, v.h - 26, { color: C.grey });
-        drawText(ctx, 'TAKE OVER', v.w - v.panel + 3, v.h - 18, { color: C.grey });
-      }
-    } else {
-      ctx.fillStyle = 'rgba(17,29,43,0.9)';
-      ctx.fillRect(0, 0, v.w, 19);
-      if (this.careerGame?.kits) { // the schools' colours, yours outlined in yellow
-        drawText(ctx, String(m.score.you), 3 + this.teamChip(ctx, 'you', 3, 2) + 3, 4);
-        pips(5, 13, m.timeouts.you, C.yellow);
-        drawText(ctx, String(m.score.cpu), 43 + this.teamChip(ctx, 'cpu', 43, 2) + 3, 4);
-        pips(45, 13, m.timeouts.cpu, C.grey);
-      } else {
-        drawText(ctx, `${m.names.you} ${m.score.you}`, 5, 3, { color: C.blue });
-        pips(5, 9, m.timeouts.you, C.blue);
-        drawText(ctx, `${m.names.cpu} ${m.score.cpu}`, 45, 3, { color: C.red });
-        pips(45, 9, m.timeouts.cpu, C.red);
-      }
-      drawText(ctx, q, v.w - 21, 3, { align: 'right' });
-      if (playClock !== null) drawText(ctx, `:${String(playClock).padStart(2, '0')}`, v.w - 21, 11, { align: 'right', color: playClock <= 5 ? C.orange : C.grey });
-      if (showDown) {
-        drawText(ctx, d.downText, 85, 3, { color: C.yellow });
-        drawText(ctx, offense ? d.spotText : flipSpot(d.spotText), 85, 11);
-      }
-      if (offense) {
-        button(ctx, this.playsButton, this.careerGame?.coachCalls ? 'COACH' : 'PLAYS', live || this.careerGame?.coachCalls ? C.darkGrey : C.white);
-        if (sim.phase === 'presnap') button(ctx, this.flipButton, this.flipped ? 'FLIPPED' : 'FLIP', this.flipped ? C.yellow : C.white);
-        button(ctx, this.modeButton, `MODE ${this.mode.toUpperCase()}`, C.white);
-        drawText(ctx, this.play.name, (this.playsButton.x + this.playsButton.w + this.modeButton.x) / 2, v.h - 12,
-          { align: 'center', color: C.yellow, shadow: '#000' });
-      } else {
-        drawText(ctx, 'YOU: MIKE LB - DRAG TO TAKE OVER', v.w / 2, v.h - 12, { align: 'center', color: C.yellow, shadow: '#000' });
-      }
-    }
+  private renderHud(ctx: CanvasRenderingContext2D): void {
+    const sim = this.sim, v = this.view, e = this.edge, offense = this.onOffense, fieldMid = v.w / 2;
+    const live = sim.phase === 'live' || sim.phase === 'air' || sim.phase === 'run', before = this.screen === 'play' && sim.phase === 'presnap';
+    this.renderScore(ctx);
     if (this.screen !== 'final') this.renderPauseButton(ctx);
-
-    // pre-snap prompts
-    if (this.screen === 'play' && sim.phase === 'presnap') {
-      const y = v.landscape ? 4 : this.sy(LOS_Y) + 40;
-      if (offense) {
-        if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, 'TOUCH TO SNAP + THROW', fieldMid, y, { align: 'center', color: C.white, shadow: '#000' });
-        if (this.repeats(this.play) >= 3) {
-          drawText(ctx, "THEY'VE SEEN THIS PLAY", fieldMid, y + 9, { align: 'center', color: C.orange, shadow: '#000' });
-        }
-      } else {
-        const ty = v.landscape ? 4 : 24;
-        drawText(ctx, `${sim.call.name} - YOU: ${this.assignment()}`, fieldMid, ty, { align: 'center', color: C.yellow, shadow: '#000' });
+    if (this.screen === 'play' && offense) {
+      const coach = !!this.careerGame?.coachCalls;
+      if (!live) {
+        button(ctx, this.playsButton, coach ? 'COACH' : 'PLAYS', coach ? C.darkGrey : C.white);
+        if (before) button(ctx, this.flipButton, this.flipped ? 'FLIPPED' : 'FLIP', this.flipped ? C.yellow : C.white);
+        button(ctx, this.modeButton, this.mode.toUpperCase(), C.white);
+        drawText(ctx, 'THROW', this.modeButton.x + 23, this.modeButton.y - 7, { align: 'center', color: C.white, shadow: '#000' });
       }
+      drawText(ctx, this.play.name, live ? e.l : this.playsButton.x + 50, e.b - 10, { color: C.yellow, shadow: '#000' });
+    }
+    if (before && offense) {
+      if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
+      if (this.repeats(this.play) >= 3) drawText(ctx, "THEY'VE SEEN THIS PLAY", fieldMid, e.b - 20, { align: 'center', color: C.orange, shadow: '#000' });
+    } else if (this.screen === 'play' && !offense && sim.phase !== 'done') {
+      if (before) drawText(ctx, `${sim.call.name} - YOU: ${this.assignment()}`, fieldMid, e.b - 20, { align: 'center', color: C.yellow, shadow: '#000' });
+      if (!this.stick) drawText(ctx, 'YOU: MIKE LB - DRAG TO TAKE OVER', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
     }
 
     const b = this.banner;
     if (this.screen === 'banner' && b) {
-      const y = v.landscape ? 40 : 96;
-      const bw = v.landscape ? v.w - v.panel * 2 - 20 : v.w - 20;
-      const lines = 1 + (b.kind === 'play' ? 1 : 0) + (b.note ? 1 : 0);
-      ctx.fillStyle = 'rgba(17,29,43,0.9)';
-      ctx.fillRect(Math.round(fieldMid - bw / 2), y - 6, bw, 28 + lines * 10);
-      drawText(ctx, b.headline, fieldMid, y, { scale: 2, color: b.color, shadow: '#000', align: 'center' });
-      drawText(ctx, b.detail, fieldMid, y + 16, { align: 'center', color: C.white });
-      let ly = y + 26;
-      if (b.note) { drawText(ctx, b.note, fieldMid, ly, { align: 'center', color: C.yellow }); ly += 10; }
-      if (b.kind === 'play') {
-        drawText(ctx, `${sim.call.name} - ${rushLabel(sim.call)}`, fieldMid, ly, { align: 'center', color: C.grey });
-      }
+      // up top between the score and PAUSE, so you still see the tackle or the celebration; lower if it doesn't fit there
+      const call = b.kind === 'play' ? `${sim.call.name} - ${rushLabel(sim.call)}` : '';
+      const wide = Math.max(textWidth(b.headline) * 2, textWidth(b.detail), textWidth(b.note ?? ''), textWidth(call)) + 14;
+      const { x: bx, y: by, w: bw } = this.topSpot(wide), mid = bx + Math.round(bw / 2), y = by + 4;
+      const h = 27 + (b.note ? 9 : 0) + (call ? 9 : 0);
+      ctx.fillStyle = INK; ctx.fillRect(bx - 1, y - 5, bw + 2, h + 2);
+      ctx.fillStyle = 'rgba(24,36,74,0.94)'; ctx.fillRect(bx, y - 4, bw, h);
+      ctx.fillStyle = b.color; ctx.fillRect(bx, y - 4, bw, 1);
+      drawText(ctx, b.headline, mid, y, { scale: 2, color: b.color, shadow: '#000', align: 'center' });
+      drawText(ctx, b.detail, mid, y + 15, { align: 'center', color: C.white });
+      let ly = y + 24;
+      if (b.note) { drawText(ctx, b.note, mid, ly, { align: 'center', color: C.yellow }); ly += 9; }
+      if (call) drawText(ctx, call, mid, ly, { align: 'center', color: C.grey });
       if (b.kind === 'kick') {
         const k = this.kickButtons;
         ctx.fillStyle = 'rgba(17,29,43,0.9)';
