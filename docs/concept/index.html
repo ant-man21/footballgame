@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Football art concept</title>
+<meta name="claude:search" content="Pixel art concept for a phone football game with small, friendly pixel players. One animated passing play loops: snap, throw, leaping catch and touchdown, in a packed stadium. Buttons switch between a high view from behind the quarterback for playing, a sideline view for big moments, and the game's current look, plus day, sunset, night, upright and sideways. Retro arcade sports style.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@600&family=Rubik:wght@400;500&display=swap">
+<style>
+body{color-scheme:light;margin:0;background:#4ba452;color:#141031;font:17px/1.5 Rubik,system-ui,sans-serif;overflow-x:clip}
+*{box-sizing:border-box;min-width:0}
+#stage{background:#1f1a3a;display:flex;justify-content:center;align-items:center;overflow:hidden}
+#stage canvas,#stage img{display:block;image-rendering:pixelated}
+#stage [hidden]{display:none}
+main{max-width:900px;margin:0 auto;padding:18px 16px 40px}
+h1{font:600 clamp(32px,6vw,44px)/1.05 "Pixelify Sans",ui-monospace,monospace;margin:22px 0 0;text-wrap:balance}
+p{margin:10px 0 0;max-width:60ch}
+.set{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+button{font:500 16px Rubik,system-ui,sans-serif;min-height:46px;padding:0 16px;border:3px solid #141031;background:transparent;color:#141031;border-radius:0;cursor:pointer}
+button[aria-pressed=true]{background:#141031;color:#fff}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+</style></head><body>
+<div id="stage"><canvas id="game" role="img" aria-label="A looping football play: the snap, a deep throw, a leaping catch and a touchdown"></canvas><img id="old" hidden alt="The game as it looks today: small players from straight above on a tall green field"></div>
+<main>
+<div class="set" role="group" aria-label="Which view"><button id="above" aria-pressed="true">From above</button><button id="sideline" aria-pressed="false">Sideline</button><button id="now" aria-pressed="false">Game today</button><button id="hold" aria-pressed="false">Pause</button></div>
+<div class="set" role="group" aria-label="Time of day"><button id="day" aria-pressed="true">Day</button><button id="sunset" aria-pressed="false">Sunset</button><button id="night" aria-pressed="false">Night</button></div>
+<div class="set" role="group" aria-label="Phone held"><button id="upright" aria-pressed="false">Upright</button><button id="sideways" aria-pressed="false">Sideways</button></div>
+<h1>Football, redrawn</h1>
+<p><b>From above</b> is for playing: the whole field and every receiver in view, with players about twice the size they are today.</p>
+<p><b>Sideline</b> is for the show: halftime, the pregame, big catches and touchdowns.</p>
+<p>These are looping pictures of one play. You can't play them yet, and the real game hasn't changed.</p>
+</main>
+<script src="art.js"></script>
+<script src="scene.js"></script>
+<script src="top.js"></script>
+<script>
+{
+const $ = (id) => document.getElementById(id), c = $('game'), views = { above: new TopScene(c), sideline: new Scene(c) };
+let scene = views.above; window.__scene = scene;
+let up = innerHeight > innerWidth, picked = false, today = false, held = matchMedia('(prefers-reduced-motion: reduce)').matches, last = 0;
+/** Whole screen dots per art dot, so the pixels stay square and even. */
+function fit() {
+  if (!picked) up = innerHeight > innerWidth;
+  const room = document.documentElement.clientWidth, dpr = devicePixelRatio || 1, tallest = innerHeight - (up ? 86 : 0);
+  let w = up ? Math.min(room, 460, Math.max(300, tallest / 1.55)) : Math.min(room, Math.max(560, tallest * 2.3)), h = up ? Math.min(w * 1.85, Math.max(w * 1.45, tallest)) : clamp(tallest, w * 0.44, w * 0.52);
+  const n = Math.max(1, Math.round((w * dpr) / (up ? 400 : 720))), W = Math.floor((w * dpr) / n), H = Math.floor((h * dpr) / n);
+  c.style.width = W * n / dpr + 'px'; c.style.height = H * n / dpr + 'px';
+  if (c.width !== W || c.height !== H) for (const k in views) views[k].size(W, H);
+  const o = $('old'); o.src = up ? 'now-upright.png' : 'now-sideways.png'; o.style.height = H * n / dpr + 'px'; o.style.maxWidth = '100%'; o.style.objectFit = 'contain';
+  show();
+}
+function show() {
+  c.hidden = today; $('old').hidden = !today;
+  const on = { above: !today && scene === views.above, sideline: !today && scene === views.sideline, now: today, hold: held, day: scene.time === 'day', sunset: scene.time === 'sunset', night: scene.time === 'night', upright: up, sideways: !up };
+  for (const id in on) $(id).setAttribute('aria-pressed', on[id]);
+  $('hold').textContent = held ? 'Play' : 'Pause';
+  if (scene.v && !today) scene.draw();
+}
+for (const id of ['day', 'sunset', 'night']) $(id).onclick = () => { for (const k in views) views[k].time = id; today = false; show(); };
+for (const id of ['above', 'sideline']) $(id).onclick = () => { const t = scene.t; scene = window.__scene = views[id]; if (held) scene.jump(t); today = false; show(); };
+ $('now').onclick = () => { today = true; show(); }; $('hold').onclick = () => { held = !held; show(); };
+for (const id of ['upright', 'sideways']) $(id).onclick = () => { picked = true; up = id === 'upright'; fit(); };
+addEventListener('resize', fit);
+for (const k in views) { views[k].size(400, 700); if (held) views[k].jump(3.2); } fit();
+requestAnimationFrame(function frame(now) { const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!held && !today && scrollY < c.clientHeight) { scene.step(dt); scene.draw(); } requestAnimationFrame(frame); });
+}
+</script></body></html>
