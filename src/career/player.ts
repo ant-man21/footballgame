@@ -170,14 +170,17 @@ export function passerRating(s: TeamStats): number {
  * pull the grade toward 50; sacks and a loss cost a little, a win helps.
  * A sack costs 1 point (its lost yards already lower yards per throw in the
  * passer rating; at 3 a sack outweighed 4 points of completion percentage).
+ * Running counts as much as throwing: a touchdown on his legs is worth one
+ * through the air, yards past 3 a carry add up, and the more of his plays were
+ * runs, the less a poor passing day counts (a good one never counts for less).
  */
 export function gradeGame(s: TeamStats, won: boolean | null): number {
   if (!s.att && !s.sacks && !(s.rush ?? 0)) return 50;
   let g = clamp((passerRating(s) - 40) * 0.85, 0, 100);
+  const rush = s.rush ?? 0, ryds = s.ryds ?? 0, rtd = s.rtd ?? 0, throws = s.att + s.sacks;
+  if (rush && g < 50) g = 50 - ((50 - g) * throws) / (throws + rush);
   g -= s.sacks * SACK_COST;
-  // QB runs: yards past ~3 a carry and rushing touchdowns add to the grade (a scramble for 15 is a good play)
-  const rush = s.rush ?? 0, ryds = s.ryds ?? 0, rtd = s.rtd ?? 0;
-  if (rush) g += clamp((ryds - rush * 3) * 0.12 + rtd * 5, -8, 20);
+  if (rush) g += clamp((ryds - rush * 3) * 0.2 + rtd * 9, -8, 40);
   if (won !== null) g += won ? 5 : -3;
   const weight = clamp((s.att + s.sacks + (s.rush ?? 0)) / 12, 0, 1);
   return Math.round(clamp(50 + (g - 50) * weight, 0, 100));

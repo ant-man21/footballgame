@@ -534,7 +534,7 @@ export class CollegeCareer {
     if (earned) news.push(earned);
     let battle: number | null = null;
     if (s.role === 'backup' && s.starter) {
-      const w = grade === null ? 0 : clamp((line.att + line.sacks) / 10, 0.3, 1.2);
+      const w = grade === null ? 0 : clamp((line.att + line.sacks + (line.rush ?? 0)) / 10, 0.3, 1.2);
       const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + 4 + (qbOvr(this.player) - s.starter.ovr) * 0.5;
       s.battle = Math.round(clamp(s.battle + delta, 0, 100));
       battle = s.battle;

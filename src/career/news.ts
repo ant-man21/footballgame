@@ -151,14 +151,15 @@ export function targetLine(r: Roster, l: TeamStats): TargetLine {
 }
 
 /** The front-page headline for your game. */
-export function frontPage(o: { you: string; mascot: string; oppMascot: string; us: number; them: number; ot: boolean; played: boolean; tds: number; yards: number }): string {
-  const { you, mascot, oppMascot, us, them, ot, played: p, tds, yards } = o;
+export function frontPage(o: { you: string; mascot: string; oppMascot: string; us: number; them: number; ot: boolean; played: boolean; line: TeamStats }): string {
+  const { you, mascot, oppMascot, us, them, ot, played: p } = o, { yards, tds: thrown } = o.line, ran = o.line.rtd ?? 0, ryds = o.line.ryds ?? 0, tds = thrown + ran;
   const score = `${Math.max(us, them)}-${Math.min(us, them)}`;
   if (us < them) return p && tds >= 3 ? `${you}'S ${tds} TDS NOT ENOUGH AS ${oppMascot} TOP ${mascot}, ${score}` : `${oppMascot} HOLD OFF ${mascot}, ${score}`;
   const verb = ot ? 'OUTLAST' : us - them >= 21 ? 'ROLL PAST' : us - them >= 8 ? 'BEAT' : 'EDGE';
   if (!p) return `${mascot} ${verb} ${oppMascot}, ${score}`;
-  if (tds >= 3) return `${you} THROWS ${tds} TDS AS ${mascot} ${verb} ${oppMascot}, ${score}`;
+  if (tds >= 3) return `${you} ${!ran ? 'THROWS' : !thrown ? 'RUNS FOR' : 'HAS A HAND IN'} ${tds} TDS AS ${mascot} ${verb} ${oppMascot}, ${score}`;
   if (yards >= 300) return `${you} PASSES FOR ${yards} AS ${mascot} ${verb} ${oppMascot}, ${score}`;
+  if (ryds >= 100) return `${you} RUNS FOR ${ryds} YDS AS ${mascot} ${verb} ${oppMascot}, ${score}`;
   return `${mascot} ${verb} ${oppMascot}, ${score}`;
 }
 
@@ -203,7 +204,7 @@ export function myHeadlines(first: string, last: string, news: string[], grade: 
   else if (offers.length) out.push(`${last} PICKS UP AN OFFER FROM ${offers[0]}`);
   const rank = news.find((n) => n.includes('QB IN THE NATION'));
   if (rank) { const m = rank.match(/NO\.(\d+) QB IN THE NATION/); if (m) out.push(`PREP ZONE RANKS ${last} NO.${m[1]} QB IN THE NATION`); }
-  if (grade !== null && grade >= 88 && out.length < 2) out.push(`${last} SHINES: ${line.yards} YDS, ${line.tds} TD`);
+  if (grade !== null && grade >= 88 && out.length < 2) out.push(`${last} SHINES: ${line.yards + (line.ryds ?? 0)} YDS, ${line.tds + (line.rtd ?? 0)} TD`);
   return out.slice(0, 2);
 }
 

@@ -1042,7 +1042,7 @@ export class CareerScreens {
     y += 10;
     // the front page
     const playedIt = l.kind !== 'none' && l.grade !== null;
-    let head = frontPage({ you: c.player.last, mascot: sc.mascot, oppMascot: o.mascot, us: l.us, them: l.them, ot: l.ot, played: playedIt, tds: l.line.tds, yards: l.line.yards });
+    let head = frontPage({ you: c.player.last, mascot: sc.mascot, oppMascot: o.mascot, us: l.us, them: l.them, ot: l.ot, played: playedIt, line: l.line });
     if (l.rival) { // rivalry week: who has the trophy now
       const before = c.player.seasons.length && c.s.phase === 'season' ? c.player.seasons[c.player.seasons.length - 1].rival : undefined;
       const sc2 = `${Math.max(l.us, l.them)}-${Math.min(l.us, l.them)}`;

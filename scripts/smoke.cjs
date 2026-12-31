@@ -37,11 +37,12 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.screenshot({ path: `${OUT}/smoke-title.png` });
   // behind it a game goes on, seen from the sideline; the page fills a tall phone, and the buttons are where they look
   const live = await G(() => {
-    const g = window.__game, h = document.getElementById('game').getContext('2d'), f = document.getElementById('field'), upd = g.update, seen = new Set(), v = g.view; g.showTitleGame = true; g.showTitle(); g.update = () => {};
-    let frames = 0; for (; frames < 60 * 25 && seen.size < 3; frames++) { upd.call(g, 1 / 60); g.filmMs = 0; if (frames % 6 === 0 || !g.title?.on) g.render(h); else { g.title.update(1 / 60); g.titleAt = g.clock; } if (g.title.on) seen.add(g.title.acting); }
-    const d = f.getContext('2d').getImageData(0, Math.floor(f.height * 0.35), f.width, 60).data; let green = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 1] > d[i] + 10 && d[i + 1] > d[i + 2] + 10) green++;
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), f = document.getElementById('field'), upd = g.update, seen = new Set(), v = g.view, grass = []; g.showTitleGame = true; g.showTitle(); g.update = () => {};
+    // how much of a strip across the picture is grass: each play's best moment (after a touchdown the painted end zone fills it)
+    const look = () => { const d = f.getContext('2d').getImageData(0, Math.floor(f.height * 0.35), f.width, 60).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 1] > d[i] + 10 && d[i + 1] > d[i + 2] + 10) n++; return n / (f.width * 60); };
+    let frames = 0; for (; frames < 60 * 25 && seen.size < 3; frames++) { upd.call(g, 1 / 60); g.filmMs = 0; if (frames % 6 === 0 || !g.title?.on) g.render(h); else { g.title.update(1 / 60); g.titleAt = g.clock; } if (g.title.on) seen.add(g.title.acting); if (frames % 30 === 0 && g.title.on && g.title.t > 0.5) grass[seen.size - 1] = Math.max(grass[seen.size - 1] ?? 0, look()); }
     const box = document.getElementById('screen').getBoundingClientRect();
-    g.showTitleGame = false; g.showTitle(); g.update = upd; delete g.update; return { plays: seen.size, green: green / (f.width * 60), full: box.height / innerHeight, more: v.top + v.below };
+    g.showTitleGame = false; g.showTitle(); g.update = upd; delete g.update; return { plays: seen.size, green: grass.length < 2 ? 0 : Math.min(grass[0], grass[1]), full: box.height / innerHeight, more: v.top + v.below };
   });
   check(live.plays >= 3 && live.green > 0.25 && live.full > 0.98 && live.more > 0, `title: plays go on behind the buttons (${live.plays} seen, ${Math.round(live.green * 100)}% grass), all over the screen`);
   await tap(mid(tt.settings));
@@ -349,12 +350,13 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await throwPlay('aim', { x: 200, y: 130 }, { x: 150, y: 105 }, 'smoke-aim.png');
 
   // 4b2. No two snaps are the same: the same play against the same call doesn't always leave the same man open.
+  // (from the middle of the field, not wherever the last throw ended: on a hash it's ~10% more)
   const vary = await G(() => {
     const g = window.__game, { readReceiver } = window.__cpu; g.paused = true; let top = 0, all = 0, jammed = 0, snaps = 0; const keyed = new Set();
     for (const id of ['smash', 'y-cross', 'flood', 'double-post', 'slants', 'four-verts']) for (const call of ['c3', 'c1-press', 'c4']) {
       const by = {}; let n = 0;
       for (let i = 0; i < 16; i++) {
-        g.history = []; g.throws = []; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.match.drive.down = 1; g.sim.forceCall = call; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id));
+        g.history = []; g.throws = []; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.match.drive.ballX = 0; g.match.drive.down = 1; g.sim.forceCall = call; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id));
         const s = g.sim; s.snap(); snaps++; if (s.keyed) keyed.add(s.keyed.id); if (s.receivers.some((r) => r.jam > 0)) jammed++; while (s.phase === 'live' && s.t < 1.8) s.update(1 / 40); if (s.phase !== 'live') continue;
         const best = s.receivers.map((q) => [readReceiver(s, q).margin, q.id]).sort((a, b) => b[0] - a[0])[0][1]; by[best] = (by[best] || 0) + 1; n++;
       }
@@ -1029,6 +1031,16 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap({ x: offs.x + offs.w / 2, y: offs.y + offs.h / 2 }); // OFF-SEASON
   const jr = await G(() => { const c = window.__careerUI.career; return { yr: c.s.year, wk: c.s.week, games: c.s.games.filter((g) => g.hs === undefined).length, scr: window.__careerUI.screen }; });
   check(jr.yr === 1 && jr.wk === 1 && jr.games === 160 && jr.scr === 'hub', 'OFF-SEASON: on to the junior year with a new schedule');
+  // a QB who wins it on his legs gets credit for it, and a game graded the old way is graded again when the save is opened (the scout too)
+  const ranIt = await G(() => {
+    const key = 'footballgame.career.v1', saved = localStorage.getItem(key), c = window.__careerUI.career, s = JSON.parse(JSON.stringify(c.s)), school = window.__recruiting.COLLEGES.find((x) => x.name === 'MISSOURI');
+    const line = { plays: 50, yards: 185, tds: 1, cmp: 19, att: 36, int: 1, sacks: 0, rush: 14, ryds: 82, rtd: 2 }, game = (o) => ({ week: 1, opp: s.schoolId ? 0 : 1, home: true, us: 27, them: 21, ot: false, kind: 'full', label: '', line: { ...line, ...o }, grade: 41, battle: null, gains: {}, news: ['MISSOURI SCOUT: NOT IMPRESSED'] });
+    s.log = [game({}), game({ rush: 0, ryds: 0, rtd: 0 })]; s.log[1].news = []; s.recruit.formula = 4; s.recruit.interest[school.id] = 20;
+    const again = new c.constructor(s).s, out = { run: again.log[0].grade, pass: again.log[1].grade, said: again.log[0].news[0], interest: again.recruit.interest[school.id] };
+    localStorage.setItem(key, saved);
+    return out;
+  });
+  check(ranIt.run >= 59 && ranIt.run < 74 && ranIt.pass < 30 && ranIt.said === 'MISSOURI SCOUT: SOLID NIGHT' && ranIt.interest === 55, `19/36, 185 yds, 1 TD, 1 INT and 82 yds, 2 TDs on the ground in a win: grade ${ranIt.run} (${ranIt.pass} without the runs), ${ranIt.said}`);
   // events: the junior year has scouts, a recruiting site evaluation and TV games
   const evs = await G(() => {
     const ui = window.__careerUI, c = ui.career, Q = window.__quicksim;

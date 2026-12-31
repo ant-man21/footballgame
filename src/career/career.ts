@@ -20,7 +20,7 @@ import {
 } from './player';
 import { type Difficulty, loadSettings } from '../settings';
 import {
-  MAX_VISITS, type RecruitState, SCORE_FORMULA, college, newRecruiting, officialVisit, pickScout, qbRank, recruitingWeek, rollNeeds,
+  MAX_VISITS, type RecruitState, SCORE_FORMULA, college, newRecruiting, officialVisit, pickScout, qbRank, recruitingWeek, rollNeeds, scoutAgain,
   scoutReaction, starsFor, tvReaction, useDifficulty,
 } from './recruiting';
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
@@ -138,6 +138,12 @@ export class Career {
     if (!s.events && s.phase === 'season') this.scheduleEvents(s.week); // a save from before events: the rest of this season
     else if ((s.recruit.formula ?? 1) < SCORE_FORMULA) { // scored by an older formula: re-score once
       if (s.phase === 'season' && !s.recruit.signed) {
+        for (const l of s.log) { // this season's games get today's grade (a QB's runs used to count for little)
+          if (l.grade === null) continue;
+          const now = gradeGame(l.line, l.kind === 'full' ? l.us > l.them : null);
+          scoutAgain(s.recruit, l.news, l.grade, now);
+          l.grade = now;
+        }
         s.recruit.score = this.recruitScore();
         s.recruit.stars = starsFor(s.recruit.score);
       }
@@ -344,7 +350,7 @@ export class Career {
 
     let battle: number | null = null;
     if (s.role === 'backup' && s.starter) {
-      const w = grade === null ? 0 : clamp((line.att + line.sacks) / 10, 0.3, 1.2);
+      const w = grade === null ? 0 : clamp((line.att + line.sacks + (line.rush ?? 0)) / 10, 0.3, 1.2);
       const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + (s.year === 0 ? 2 : 6) + (qbOvr(this.player) - s.starter.ovr) * 0.5;
       s.battle = Math.round(clamp(s.battle + delta, 0, s.year === 0 ? 90 : 100));
       battle = s.battle;

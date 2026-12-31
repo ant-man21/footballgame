@@ -93,7 +93,7 @@ export interface RecruitState {
 }
 
 /** Bump when the recruiting score changes: saves scored by an older formula are re-scored once on load. */
-export const SCORE_FORMULA = 4;
+export const SCORE_FORMULA = 5;
 
 /** Official visits: five in a career, juniors and seniors, one a week. */
 export const MAX_VISITS = 5;
@@ -239,21 +239,27 @@ export function pickScout(r: RecruitState, homeState: string): College | null {
  * you're at their level they may offer on the spot. A bad game costs you.
  */
 export function scoutReaction(r: RecruitState, c: College, grade: number): string[] {
-  const v = r.interest[c.id] ?? 0;
+  const view = scoutView(grade), said = [`${c.name} SCOUT: ${view.said}`];
+  r.interest[c.id] = clamp((r.interest[c.id] ?? 0) + view.interest, 0, 100);
   if (grade >= 74) {
-    r.interest[c.id] = Math.min(100, v + 35);
     r.need[c.id] = Math.max(r.need[c.id] ?? 0, 0.7);
     const gap = barScale(r.score) - bar(c);
     if (!r.offers.includes(c.id) && gap >= -4 && Math.random() < 0.6) {
       r.offers.push(c.id);
-      return [`${c.name} SCOUT: IMPRESSED`, `OFFER: ${c.name}!`];
+      said.push(`OFFER: ${c.name}!`);
     }
-    return [`${c.name} SCOUT: IMPRESSED`];
   }
-  if (grade >= 59) { r.interest[c.id] = Math.min(100, v + 15); return [`${c.name} SCOUT: SOLID NIGHT`]; }
-  if (grade >= 45) { r.interest[c.id] = Math.min(100, v + 5); return [`${c.name} SCOUT: SAW ENOUGH`]; }
-  r.interest[c.id] = Math.max(0, v - 20);
-  return [`${c.name} SCOUT: NOT IMPRESSED`];
+  return said;
+}
+/** What a scout says about a game with this grade, and what it does to his school's interest. */
+const scoutView = (grade: number) => (grade >= 74 ? { said: 'IMPRESSED', interest: 35 } : grade >= 59 ? { said: 'SOLID NIGHT', interest: 15 }
+  : grade >= 45 ? { said: 'SAW ENOUGH', interest: 5 } : { said: 'NOT IMPRESSED', interest: -20 });
+/** A game in the log was graded again (a new formula): the scout who watched it changes his mind too. */
+export function scoutAgain(r: RecruitState, news: string[], before: number, now: number): void {
+  const at = news.findIndex((n) => n.includes(' SCOUT: ')), c = COLLEGES.find((x) => news[at]?.startsWith(`${x.name} SCOUT: `)), was = scoutView(before), is = scoutView(now);
+  if (!c || was.said === is.said || r.interest[c.id] === undefined) return;
+  r.interest[c.id] = clamp(r.interest[c.id] + is.interest - was.interest, 0, 100);
+  news[at] = `${c.name} SCOUT: ${is.said}`;
 }
 
 /** A televised game: every college watching you sees it. */
