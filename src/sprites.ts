@@ -1,6 +1,6 @@
 // Team uniforms. The player sprites themselves are drawn in hd.ts.
 /** A uniform from a school's colours (career games); see kitsFor(). */
-export interface Kit { jersey: string; trim: string; helmet: string; pants: string }
+export interface Kit { jersey: string; trim: string; helmet: string; pants: string; main?: string } // (main: the school's own colour, for the numbers on a white jersey)
 export type TeamColor = 'blue' | 'red' | Kit;
 
 const rgb = (hex: string) => { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
@@ -42,7 +42,7 @@ export function kitsFor(home: [string, string], away: [string, string]): { home:
   const pick = (p: string, s: string) => (visible(p) ? p : visible(s) ? s : shade(p, 0.45));
   const kit = (jersey: string, p: string, s: string): Kit => {
     const trim = colorDist(s, jersey) > 80 ? s : colorDist(p, jersey) > 80 ? p : shade(jersey, -0.45);
-    return { jersey, trim, helmet: shade(colorDist(p, jersey) > 60 ? p : jersey, -0.2), pants: trim };
+    return { jersey, trim, helmet: shade(colorDist(p, jersey) > 60 ? p : jersey, -0.2), pants: trim, main: p };
   };
   const h = kit(pick(home[0], home[1]), home[0], home[1]);
   const jerseys = [WHITE, pick(away[0], away[1]), away[0], away[1], shade(away[0], -0.55), shade(away[0], 0.55), '#1d2b53', '#111d2b', '#c8102e']

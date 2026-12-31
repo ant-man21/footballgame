@@ -25,14 +25,21 @@ const fits = new WeakMap<object, Outfit>();
 const soften = (c: string) => (deltaE(c, '#ffffff') < 12 ? '#f2f0ea' : deltaE(c, '#000000') < 14 ? '#2a2a3c' : c);
 
 /** The uniform for a team: blue, red, or a school's kit. */
+const READABLE = 3.2;
+/** How well one colour reads on another: 1 not at all .. 21 black on white. */
+export function contrast(a: string, b: string): number {
+  const light = (c: string) => [1, 3, 5].reduce((n, i) => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return n + (v <= 0.04 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][(i - 1) / 2]; }, 0.05);
+  const p = light(a), q = light(b);
+  return p > q ? p / q : q / p;
+}
 export function outfit(t: TeamColor): Outfit {
   if (t === 'blue') return BLUE;
   if (t === 'red') return RED;
   let f = fits.get(t);
   if (!f) {
     const jersey = soften(t.jersey), trim = soften(t.trim), helmet = soften(t.helmet);
-    const light = '#ffffff', dark = '#23233a';
-    const num = deltaE(light, jersey) > 45 ? light : deltaE(trim, jersey) > 45 ? trim : dark;
+    // the number: white on a dark shirt; on a white one the school's colour, if you can read it (gold on white you can't)
+    const num = ['#ffffff', soften(t.main ?? t.trim), trim, helmet, shade(trim, -0.3), shade(trim, -0.5)].find((c) => contrast(c, jersey) >= READABLE) ?? '#23233a';
     f = { jersey, trim, helmet, stripe: deltaE(trim, helmet) > 25 ? trim : jersey, pants: soften(t.pants), sock: jersey, num, shoe: SHOE };
     fits.set(t, f);
   }
