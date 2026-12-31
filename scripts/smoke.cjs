@@ -279,6 +279,23 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(await G(() => window.__game.screen === 'play' && window.__game.play.id === 'mesh'), 'SAME PLAY lines up the last call');
   await throwPlay('aim', { x: 200, y: 130 }, { x: 150, y: 105 }, 'smoke-aim.png');
 
+  // 4b2. No two snaps are the same: the same play against the same call doesn't always leave the same man open.
+  const vary = await G(() => {
+    const g = window.__game, { readReceiver } = window.__cpu; g.paused = true; let top = 0, all = 0, jammed = 0, snaps = 0; const keyed = new Set();
+    for (const id of ['smash', 'y-cross', 'flood', 'double-post', 'slants', 'four-verts']) for (const call of ['c3', 'c1-press', 'c4']) {
+      const by = {}; let n = 0;
+      for (let i = 0; i < 16; i++) {
+        g.history = []; g.throws = []; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.match.drive.down = 1; g.sim.forceCall = call; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id));
+        const s = g.sim; s.snap(); snaps++; if (s.keyed) keyed.add(s.keyed.id); if (s.receivers.some((r) => r.jam > 0)) jammed++; while (s.phase === 'live' && s.t < 1.8) s.update(1 / 40); if (s.phase !== 'live') continue;
+        const best = s.receivers.map((q) => [readReceiver(s, q).margin, q.id]).sort((a, b) => b[0] - a[0])[0][1]; by[best] = (by[best] || 0) + 1; n++;
+      }
+      top += Math.max(...Object.values(by)); all += n;
+    }
+    g.sim.forceCall = null; g.paused = false; g.match.offense = 'you'; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+    return { same: top / all, keyed: keyed.size, jam: jammed / snaps };
+  });
+  check(vary.same < 0.76 && vary.keyed >= 4 && vary.jam > 0.03, `reads: the same play against the same call opens the same man ${Math.round(vary.same * 100)}% of the time (they took away ${vary.keyed} different men; ${Math.round(vary.jam * 100)}% of snaps somebody got jammed)`);
+
   // 4c. Ways to catch it: laid out for a ball he can't reach on his feet, a toe tap at the sideline, one hand, over a
   // defender; a drop that pops up, a tip anybody can grab, a ball batted at the line. Each says so on the screen.
   const ways = await G(() => {
@@ -813,7 +830,8 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     const sf = c.eventFor({ week: 12, round: 'SF', home: 0, away: 1 });
     return { kinds, tag: tag && tag.tag, scoutNews: l1.news.find((n) => / SCOUT: /.test(n)), siteNews: l2.news.find((n) => n.startsWith('PREP ZONE: ')), spot: l2.spotlight, sf: sf && sf.kind, grade: l1.grade };
   });
-  check(/scout,scout/.test(evs.kinds) && /site/.test(evs.kinds) && /tv/.test(evs.kinds), `junior year events scheduled: ${evs.kinds}`);
+  // two scouts and a site; the first week's scout becomes a second site when no college fits you yet (eventFor)
+  check(/scout,scout,site,tv|scout,site,site,tv/.test(evs.kinds), `junior year events scheduled: ${evs.kinds}`);
   check(!!evs.tag && !!evs.scoutNews, `a scout game: "${evs.tag}" on the hub, then "${evs.scoutNews}" (grade ${evs.grade})`);
   check(evs.spot === 2 && !!evs.siteNews, `the recruiting site's game counts double and ranks you: "${evs.siteNews}"`);
   check(evs.sf === 'tv', 'playoff semifinals are on TV');

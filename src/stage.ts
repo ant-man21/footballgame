@@ -301,6 +301,7 @@ export class Stage {
       if (m.grip) return this.gripAct(m, null);
     }
     // hands on somebody
+    if (!off && p.man && sim.t < p.man.jam && sim.phase === 'live') return { pose: 'run', arms: 'push', yaw: toward(p.man.x, p.man.y), rate: 22, stiff: true }; // jamming him at the line
     const mate = p.engaged ?? p.engagedBy ?? p.heldBy ?? (p.blockTarget?.heldBy === p ? p.blockTarget : null);
     if (mate) return { pose: 'run', arms: 'push', yaw: toward(mate.x, mate.y), rate: 22, stiff: true };
     if (off && (p.job === 'block' || (p.job === 'lead' && speed < 2))) return { pose: speed > 1 ? 'run' : 'block', arms: 'push', yaw: 0 };

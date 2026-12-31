@@ -102,6 +102,12 @@ export interface Actor {
   pl: Player | undefined; // who this is (ratings)
   read: Vec; // man coverage: the defender's (lagging) read of his man's velocity
   leverage: number; // man coverage: +1 shades inside, -1 outside (decided each snap)
+  tight: number; // man coverage: how well he plays it this snap (1 = his usual self; low = a step behind on every cut)
+  drop: Vec; // zone coverage: where he sets up this snap, next to where the book says (yards)
+  plays: 'book' | 'jump' | 'sink'; // zone coverage: sits on the short route in front of him, or gets under the deep one behind him
+  sawLeg: number; // man coverage: which part of the route his man was on (a cut can put him on the ground)
+  jam: number; // receivers: held up at the line until then (sim time)
+  found: boolean; // receivers: he has looked for a window at the end of his route
   cushion: number; // man coverage: yards off at the snap (press ~1, off ~5); closes as the route develops
 }
 
@@ -178,6 +184,7 @@ function makeActor(id: string, team: Team, kind: Kind, x: number, y: number): Ac
     assigned: null, engaged: null, beatenBy: [], setSpot: { x, y: y + 1.5 * YD },
     engagedBy: null, shedAt: Infinity, burstAt: 0, push: 0,
     pace: 1, mv: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, stunUntil: 0, read: { x: 0, y: 0 }, user: false, leverage: 1, cushion: 1,
+    tight: 1, drop: { x: 0, y: 0 }, plays: 'book', sawLeg: 0, jam: 0, found: false,
     delay: 0, blockTarget: null, leadReadyAt: 0, heldBy: null, heldUntil: 0, keyDelay: 0, pl: undefined,
   };
 }
@@ -191,6 +198,7 @@ export class Sim {
   target: Actor | null = null; // who the QB threw to (the receiver whose route the ball was aimed along)
   squat = 0; // 0..1: how much the defense is sitting on short throws (Tendency)
   focusId: string | null = null; // the receiver the defense leans toward (Tendency)
+  keyed: Actor | null = null; // the receiver they take away this snap: whoever plays near him leans his way
   private sneakStop: number | null = null; // QB sneak: where the pile stops him (pixel y)
   ball: Ball | null = null;
   result: Result | null = null;
@@ -308,7 +316,8 @@ export class Sim {
       const sx = spot.x * m;
       const shortSide = Math.sign(sx) === Math.sign(bx); // the side the ball is shifted toward
       const k = Math.abs(sx) <= 9 ? 1 : Math.abs(sx) < 15 ? 0.7 : shortSide ? 0 : 0.3;
-      const ax = clamp(sx + bx * k, -24.5, 24.5);
+      const split = spot.type === 'wr' && Math.abs(sx) > 9 && !play.screen ? rand(-1.3, 1.1) * (Math.sign(sx) || 1) : 0; // never quite the same split twice
+      const ax = clamp(sx + bx * k + split, -24.5, 24.5);
       const p = makeActor(spot.id, 'off', spot.type, fx(ax), fy(spot.d));
       const pr = play.routes.find((r) => r.who === spot.id);
       if (!pr || pr.route === 'block') {
@@ -352,6 +361,7 @@ export class Sim {
       if (cpuTeam === p.team && (p.team === 'def' ? p.kind !== 'dl' : p.job === 'route')) p.speed *= tuning.speed;
     }
     this.applyCall();
+    this.mixItUp();
     for (const d of this.defense) {
       if (cpuTeam === 'def') d.react += tuning.react;
       d.react *= 1 - 0.35 * recognition; // they've seen this play before: quicker to jump it
@@ -432,6 +442,7 @@ export class Sim {
         if (r.kind === 'rb') {
           // On a back, a linebacker has to read him first (blocking or releasing?): a beat late.
           d.keyDelay = rand(0.55, 0.85);
+          d.x = lerp(d.x, r.x + Math.sign((r.path[0]?.x ?? r.x) - r.x) * 2 * YD, 0.75); // over the back, not across the field from him
         } else {
           // Technique varies snap to snap, and you can read it before the snap:
           // inside leverage takes away slants, outside takes away outs; press
@@ -466,6 +477,38 @@ export class Sim {
       // zone defenders watch the QB and break quickest; man defenders see the ball late
       d.react = (d.job === 'man' ? (d.kind === 'db' ? rand(0.45, 0.6) : rand(0.55, 0.7))
         : d.kind === 'db' ? rand(0.12, 0.25) : rand(0.3, 0.45)) * clamp(1 - this.rd(d, 'cov') * 0.006, 0.8, 1.2);
+    }
+  }
+
+  /**
+   * No two snaps are the same: how well each defender plays it, who they take away, who jumps the short route and who
+   * sinks under the deep one. The same call against the same play leaves a different man open; watch the defender.
+   */
+  private mixItUp(): void {
+    const recs = this.receivers.filter((r) => r !== this.screenTarget), w = (r: Actor) => (r.kind === 'rb' ? 0.35 : r.kind === 'te' ? 0.8 : 1) * (r.id === this.focusId ? 2.5 : 1);
+    this.keyed = null;
+    if (recs.length > 1 && Math.random() < 0.72) {
+      let r = Math.random() * recs.reduce((s, p) => s + w(p), 0);
+      for (const p of recs) { r -= w(p); if (r <= 0) { this.keyed = p; break; } }
+    }
+    for (const d of this.defense) {
+      d.tight = clamp(Math.exp(gauss() * 0.42) * (d.man && d.man === this.keyed ? 1.3 : 1), 0.4, 2.2);
+      const z = d.zone, s = Math.random();
+      if (d.man?.kind === 'rb' && s < 0.5) { d.plays = 'jump'; d.keyDelay = rand(0.1, 0.35); } // sits on the back this time
+      if (!z || z.spy) continue;
+      d.plays = z.deep ? 'book' : s < 0.4 ? 'jump' : s < 0.62 ? 'sink' : 'book';
+      d.drop = { x: clamp(gauss(), -2, 2) * (z.deep ? 1.6 : 1.3), y: clamp(gauss(), -2, 2) * (z.deep ? 1.6 : 0.8) + (d.plays === 'jump' ? -2 : d.plays === 'sink' ? 2.4 : 0) };
+    }
+  }
+
+  /** At the snap a press corner gets his hands on his man, or gets beaten off the line. */
+  private pressed(): void {
+    for (const d of this.defense) {
+      const m = d.man;
+      if (d.job !== 'man' || !m || d.cushion > 1 || d.kind !== 'db' || m.kind === 'rb' || m === this.screenTarget) continue;
+      const r = Math.random() + (this.rd(m, 'rte') - this.rd(d, 'cov')) * 0.008;
+      if (r < 0.34) m.jam = rand(0.3, 0.6);
+      else if (r > 0.86) { d.keyDelay = rand(0.25, 0.45); d.tight *= 0.8; } // caught flat-footed
     }
   }
 
@@ -516,6 +559,7 @@ export class Sim {
       r.push = r.kind === 'lb' ? 2.6 : 3.6; // px/s a blocked rusher drives back
       r.burstAt = r.kind === 'lb' ? 0.3 : 0.1; // blitzers read before they go
     }
+    this.pressed();
     if (this.play.run === 'sneak') this.startSneak();
   }
 
@@ -623,14 +667,14 @@ export class Sim {
   }
 
   /** How fast receivers are off the line, `t` into the play: they build up speed. */
-  private release(t: number): number { return clamp(0.35 + t / 0.9, 0.35, 1); }
+  private release(t: number, p: Actor): number { return t < p.jam ? 0.22 : clamp(0.35 + (t - p.jam * 0.6) / 0.9, 0.35, 1); }
 
   /** Where a receiver will be `secs` from now if he keeps running his route (speeding up, slowing down to cut and all). */
   routeAhead(p: Actor, secs: number): Vec {
     const pos = { x: p.x, y: p.y, leg: p.leg, dir: p.dir, pace: p.pace }, H = 1 / 24;
     for (let t = Math.max(0, p.delay - this.t); t < secs; t += H) {
       const h = Math.min(H, secs - t);
-      this.stepRoute(p, pos, p.speed * this.release(this.t + t) * h, h);
+      this.stepRoute(p, pos, p.speed * this.release(this.t + t, p) * h, h);
       if (pos.leg >= p.path.length && p.end !== 'continue') break;
     }
     return { x: clamp(pos.x, FIELD_LEFT + 2, FIELD_RIGHT - 2), y: pos.y };
@@ -700,7 +744,6 @@ export class Sim {
 
   private updateReceivers(dt: number): void {
     const landing = this.landing();
-    const release = this.release(this.t);
     // Once the ball is read, the intended receiver (the one who can get to
     // the spot) runs to it, pacing himself to arrive in stride. That's what
     // makes leading a receiver work.
@@ -709,7 +752,7 @@ export class Sim {
     const go = this.ball?.off;
     for (const p of this.receivers) {
       if (this.t < p.stunUntil) { p.vel = { x: 0, y: 0 }; continue; } // he laid out for it and he's on the ground
-      const step = p.speed * dt * release;
+      const release = this.release(this.t, p), step = p.speed * dt * release;
       const x0 = p.x, y0 = p.y;
       if (landing && go?.p === p) { // it's coming down: go get it, off his feet if he has to
         const dive = go.how === 'dive', to = dive ? { x: landing.x - go.dir.x * LAID_OUT, y: landing.y - go.dir.y * LAID_OUT } : landing;
@@ -740,7 +783,21 @@ export class Sim {
   }
 
   private followRoute(p: Actor, step: number, dt: number): void {
-    if (this.t >= p.delay) this.stepRoute(p, p, step, dt); // (until then he's still selling the block)
+    if (this.t < p.delay) return; // (until then he's still selling the block)
+    this.stepRoute(p, p, step, dt);
+    if (this.phase === 'live' && p.end === 'stop' && !p.found && p.leg >= p.path.length && p !== this.screenTarget) this.findWindow(p);
+  }
+
+  /** The end of a curl or a hitch: he slides into the hole in the zone, or keeps working away from the man on him. */
+  private findWindow(p: Actor): void {
+    p.found = true;
+    const near = this.defense.filter((d) => d.job === 'man' || d.job === 'zone').sort((a, b) => dist(a, p) - dist(b, p)).slice(0, 2), man = near.find((d) => d.man === p), far = (man ? 4.5 : 2.6) * YD;
+    let best: Vec | null = null, room = Math.min(...near.map((d) => dist(d, p))) + (man ? -2 : 1) * YD;
+    for (const dx of [-1, -0.6, 0.6, 1]) {
+      const q = { x: clamp(p.x + dx * far, FIELD_LEFT + 3, FIELD_RIGHT - 3), y: p.y + (man ? 0.4 : 0.9) * YD }, r = Math.min(...near.map((d) => dist(d, q)));
+      if (r > room && !this.receivers.some((o) => o !== p && dist(o, q) < 4 * YD)) { best = q; room = r; }
+    }
+    if (best) p.path.push(best);
   }
 
   /** Rollouts: the QB sprints out toward his spot (until he throws). */
@@ -933,19 +990,23 @@ export class Sim {
           // Mirror the receiver using a lagging read of where he's heading:
           // straight routes stay covered; sharp cuts buy separation.
           const m = d.man;
-          const onBack = m.kind === 'rb';
+          if (m.leg !== d.sawLeg) { // his man just cut
+            d.sawLeg = m.leg;
+            if (this.phase === 'live' && m.leg < m.path.length && d.kind !== 'dl' && Math.random() < 0.03 * clamp(1 + this.rd(m, 'rte') * 0.04, 0.4, 2)) { d.stunUntil = this.t + 0.6; continue; } // and he slipped
+          }
+          const onBack = m.kind === 'rb' && d.plays !== 'jump';
           const read = clamp(1 + this.rd(d, 'cov') * 0.012, 0.7, 1.3) / clamp(1 + this.rd(m, 'rte') * 0.012, 0.7, 1.3);
-          const f = Math.min(1, (onBack ? 1.2 : 3) * read * dt); // lower = slower to read cuts (backs are hard to stay with)
+          const f = Math.min(1, (onBack ? 1.2 : 3) * read * d.tight * dt); // lower = slower to read cuts (backs are hard to stay with)
           d.read = { x: lerp(d.read.x, m.vel.x, f), y: lerp(d.read.y, m.vel.y, f) };
           const side = (m.x < fx(this.ballX) ? 1 : -1) * d.leverage; // leverage is inside/outside relative to the ball
           // keep his leverage; an off cushion closes as the route develops
           const cush = 0.3 + Math.max(0, d.cushion - 0.3) * Math.max(0, 1 - this.t / 2.2);
           raw = { x: m.x + d.read.x * 0.19 + side * 0.6 * YD, y: m.y + d.read.y * 0.19 - cush * YD };
           if (onBack) raw.y -= 1.5 * YD; // plays the back from depth (protecting against the deep release)
-          if (onBack && this.t < d.keyDelay) raw = { x: d.x, y: d.y }; // still reading the back
+          if (this.t < d.keyDelay) raw = { x: d.x, y: d.y }; // still reading the back, or beaten off the line
           k = 10;
         } else {
-          raw = this.zoneTarget(d.zone!);
+          raw = this.zoneTarget(d.zone!, d);
           k = 3.5;
         }
         const f = Math.min(1, k * dt);
@@ -957,24 +1018,24 @@ export class Sim {
     }
   }
 
-  private zoneTarget(z: ZoneDef): Vec {
+  private zoneTarget(z: ZoneDef, d: Actor): Vec {
     if (z.spy) return { x: this.qb.x, y: Math.min(this.qb.y - 6 * YD, LOS_Y - 2 * YD) }; // mirror the QB from 6 yards
     const shift = this.ballX * (z.deep || z.wide ? 0.35 : 0.9); // zones slide toward the ball (deep and flat ones less)
     const x0 = fx(z.x - z.wx + shift), x1 = fx(z.x + z.wx + shift);
     // sitting on short throws: underneath zones play shallower; deep zones creep up (and leave room over the top)
     const sq = this.squat * (z.deep ? 4 : 2.5);
     const top = fy(z.dmax - sq), bottom = fy(Math.max(0.5, z.dmin - sq * 0.5));
-    const land = { x: fx(z.x + shift), y: fy(z.d - sq) };
+    const land = { x: fx(z.x + shift + d.drop.x), y: fy(Math.max(2, z.d - sq + d.drop.y)) }, key = this.keyed;
     const inLane = this.receivers.filter((r) => r.x > x0 - 4 && r.x < x1 + 4);
-    const threats = inLane.filter((r) => r.y > top && r.y < bottom + 6);
+    const threats = inLane.filter((r) => r.y > top && r.y < bottom + (d.plays === 'jump' ? 8 * YD : 6)); // (somebody sitting on the short stuff sees the back coming)
     if (z.deep) {
       if (!threats.length) return land;
       // stay deeper than the deepest threat, splitting them if there are two
       const deepest = Math.min(...threats.map((t) => t.y));
       const xs = threats.map((t) => t.x);
       const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
-      const deepX = threats.find((t) => t.y === deepest)!.x;
-      return { x: clamp(lerp(mid, deepX, 0.5), x0, x1), y: Math.min(land.y, deepest - (2 - this.squat * 2.5) * YD) }; // lean to the deepest
+      const deepX = threats.find((t) => t.y === deepest)!.x, lean = key && threats.includes(key) ? lerp(lerp(mid, deepX, 0.5), key.x, 0.6) : lerp(mid, deepX, 0.5);
+      return { x: clamp(lean, x0, x1), y: Math.min(land.y, deepest - (2 - this.squat * 2.5) * YD) }; // lean to the deepest
     }
     if (!threats.length) {
       // nobody here: sink toward the nearest route in my lane, staying in the zone
@@ -985,14 +1046,17 @@ export class Sim {
       if (!any || dist(any, land) > 28 * YD) return land;
       return { x: clamp(lerp(land.x, any.x, 0.4), x0 - 8, x1 + 8), y: clamp(lerp(land.y, any.y, 0.4), top, bottom) };
     }
-    const focus = this.focusId ? threats.find((r) => r.id === this.focusId) : undefined; // the receiver they're keying on
-    const t = focus ? focus : z.wide
+    const focus = threats.find((r) => r === key) ?? (this.focusId ? threats.find((r) => r.id === this.focusId) : undefined); // the receiver they're taking away
+    const t = focus ? focus : d.plays === 'sink'
+      ? threats.reduce((p, q) => (q.y < p.y ? q : p)) // the deepest
+      : d.plays === 'jump' ? threats.reduce((p, q) => (q.y > p.y ? q : p)) : z.wide
       ? threats.reduce((p, q) => (Math.abs(q.x - CX) > Math.abs(p.x - CX) ? q : p)) // widest
       : threats.reduce((p, q) => (dist(q, land) < dist(p, land) ? q : p)); // nearest
     // sit in the zone and shade toward the threat, rather than attaching to him
     // (flat defenders widen more gradually: they sink under the curl first)
-    const k = z.wide ? 0.35 : 0.45; // hold the spot; lean toward the route
-    const shade = { x: lerp(land.x, t.x, k), y: lerp(land.y, t.y - 0.8 * YD, k) };
+    const k = focus ? 0.7 : d.plays === 'jump' ? 0.88 : z.wide ? 0.35 : 0.45; // hold the spot; lean toward the route
+    const on = d.plays === 'jump' ? { x: t.x + t.vel.x * 0.5, y: t.y + t.vel.y * 0.25 } : t; // jumping it: he runs to where the route is going
+    const shade = { x: lerp(land.x, on.x, k), y: lerp(land.y, on.y - 0.8 * YD, k) };
     return { x: clamp(shade.x, x0, x1), y: clamp(shade.y, top, bottom) };
   }
 
