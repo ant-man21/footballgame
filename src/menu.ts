@@ -19,9 +19,12 @@ const hit = (r: Rect, p: Vec) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && 
 export type MenuAction =
   | { type: 'pick'; play: Play }
   | { type: 'pickCall'; call: Call }
-  | { type: 'same' } | { type: 'auto' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
+  | { type: 'same' } | { type: 'auto' } | { type: 'subs' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
   | { type: 'close' } | { type: 'settings' } | { type: 'log' } | { type: 'start'; level: Level } | { type: 'team' } | { type: 'career' }
   | null;
+
+type Line = { text: string; color: string };
+export interface Intel { left: Line[]; right: Line[] } // two short lines in each top corner of the huddle
 
 export interface MenuOptions {
   kind: 'offense' | 'defense';
@@ -32,6 +35,8 @@ export interface MenuOptions {
   fieldGoal?: number | null; // offense: show FG (the kick's distance in yards)
   extraPoint?: boolean; // offense, after a touchdown: show KICK XP (any play goes for 2)
   settingsOnly?: boolean; // opened from pause: just the settings panel
+  intel?: () => Intel; // what to know before you call it: who their defense has out there, who's winning up front
+  subs?: () => string; // defense: your personnel (SUBS cycles through it)
   title?: boolean; // the start screen: PLAY NOW, CAREER, TEAM, SETTINGS (game options live in SETTINGS)
 }
 
@@ -98,10 +103,11 @@ export class Menu {
     }));
     // quick buttons along the bottom
     const by = v.h - 18;
-    const labels: { type: 'same' | 'auto' | 'punt' | 'fg' | 'xp'; label: string }[] = [];
+    const labels: { type: 'same' | 'auto' | 'subs' | 'punt' | 'fg' | 'xp'; label: string }[] = [];
     if (this.o.extraPoint) labels.push({ type: 'xp', label: 'KICK XP' });
     if (this.o.kind === 'defense') labels.push({ type: 'auto', label: 'AUTO' });
     if (this.o.selectedId) labels.push({ type: 'same', label: this.o.kind === 'offense' ? 'SAME PLAY' : 'SAME CALL' });
+    if (this.o.subs) labels.push({ type: 'subs', label: `SUBS ${this.o.subs().toUpperCase()}` });
     if (this.o.fourthDown) labels.push({ type: 'punt', label: 'PUNT' });
     if (this.o.fieldGoal) labels.push({ type: 'fg', label: `FG ${this.o.fieldGoal}` });
     const bw = 52, total = labels.length * bw + (labels.length - 1) * 4;
@@ -205,6 +211,11 @@ export class Menu {
     drawText(ctx, offense ? 'CALL A PLAY' : 'CALL A DEFENSE', v.w / 2, v.landscape ? 3 : 6, { scale: 2, color: offense ? C.yellow : C.red, shadow: C.navy, align: 'center' });
     if (this.o.subtitle) drawText(ctx, this.o.subtitle, v.w / 2, v.landscape ? 14 : 21, { align: 'center', color: C.grey });
 
+    const intel = v.landscape ? this.o.intel?.() : undefined;
+    intel?.left.forEach((l, i) => drawText(ctx, l.text, v.left + 5, 4 + i * 8, { color: l.color }));
+    // (left of the PAUSE button)
+    intel?.right.forEach((l, i) => drawText(ctx, l.text, v.w - v.right - 53, 4 + i * 8, { align: 'right', color: l.color }));
+
     const { tabs, cards, quick, prev, next, page, pages } = this.layout(v);
     for (const t of tabs) {
       const on = t.cat.id === this.tab;
@@ -235,7 +246,7 @@ export class Menu {
     }
 
     for (const q of quick) {
-      const color = q.type === 'punt' ? C.white : C.green;
+      const color = q.type === 'punt' ? C.white : q.type === 'subs' ? C.yellow : C.green;
       box(ctx, q.r, C.ink, color);
       drawText(ctx, q.label, q.r.x + q.r.w / 2, q.r.y + 5, { align: 'center', color });
     }

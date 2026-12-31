@@ -20,6 +20,7 @@ export const FIELDS = [
   'frames', 'gap', 'gap95', 'gapMax', 'late', 'work', 'work95', // ms between frames, and spent making them
   'flag', 'how', 'tip', // how it was caught when it wasn't in stride; off whose hands (tip, bobble, bat)
   'steer', 'moves', 'broke', // steer: how much of the run you steered him (0-1); with the ball: the moves he made (yours or his own), the tackles he got out of
+  'pack', // the defense's personnel (dime / nickel / base / heavy)
 ] as const;
 type Field = typeof FIELDS[number];
 type Row = Partial<Record<Field, number | string | null>>;
@@ -123,7 +124,7 @@ export class PlayLog {
     const m = g.match, s = g.sim, d = m.drive;
     this.row = {
       n: this.data.next++, at: Math.round(Date.now() / 1000), level: g.inCareer ? 'career' : g.level, difficulty: g.careerGame?.difficulty ?? g.settings.difficulty, speed: g.settings.speed,
-      quarter: m.quarter, clock: Math.round(m.clock), down: d.down, toGo: r1(d.toGo), ballOn: r1(d.ballOn), mine: g.onOffense ? 1 : 0, play: s.play.id, flip: s.mirror ? 1 : 0, call: s.call.id, mode: g.mode,
+      quarter: m.quarter, clock: Math.round(m.clock), down: d.down, toGo: r1(d.toGo), ballOn: r1(d.ballOn), mine: g.onOffense ? 1 : 0, play: s.play.id, flip: s.mirror ? 1 : 0, call: s.call.id, mode: g.mode, pack: s.pack,
     };
     this.cast = s.actors.filter((a) => a === s.qb || a.job === 'route' || a.job === 'man' || a.job === 'zone' || a.user || s.play.run === 'hand'); // (a run: everybody)
     this.tape = { n: Number(this.row.n), ids: this.cast.map((a) => a.id).join(','), s: '' };

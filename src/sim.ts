@@ -1,6 +1,7 @@
 // The on-field simulation. No drawing or DOM here, so it can be stepped in tests.
 import { RunGame } from './rungame';
 import { CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, MAX_THROW, QB_DEPTH, ROUTE_COLORS, TIME_SCALE, YD, fx, fy } from './config';
+import { type Pack, kindIn, packFor, suits } from './defense/subs';
 import { CALLS, type Call, DEF_BASE, type DefId, type DefKind, ZONES, type ZoneDef, type ZoneKey, pickCall } from './defense/calls';
 import { FORMATIONS, OL_DEPTH, OL_SPOTS, type SkillType } from './playbook/formations';
 import type { Play } from './playbook/plays';
@@ -144,6 +145,8 @@ export interface ResetOptions {
   ballX?: number; // where the ball is spotted across the field (yards from the middle; hashes are +-HASH_YD)
   mirror?: boolean; // run the play to the other side
   tendency?: Tendency; // what the defense has seen you do (it adjusts)
+  pack?: Pack; // the defense's personnel, picked by hand
+  level?: number; // or how many men lighter (-) or heavier (+) than usual it goes (defense/subs.ts)
 }
 
 /**
@@ -240,6 +243,8 @@ export class Sim {
   outOfBounds = false;
   call: Call = CALLS[0];
   play!: Play;
+  pack: Pack = 'nickel'; // the defense's personnel this snap
+  forcePack: Pack | null = null; // tests
   forceCall: string | null = null; // tests can pin a defensive call
   speedFactor = 1; // game speed setting: scales the whole simulation together
   catchBias = 0; // difficulty: nudges contested catches toward (or away from) the receiver
@@ -326,7 +331,9 @@ export class Sim {
     this.runT = 0;
     this.touchdown = false;
     this.outOfBounds = false;
-    this.call = CALLS.find((c) => c.id === this.forceCall) ?? opts.call ?? pickCall(callBias);
+    const wideouts = FORMATIONS[play.formation].skill.filter((sp) => sp.type === 'wr').length;
+    this.pack = this.forcePack ?? opts.pack ?? packFor(wideouts, opts.level); // who they send out: a nickel back against 3+ wide receivers, lighter or heavier as the game goes
+    this.call = CALLS.find((c) => c.id === this.forceCall) ?? opts.call ?? pickCall((c) => (callBias?.(c) ?? 1) * suits(this.pack, c));
     this.phase = 'presnap';
     this.t = 0;
     this.airT = 0;
@@ -345,7 +352,7 @@ export class Sim {
     this.mossed = false;
     this.clean = null;
     this.laneAt = 0;
-    this.lean = td?.run ?? 0;
+    this.lean = clamp((td?.run ?? 0) + (this.pack === 'heavy' ? 0.35 : this.pack === 'dime' ? -0.35 : 0), -1, 1); // (four linebackers are out there for the run)
     this.known = recognition;
     this.squat = td ? clamp((td.short - 0.45) / 0.4, 0, 1) : 0; // more than ~half your throws short: they start sitting on them
     this.focusId = td && td.focusShare >= 0.5 ? td.focus : null;
@@ -395,11 +402,9 @@ export class Sim {
       a.push(p);
     }
 
-    // Against 3+ wide receivers the defense subs in a nickel back for the SAM linebacker.
-    const wideouts = FORMATIONS[play.formation].skill.filter((sp) => sp.type === 'wr').length;
     for (const id of Object.keys(DEF_BASE) as DefId[]) {
       const b = DEF_BASE[id];
-      const kind = id === 'SAM' && wideouts >= 3 ? 'db' : b.kind;
+      const kind = kindIn(id, this.pack);
       a.push(makeActor(id, 'def', kind, fx(b.x + bx * (b.kind === 'db' ? 0.3 : 1)), fy(b.d))); // the box shifts with the ball
     }
     if (teams) { dress(teams.off); dress(teams.def); }
@@ -408,7 +413,7 @@ export class Sim {
     // who's who: ratings from the rosters (speed applies right away; the rest where they matter)
     const teOnField = FORMATIONS[play.formation].skill.some((sp) => sp.id === 'Y' && sp.type === 'te');
     for (const p of a) {
-      if (teams) p.pl = playerFor(p.team === 'off' ? teams.off : teams.def, p.team, p.id, { te: teOnField, nickel: wideouts >= 3 });
+      if (teams) p.pl = playerFor(p.team === 'off' ? teams.off : teams.def, p.team, p.id, { te: teOnField, pack: this.pack });
       p.speed *= 1 + this.rd(p, 'spd') * 0.004;
       if (cpuTeam === p.team && (p.team === 'def' ? p.kind !== 'dl' : p.job === 'route')) p.speed *= tuning.speed;
     }
@@ -523,12 +528,16 @@ export class Sim {
           d.x = fx(DEF_BASE[d.id as DefId].x + strength * 1.5 + this.ballX); // slide toward the strength
         }
       }
-      if (d.id === 'FS' || d.id === 'SS') this.alignSafety(d, shown, strength);
+      if (d.id === 'SS' && d.kind === 'lb' && !d.zone?.deep) { // the fourth linebacker: on the edge of the box, over the tight end
+        if (d.man?.kind !== 'wr') { const te = eligible.find((r) => r.kind === 'te'); d.x = fx((te ? Math.sign(te.x - ballPx) : strength || 1) * 7.6 + this.ballX); d.y = fy(4.2); }
+      } else if (d.id === 'FS' || d.id === 'SS') this.alignSafety(d, shown, strength);
+      if (this.pack === 'heavy' && d.id === 'FS' && shown === 'one') d.y = fy(rand(9.5, 11.5)); // he's a run defender too (and there's room behind him)
+      if (this.pack === 'heavy' && d.kind === 'lb' && !d.man && d.id !== 'SS') d.y = fy(4.4); // they crowd the line
       d.y = Math.max(d.y, this.endLineY + 2);
       d.goal = { x: d.x, y: d.y };
       // zone defenders watch the QB and break quickest; man defenders see the ball late
       d.react = (d.job === 'man' ? (d.kind === 'db' ? rand(0.45, 0.6) : rand(0.55, 0.7))
-        : d.kind === 'db' ? rand(0.12, 0.25) : rand(0.3, 0.45)) * clamp(1 - this.rd(d, 'cov') * 0.006, 0.8, 1.2);
+        : d.kind === 'db' ? rand(0.12, 0.25) : rand(0.3, 0.45)) * clamp(1 - this.rd(d, 'cov') * 0.006, 0.8, 1.2) * (this.pack === 'dime' ? 0.86 : 1); // (six backs who only have the pass on their mind)
     }
   }
 
@@ -551,6 +560,12 @@ export class Sim {
       d.plays = z.deep ? 'book' : s < 0.4 ? 'jump' : s < 0.62 ? 'sink' : 'book';
       d.drop = { x: clamp(gauss(), -2, 2) * (z.deep ? 1.6 : 1.3), y: clamp(gauss(), -2, 2) * (z.deep ? 1.6 : 0.8) + (d.plays === 'jump' ? -2 : d.plays === 'sink' ? 2.4 : 0) };
     }
+  }
+
+  /** Defenders in the box: near the ball, and not out there over a receiver. */
+  get box(): number {
+    const mid = fx(this.ballX);
+    return this.defense.filter((d) => d.y > fy(8.5) && Math.abs(d.x - mid) < (d.kind === 'db' ? 6.5 : 10) * YD && d.man?.kind !== 'wr').length;
   }
 
   /** At the snap a press corner gets his hands on his man, or gets beaten off the line. */
@@ -1471,7 +1486,7 @@ export class Sim {
 
   /** A defender gets to him: does he go down? */
   private contact(c: Actor, d: Actor): boolean {
-    const tr = this.trick && this.t < this.trick.until + 0.08 ? this.trick : null, skill = clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5) * (this.handed && c.y < fy(1) ? 1.35 : 1); // (a back at full speed is hard to bring down)
+    const tr = this.trick && this.t < this.trick.until + 0.08 ? this.trick : null, skill = clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5) * (this.handed && c.y < fy(1) ? 1.35 : 1) * (this.handed && d.kind === 'db' && DEF_BASE[d.id as DefId]?.kind === 'lb' ? 1.3 : 1); // (a back at full speed is hard to bring down, more so for a small man in a linebacker's place)
     const u = unit(c, d), v = Math.hypot(c.vel.x, c.vel.y) || 1, front = (u.x * c.vel.x + u.y * c.vel.y) / v > 0.3;
     let odds = BREAK_CHANCE[c.kind] ?? 0.05, how: Move | 'broke' = 'broke';
     if (tr) {

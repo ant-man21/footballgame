@@ -39,6 +39,8 @@ The ball is spotted where the last play ended: on the nearest hash if it ended o
 - Nineteen calls (you can call these yourself on defense), including a QB spy and a simulated pressure: Cover 0, Cover 1 (with and without a blitz or robber), Cover 2, Cover 2 Man, Tampa 2, Cover 3 (and a fire-zone blitz), Cover 4, Cover 6, with 3- to 6-man rushes.
 - It lines up to your formation (flat defenders over the slot, linebackers sliding to the strength), and man defenders vary their technique snap to snap: inside or outside leverage, press or off. Read it before the snap: outside leverage leaves the slant, off coverage leaves the hitch.
 - The safeties show a shell (one-high, two-high, or both down) that is usually, not always, what they play; they rotate after the snap.
+- It changes who's on the field: stuff the run and an extra corner comes in (the box gets light: run at it), get run over and an extra linebacker does (throw over him). On your own defense the coach does it for you, or SUBS picks the package.
+- The huddle shows who's winning up front: your line's rating against their front.
 - It adapts: lean on the same play and it starts calling coverages that beat it and jumps it quicker ("THEY'VE SEEN THIS PLAY").
 - Every player gets a slightly different speed each game, and routes vary a little in depth, so no two snaps are identical.
 

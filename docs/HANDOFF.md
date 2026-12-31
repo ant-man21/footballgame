@@ -41,6 +41,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    ZONE, TRAP, ISO, SWEEP, SWING SCREEN, TE SCREEN, COMEBACKS, WHIP, SLOT FADE,
    PA FLAT, PA WHEEL; a new HEAVY formation) and a slower clock between plays.
    The owner doesn't want the run game overpowered: measure with `runs.cjs`.
+7. Asked next (Dec 31): "How does ratings affect run game. If run is stuffed, how
+   does defense adjust": personnel packages (`defense/subs.ts`), SUBS on your own
+   defense, the matchup up front in the huddle, TACKLE FOR LOSS. Same message:
+   "animation and player art. Need more tape to tape style. Cleaner art and
+   designs".
 
 **Ideas that came up while building it** (not asked for yet): option runs (the
 QB reads the end), jet sweeps, under-center and I-formation looks, a second

@@ -26,6 +26,7 @@ export const PITCH = 0.34; // a toss leaves the QB's hands
 const HANDS_ON = 6; // px: close enough to block him
 const ARM = 4; // px: a blocked man this close to the runner can still get an arm on him
 
+const SMALL = 16; // rating points: how much easier it is to move a defensive back who plays in the box than a linebacker
 const gauss = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) * 1.7; // about a bell curve
 
 export class RunGame {
@@ -118,7 +119,7 @@ export class RunGame {
 
   /** How it goes when these two meet: line against line, and a little luck. */
   private block(b: Actor, d: Actor): Block {
-    const { sim } = this, edge = sim.rd(b, 'blk') - (d.kind === 'dl' ? sim.rd(d, 'rsh') * 0.5 + sim.rd(d, 'tkl') * 0.5 : sim.rd(d, 'tkl'));
+    const { sim } = this, edge = sim.rd(b, 'blk') - (d.kind === 'dl' ? sim.rd(d, 'rsh') * 0.5 + sim.rd(d, 'tkl') * 0.5 : sim.rd(d, 'tkl')) + (d.kind === 'db' ? SMALL : 0);
     const wrong = (d.x - this.gap) * (b.x - d.x) > 0, q = gauss() * 0.8 + edge * 0.05 + (d.kind === 'dl' ? 0.1 : 0.2) - (wrong ? 0.45 : 0);
     const way = Math.sign(d.x - this.gap) || Math.sign(d.x - b.x) || 1, gapRun = this.h.scheme === 'power' || this.h.scheme === 'counter' || this.h.scheme === 'trap'; // (down blocks: more push)
     const here = d.kind === 'dl' && Math.abs(d.x - this.gap) < 3.2 * YD ? 0.4 : d.kind !== 'dl' && d.job !== 'rush' ? 0.6 : 0; // (a linebacker gets turned out of the hole) at the point of attack: this is the block that opens it

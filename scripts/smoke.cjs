@@ -741,6 +741,30 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(rg.apart > 6, `...dragging left or right takes him there (${rg.apart.toFixed(1)} px apart)`);
   check(rg.worst < 11.5 && rg.zig < 1.5, `...nobody jumps (fastest anybody moved: ${rg.worst.toFixed(1)} yards a second), and on his own he doesn't zigzag (${rg.zig.toFixed(1)} changes of direction a run)`);
   check(rg.push.n >= 20 && rg.push.two > rg.push.one + 0.2 && rg.push.hits >= 12, `blocking moves people: a double-teamed lineman ends up ${rg.push.two.toFixed(1)} yds off the ball (others ${rg.push.one.toFixed(1)}), and the pulling guard hits somebody on ${rg.push.hits} of 40 COUNTERs`);
+  // the defense changes who's on the field: it stuffs the run -> an extra back; it gets run over -> an extra linebacker
+  const pk = await page.evaluate(() => {
+    const g = window.__game, s = g.sim, plays = window.__plays, was = g.update; g.update = () => {}; g.level = 'pro'; g.newGame();
+    const look = (gains, id, d = {}) => {
+      g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.quarter = 1; g.match.clock = 100; g.runs = []; g.gains.you = gains;
+      Object.assign(g.match.drive, { ballOn: 40, ballX: 0, down: 1, toGo: 10 }, d); g.startHuddle(); g.pickPlay(plays.find((q) => q.id === id));
+      const n = (k) => s.defense.filter((a) => a.kind === k).length; return `${s.pack} ${n('dl')}-${n('lb')}-${n('db')}`;
+    };
+    const spread = plays.find((q) => q.run === 'hand' && q.formation === 'spread').id, tight = plays.find((q) => q.formation === 'heavy').id;
+    const out = { even: look([4, 5, 3, 6], spread), stuffed: look([1, 2, -2, 3, 0], spread), gashed: look([7, 6, 9, 5], spread), run: look([12, 9, 15, 8, 14], spread), two: look([4, 5, 3, 6], tight), twoUp: look([7, 6, 9, 5], tight), third: look([4, 5, 3, 6], spread, { down: 3, toGo: 9 }), goal: look([4, 5, 3, 6], tight, { ballOn: 98, toGo: 2 }) };
+    // every package, call and formation: eleven men, everybody with a job, nobody in two places, a rated player with his own number in each spot
+    let bad = 0; const calls = ['c0', 'c1', 'c2', 'c3', 'c4', 'c2-man', 'nickel-fire', 'c1-lurk'];
+    for (const pack of ['dime', 'nickel', 'base', 'heavy']) for (const call of calls) for (const f of [spread, tight, 'power']) {
+      s.forceCall = call; s.reset(plays.find((q) => q.id === f), 0, { pack, teams: { off: g.yourTeam, def: g.cpuTeam } });
+      if (s.defense.length !== 11 || s.defense.some((d) => d.job === 'none' || !d.pl || Number.isNaN(d.x + d.y)) || new Set(s.defense.map((d) => d.pl)).size !== 11) bad++;
+    }
+    s.forceCall = null;
+    // yours: SUBS in the huddle picks it by hand
+    g.match.offense = 'cpu'; g.defPack = 'auto'; g.startHuddle(); g.huddleAction({ type: 'subs' }); g.huddleAction({ type: 'auto' }); const mine = s.pack; g.defPack = 'auto';
+    g.update = was; return { out, bad, mine };
+  });
+  const po = pk.out;
+  check(po.even === 'nickel 4-2-5' && po.stuffed === 'dime 4-1-6' && po.gashed === 'base 4-3-4' && po.run === 'heavy 4-4-3' && po.two === 'base 4-3-4' && po.twoUp === 'heavy 4-4-3' && po.third === 'dime 4-1-6' && po.goal === 'heavy 4-4-3', `the defense subs with the run: ${JSON.stringify(po)}`);
+  check(pk.bad === 0 && pk.mine === 'dime', `every package fields 11 men with jobs in every call (${pk.bad} bad), and SUBS puts yours out there (${pk.mine})`);
   check(rg.stats, `...and the yards are the back's, not the QB's (${rg.said})`);
   check(rg.bite > 0.5 && rg.waits, `play action: linebackers step up (${rg.bite.toFixed(1)} yds closer), and the throw waits for the fake`);
   check(rg.first > 0.27 && rg.first < 0.5 && rg.ahead > rg.first && rg.none === 0, `the coach runs it: ${Math.round(rg.first * 100)}% on 1st and 10, ${Math.round(rg.ahead * 100)}% protecting a lead, never on 3rd and 15`);

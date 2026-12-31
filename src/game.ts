@@ -4,11 +4,12 @@
 import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POWER, RESULT_TIME, W, YD, fx } from './config';
 import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
+import { PACKS, type Pack, runTrend, subs } from './defense/subs';
 import { drawText, textWidth } from './font';
 import { type Units, simDrive } from './career/quicksim';
 import { type TeamStats, ground, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
-import { Menu, type MenuAction } from './menu';
+import { type Intel, Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
 import { DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
 import { HASH_YD, type Move, Sim, type Tendency, throwSpread } from './sim';
@@ -24,7 +25,7 @@ import { drawBlimp } from './blimp';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
-import { type Roster, loadRoster, makeRoster, rosterUnits, saveRoster } from './ratings';
+import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, trenches } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View } from './view';
 import { inkOn } from './ui/kit';
@@ -115,6 +116,9 @@ export class Game {
   private rosterFrom: 'title' | 'pause' | 'career' = 'title';
   cpuTeam: Roster = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength);
   runs: boolean[] = []; // your last 10 calls: was it a handoff?
+  gains: Record<Side, number[]> = { you: [], cpu: [] }; // what each team's last carries gained (the defense changes who's on the field)
+  defPack: Pack | 'auto' = 'auto'; // your defense's personnel: the coach's choice, or yours (SUBS in the huddle)
+  private trendWas: Record<Side, number> = { you: 0, cpu: 0 }; // which way they were leaning last snap (to say so when it changes)
   history: string[] = []; // your recent play calls: the defense notices repeats
   throws: { who: string | null; depth: number }[] = [];
   private queuedScramble = false; // a scramble called before he had the snap // your recent throws: who to, how deep (the defense adjusts)
@@ -270,7 +274,7 @@ export class Game {
     this.match = setup.match;
     this.hookMatch();
     this.cpuTeam = setup.opp;
-    this.history = []; this.runs = [];
+    this.history = []; this.runs = []; this.gains = { you: [], cpu: [] }; this.defPack = 'auto'; this.trendWas = { you: 0, cpu: 0 };
     this.throws = [];
     this.lastPlayId = null;
     this.lastCallId = null;
@@ -337,7 +341,7 @@ export class Game {
     this.hookMatch();
     this.cpuTeam = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength); // a new opponent each game
     this.form = gauss() * SIM_DEF.formSd;
-    this.history = []; this.runs = [];
+    this.history = []; this.runs = []; this.gains = { you: [], cpu: [] }; this.defPack = 'auto'; this.trendWas = { you: 0, cpu: 0 };
     this.throws = [];
     this.lastPlayId = null;
     this.lastCallId = null;
@@ -391,7 +395,7 @@ export class Game {
     if (this.onOffense) {
       if (this.autoplay) {
         if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return;
-        this.play = callPlay(d, this.lateFor('you'), this.aheadFor('you'));
+        this.play = callPlay(d, this.lateFor('you'), this.aheadFor('you'), this.subsAgainst('you'));
         this.setupSnap();
         return;
       }
@@ -401,11 +405,12 @@ export class Game {
         fourthDown: d.down === 4 && !m.ot && d.ballOn < 70, // no punting in their 30 (or in overtime)
         fieldGoal: d.down === 4 && m.ot < 3 && fg <= FG_MAX ? fg : null,
         extraPoint: m.tryChoice, // the try: KICK XP, or pick a play to go for 2
+        intel: () => this.intel(),
       });
     } else {
       if (d.down === 4 && this.cpuFourthDown(m.score.cpu - m.score.you)) return;
       if (this.autoplay) { this.defCall = null; this.setupSnap(); return; }
-      this.menu = new Menu({ kind: 'defense', selectedId: this.lastCallId, settings: this.settings, subtitle: this.situation() });
+      this.menu = new Menu({ kind: 'defense', selectedId: this.lastCallId, settings: this.settings, subtitle: this.situation(), intel: () => this.intel(), subs: () => this.defPack });
     }
     this.screen = 'huddle';
   }
@@ -419,8 +424,9 @@ export class Game {
     if (this.onOffense) {
       if (!cg.coachCalls) return false;
       if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return true;
-      let play = callPlay(d, this.lateFor('you'), this.aheadFor('you'));
-      for (let i = 0; i < 3 && play.id === this.lastPlayId; i++) play = callPlay(d, this.lateFor('you'), this.aheadFor('you')); // coach mixes it up
+      const call = () => callPlay(d, this.lateFor('you'), this.aheadFor('you'), this.subsAgainst('you'));
+      let play = call();
+      for (let i = 0; i < 3 && play.id === this.lastPlayId; i++) play = call(); // coach mixes it up
       this.play = play;
       this.flipped = false;
       this.lastPlayId = play.id;
@@ -488,18 +494,57 @@ export class Game {
         tendency: this.tendency(),
         ballX: d.ballX, mirror: toField !== this.flipped,
         call: keepCall ? this.sim.call : undefined,
+        level: this.subsAgainst('you'),
       });
+      this.tellSubs('you');
     } else {
-      this.sim.reset(callPlay(d, this.lateFor('cpu'), this.aheadFor('cpu')), d.goalY, {
+      this.sim.reset(callPlay(d, this.lateFor('cpu'), this.aheadFor('cpu'), this.defLevel()), d.goalY, {
         userDefender: USER_DEFENDER,
         teams: { off: this.cpuTeam, def: this.yourTeam },
         cpuTeam: 'off', tuning: this.tuning,
         call: this.defCall ?? undefined,
+        level: this.subsAgainst('cpu'), pack: this.defPack === 'auto' ? undefined : this.defPack,
         ballX: d.ballX, mirror: toField !== (Math.random() < 0.2),
       });
       this.snapAt = this.clock + DEF_PRESNAP;
+      if (this.defPack === 'auto') this.tellSubs('cpu');
     }
     this.stage.cut(this.sim);
+  }
+
+  /** How many men lighter (-) or heavier (+) than usual the defense goes against this team right now (defense/subs.ts). */
+  subsAgainst(side: Side): number {
+    const d = this.match.drive;
+    return subs({ gains: this.gains[side], down: d.down, toGo: d.toGo, room: 100 - d.ballOn, late: this.lateFor(side), lean: side === 'you' ? this.runLean : 0 });
+  }
+
+  /** The look your defense gives the CPU's play caller: he runs at a light box and throws over a heavy one. */
+  private defLevel(): number { return this.defPack === 'auto' ? this.subsAgainst('cpu') : { dime: -1, nickel: 0, base: 0.7, heavy: 1.6 }[this.defPack]; }
+
+  /** Says so when the last few runs make a defense change who's out there. */
+  private tellSubs(side: Side): void {
+    const t = Math.sign(runTrend(this.gains[side])), was = this.trendWas[side];
+    this.trendWas[side] = t;
+    if (t === was) return;
+    if (side === 'you') this.showToast(t < 0 ? 'THEY STOP THE RUN: EXTRA CORNER IN' : t > 0 ? "YOU'RE RUNNING OVER THEM: EXTRA LINEBACKER IN" : 'THEY GO BACK TO THEIR USUAL DEFENSE', t > 0 ? C.orange : C.yellow);
+    else this.showToast(t < 0 ? 'WE STOP THE RUN: EXTRA CORNER IN' : t > 0 ? 'THEY RUN ON US: EXTRA LINEBACKER IN' : 'BACK TO OUR USUAL DEFENSE', t > 0 ? C.orange : C.yellow);
+  }
+
+  /** For the huddle: who their defense has out there and why, and who's winning up front. */
+  private intel(): Intel {
+    const side: Side = this.onOffense ? 'you' : 'cpu', mine = this.onOffense, last = this.gains[side].slice(-6), level = mine || this.defPack === 'auto' ? this.subsAgainst(side) : 0;
+    const e = trenches(mine ? this.yourTeam : this.cpuTeam, mine ? this.cpuTeam : this.yourTeam), up = e.line - e.front, good = mine ? up : -up;
+    const avg = last.reduce((s, g) => s + g, 0) / Math.max(1, last.length), who = mine ? 'THEY' : 'WE';
+    return {
+      left: [
+        { text: !mine && this.defPack !== 'auto' ? `YOUR PICK: ${this.defPack.toUpperCase()}` : level < 0 ? `${who} SUB IN A CORNER` : level > 0 ? `${who} SUB IN A LINEBACKER` : mine ? 'THEIR USUAL DEFENSE' : 'OUR USUAL DEFENSE', color: level && mine ? (level < 0 ? C.green : C.orange) : C.white },
+        { text: last.length < 2 ? (mine ? 'RUN AND SEE WHAT THEY DO' : 'NO RUNS YET') : `LAST ${last.length} RUNS: ${avg.toFixed(1)} A CARRY`, color: C.grey },
+      ],
+      right: [
+        { text: mine ? `YOUR LINE ${e.line} VS ${e.front}` : `YOUR FRONT ${e.front} VS ${e.line}`, color: C.white },
+        { text: good >= 5 ? 'YOU WIN UP FRONT' : good >= 2 ? 'SMALL EDGE UP FRONT' : good > -2 ? 'EVEN UP FRONT' : good > -5 ? 'THEY HAVE A SMALL EDGE' : 'THEY WIN UP FRONT', color: good >= 2 ? C.green : good > -2 ? C.grey : C.orange },
+      ],
+    };
   }
 
   /** 4th down decided by the CPU or your coach: punts or kicks (true), or goes for it (false). */
@@ -571,6 +616,7 @@ export class Game {
       case 'pick': this.pickPlay(a.play); break;
       case 'pickCall': this.defCall = a.call; this.lastCallId = a.call.id; this.setupSnap(); break;
       case 'auto': this.defCall = null; this.setupSnap(); break;
+      case 'subs': { const l = ['auto', ...PACKS] as const; this.defPack = l[(l.indexOf(this.defPack) + 1) % l.length]; break; }
       case 'same':
         if (this.onOffense) { const p = PLAYS.find((x) => x.id === this.lastPlayId); if (p) this.pickPlay(p); }
         else this.setupSnap(); // keeps the last defensive call
@@ -866,6 +912,8 @@ export class Game {
         this.throws = [...this.throws, { who: sim.target?.id ?? null, depth: (LOS_Y - sim.ball.aim.y) / YD }].slice(-8);
       }
       const b = this.match.afterPlay(rawFromSim(sim), sim.t / CLOCK_SCALE);
+      if (sim.handed) { const side: Side = this.onOffense ? 'you' : 'cpu'; this.gains[side] = [...this.gains[side], (LOS_Y - sim.spotY) / YD].slice(-8); }
+      if (b.headline === 'TACKLE FOR LOSS!' && sim.tackler) { const n = jerseyOf(sim.tackler.pl); b.detail = `${b.detail} - ${sim.tackler.user ? 'YOU GOT HIM' : n ? `#${n} IN THE BACKFIELD` : 'IN THE BACKFIELD'}`; }
       // next snap: where the play ended (on the hash if it ended outside it); the middle after a change of possession,
       // except an interception or turnover on downs, spotted from the other side's view
       const halftime = q === 2 && this.match.quarter === 3;
@@ -1244,10 +1292,20 @@ export class Game {
     if (playClock !== null && this.sim.phase === 'presnap') drawText(ctx, `:${String(playClock).padStart(2, '0')}`, cx, y + 2, { align: 'center', color: playClock <= 5 ? C.orange : C.grey });
   }
 
+  /** Before the snap: the defense's personnel, under the score. Fewer linebackers = run at it; more = throw over it. */
+  private renderPack(ctx: CanvasRenderingContext2D): void {
+    if (this.screen !== 'play' || this.sim.phase !== 'presnap') return;
+    const p = this.sim.pack, text = { dime: 'DIME: 6 BACKS', nickel: 'NICKEL: 5 BACKS', base: 'BASE: 3 LINEBACKERS', heavy: 'HEAVY: 4 LINEBACKERS' }[p], x = this.edge.l, y = 33, w = textWidth(text) + 6;
+    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, 11);
+    ctx.fillStyle = { dime: '#1f6b45', nickel: '#24305f', base: '#24305f', heavy: '#8c3a1c' }[p]; ctx.fillRect(x, y, w, 9);
+    drawText(ctx, text, x + 3, y + 2, { color: C.white });
+  }
+
   private renderHud(ctx: CanvasRenderingContext2D): void {
     const sim = this.sim, v = this.view, e = this.edge, offense = this.onOffense, fieldMid = v.w / 2;
     const live = sim.phase === 'live' || sim.phase === 'air' || sim.phase === 'run', before = this.screen === 'play' && sim.phase === 'presnap';
     this.renderScore(ctx);
+    this.renderPack(ctx);
     if (this.screen !== 'final') this.renderPauseButton(ctx);
     if (this.screen === 'play' && offense) {
       const coach = !!this.careerGame?.coachCalls;

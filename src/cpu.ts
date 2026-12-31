@@ -126,9 +126,9 @@ const PROFILE = new Map(PLAYS.map((p) => [p.id, depthsOf(p)]));
  * down mix it up. Deep shots are for long yardage, 2nd down shots, or the end
  * of a half.
  */
-export function callPlay(drive: Drive, late = false, ahead = false): Play {
+export function callPlay(drive: Drive, late = false, ahead = false, box = 0): Play {
   const toGo = drive.toGo, down = drive.down, goal = drive.ballOn + toGo >= 100, room = 100 - drive.ballOn;
-  if (Math.random() < runShare(drive, late, ahead)) return callRun(toGo, down, room, goal);
+  if (Math.random() < runShare(drive, late, ahead, box)) return callRun(toGo, down, room, goal);
   const pool = PLAYS.map((p) => {
     const ds = PROFILE.get(p.id)!;
     const reach = ds.filter((d) => d >= toGo && d <= toGo + 12 && d <= room + 8).length; // routes that move the sticks
@@ -154,14 +154,14 @@ export function callPlay(drive: Drive, late = false, ahead = false): Play {
 
 /**
  * How often it's a run: about a third of the time on 1st and 2nd down, half in short yardage and at the goal line,
- * never on 3rd and long or with the half running out, and more with a lead to protect late in the game.
+ * never on 3rd and long or with the half running out, and more with a lead to protect late in the game or at a light box.
  */
-export function runShare(drive: Drive, late = false, ahead = false): number {
+export function runShare(drive: Drive, late = false, ahead = false, box = 0): number {
   const toGo = drive.toGo, room = 100 - drive.ballOn;
   if (late) return 0;
   if (drive.down >= 3) return toGo <= 1 ? 0.55 : toGo <= 2 ? 0.35 : toGo <= 3 ? 0.15 : 0;
   const base = room <= 3 ? 0.5 : drive.down === 1 ? (toGo > 12 ? 0.2 : 0.38) : toGo <= 3 ? 0.5 : toGo <= 7 ? 0.38 : 0.22;
-  return ahead ? Math.min(0.7, base + 0.25) : base;
+  return clamp((ahead ? Math.min(0.7, base + 0.25) : base) - box * 0.09, 0.08, 0.75); // box: men lighter (-) or heavier (+) than usual on defense
 }
 
 /** Which run: straight ahead when it's short, a draw when they expect a pass. */

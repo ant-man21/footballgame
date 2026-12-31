@@ -6,6 +6,7 @@
 // play without changing the overall balance.
 
 import { DEF_BASE, type DefId } from './defense/calls';
+import { type Pack, slotIn } from './defense/subs';
 
 export interface Ratings {
   spd: number; // speed
@@ -69,7 +70,7 @@ const jerseys = new WeakMap<Player, number>();
 export function dress(team: Roster): void {
   if (!team.players[0] || jerseys.has(team.players[0])) return;
   const taken = new Set<number>();
-  for (const p of team.players) {
+  for (const p of [...team.players, ...(['DB', 'JACK'] as const).map((s) => bench(team, s)).filter((p): p is Player => !!p)]) {
     let h = 2166136261;
     for (const c of p.name + p.pos) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
     const free = NUMBERS[p.pos].map(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i).filter((n) => !taken.has(n))).find((l) => l.length) ?? [h % 100];
@@ -150,13 +151,42 @@ export function delta(p: Player | undefined, k: RatingKey): number {
 /**
  * The player in a given spot on the field. Offense: the formation spot id
  * (X/H/Y/Z/RB; an in-line Y is the tight end) or OLn / QB. Defense: the DEF id,
- * with the nickel back playing SAM against 3+ receivers.
+ * or whoever plays that spot in a personnel package (defense/subs.ts).
  */
-export function playerFor(t: Roster, side: 'off' | 'def', id: string, opts: { te?: boolean; nickel?: boolean } = {}): Player | undefined {
+export function playerFor(t: Roster, side: 'off' | 'def', id: string, opts: { te?: boolean; pack?: Pack } = {}): Player | undefined {
   let slot = id;
   if (side === 'off' && id === 'Y' && opts.te) slot = 'TE';
-  if (side === 'def' && id === 'SAM' && opts.nickel) slot = 'NB';
+  if (side === 'def' && opts.pack) slot = slotIn(id as DefId, opts.pack);
+  if (slot === 'DB' || slot === 'JACK') return bench(t, slot);
   return t.players.find((p) => p.slot === slot);
+}
+
+/**
+ * Two men off the bench who only play in some packages: a sixth defensive back and a fourth linebacker. They aren't on
+ * the 24-man roster; each is a step behind the man he backs up (the nickel, the SAM), so he grows with him.
+ */
+const benched = new WeakMap<Player, Player>();
+export function bench(t: Roster, slot: 'DB' | 'JACK'): Player | undefined {
+  const of = t.players.find((p) => p.slot === (slot === 'DB' ? 'NB' : 'SAM'));
+  if (!of) return undefined;
+  let p = benched.get(of);
+  if (!p) {
+    let h = 7;
+    for (const c of of.name) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+    p = { slot, pos: of.pos, name: `${FIRST[h % FIRST.length]}.${LAST[(h >>> 8) % LAST.length]}`, r: { ...of.r }, ovr: 0 };
+    benched.set(of, p);
+  }
+  for (const k of RATING_KEYS) p.r[k] = Math.max(30, of.r[k] - 4);
+  p.ovr = overall(of.pos, p.r);
+  return p;
+}
+
+/** Up front, on one scale (an average line or front of this level = 78 + the tier): the blockers of one team against the front seven of another. */
+export function trenches(off: Roster, def: Roster): { line: number; front: number } {
+  const mean = (t: Roster, pick: (p: Player) => number | null) => { const l = t.players.map(pick).filter((v): v is number => v !== null); return l.reduce((s, v) => s + v, 0) / Math.max(1, l.length) - (t.tier ?? 0); };
+  const line = mean(off, (p) => (p.pos === 'OL' || p.pos === 'TE' ? delta(p, 'blk') : null));
+  const front = mean(def, (p) => (p.pos === 'DL' ? (delta(p, 'rsh') + delta(p, 'tkl')) / 2 : p.pos === 'LB' ? delta(p, 'tkl') : null));
+  return { line: Math.round(78 + (off.tier ?? 0) + line), front: Math.round(78 + (def.tier ?? 0) + front) };
 }
 
 const KEY = 'footballgame.roster';
