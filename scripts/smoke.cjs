@@ -279,13 +279,45 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(await G(() => window.__game.screen === 'play' && window.__game.play.id === 'mesh'), 'SAME PLAY lines up the last call');
   await throwPlay('aim', { x: 200, y: 130 }, { x: 150, y: 105 }, 'smoke-aim.png');
 
+  // 4c. Ways to catch it: laid out for a ball he can't reach on his feet, a toe tap at the sideline, one hand, over a
+  // defender; a drop that pops up, a tip anybody can grab, a ball batted at the line. Each says so on the screen.
+  const ways = await G(() => {
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), Y = 3.15, out = {}; g.paused = false; const real = g.update.bind(g);
+    // gap: how far past where he can run to it comes down; edge: at the sideline; guard: a defender where it lands
+    const pass = (name, o) => {
+      g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.isTry = false; g.match.drive.down = 1; g.match.drive.toGo = 10; g.match.drive.ballOn = 30; g.sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+      const s = g.sim; s.snap(); real(1 / 60); const r = s.receivers.find((x) => x.id === 'X'), d = s.defense.find((x) => x.job === 'zone' && x.kind === 'db');
+      for (const q of s.defense) if (q !== d) { q.x = 90; q.y = s.qb.y - 60; q.speed = 0; q.job = 'rush'; q.engagedBy = s.blockers[0]; }
+      for (const q of s.receivers) if (q !== r) { q.x = 90; q.y = s.qb.y + 10; q.speed = 0; q.path = []; }
+      s.t = 1; const at = o.edge ? { x: 5 + 0.2 * Y, y: 170 } : { x: 60, y: 170 }; r.path = [o.edge ? { x: 5, y: 170 } : { x: 60, y: 60 }]; r.leg = 0; r.end = 'stop'; r.x = o.edge ? 30 : 60; r.y = o.edge ? 170 : 215; d.speed = 0; d.x = o.guard ? at.x : 160; d.y = o.guard ? at.y - Y * 0.3 : 40; d.job = 'zone'; d.react = 9;
+      s.throwTo(at, true); const b = s.ball; b.to = { ...at }; r.x = o.edge ? at.x + 1.2 * Y + r.speed * b.dur : 60; r.y = o.edge ? at.y : at.y + (o.gap ?? 0) * Y + r.speed * b.dur; b.dice = [...o.dice]; s.intended = s.target = r;
+      if (o.bat) b.bat = { p: s.rushers[0], at: b.dur * 0.2 };
+      let air = 0, n = 0, second = false; for (; n < 400 && s.phase === 'air'; n++) { real(1 / 60); g.render(h); if (s.ball !== b && !second) { second = true; s.ball.dice = [...(o.then ?? o.dice)]; if (o.to) { s.ball.to = { x: d.x, y: d.y }; } } air++; }
+      if (s.phase === 'run') { r.stunUntil = 0; d.x = s.carrier.x; d.y = s.carrier.y; for (let i = 0; i < 200 && s.phase === 'run'; i++) { s.defense.forEach((q) => { q.stunUntil = 0; q.x = s.carrier.x; q.y = s.carrier.y; q.engagedBy = null; }); real(1 / 60); } }
+      real(1 / 60); out[name] = { res: s.result, how: s.how, second, said: `${g.banner?.headline} ${g.banner?.detail}`, oob: s.outOfBounds, down: g.stage.bodies.get(r)?.pose };
+    };
+    pass('dive', { gap: 2, dice: [0.05, 0.9, 0.9, 0.9] }); pass('short', { gap: 2, dice: [0.97, 0.9, 0.9, 0.9] }); pass('gone', { gap: 5, dice: [0.05, 0.9, 0.9, 0.9] });
+    pass('toe', { edge: true, dice: [0.05, 0.9, 0.9, 0.1] }); pass('hand', { gap: 0.9, dice: [0.05, 0.9, 0.9, 0.9] }); pass('bobble', { dice: [0.99, 0.9, 0.1, 0.9], then: [0.01, 0.9, 0.9, 0.9] });
+    pass('tipped', { guard: true, dice: [0.99, 0.9, 0.1, 0.9], then: [0.01, 0.9, 0.9, 0.9], to: true }); pass('batted', { bat: true, dice: [0.5, 0.9, 0.9, 0.9] }); pass('up', { bat: true, dice: [0.5, 0.9, 0.1, 0.9], then: [0.999, 0.9, 0.9, 0.9] });
+    g.sim.forceCall = null; g.match.offense = 'you'; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+    return out;
+  });
+  const W = ways, said = (k) => `${W[k].res} "${W[k].said}"`;
+  check(W.dive.res === 'catch' && W.dive.how === 'dive' && /DIVING CATCH/.test(W.dive.said) && /layout|dive/.test(W.dive.down), `catches: he lays out for one two yards too far and he's down there (${said('dive')})`);
+  check(W.short.res === 'inc' && /FINGERTIPS/.test(W.short.said) && W.gone.res === 'inc' && W.gone.how === null, `catches: not every dive comes off (${said('short')}), and five yards is too far (${said('gone')})`);
+  check(W.toe.res === 'catch' && W.toe.oob && /TOE TAP/.test(W.toe.said), `catches: toe tap on the sideline (${said('toe')})`);
+  check(W.hand.res === 'catch' && /ONE-HANDED|TOUCHDOWN/.test(W.hand.said), `catches: one hand for a ball just in reach (${said('hand')})`);
+  check(W.bobble.res === 'catch' && W.bobble.second && /JUGGLED/.test(W.bobble.said), `catches: it pops up off his hands and he gets it back (${said('bobble')})`);
+  check(W.tipped.res === 'int' && W.tipped.second && /TIPPED/.test(W.tipped.said), `deflections: a tipped ball can be picked off (${said('tipped')})`);
+  check(W.batted.res === 'inc' && !W.batted.second && /BATTED/.test(W.batted.said) && W.up.second && W.up.res === 'inc', `deflections: batted at the line, into the ground or up for grabs (${said('batted')})`);
+
   // 5. Run after the catch: the receiver keeps going until tackled, out, or in.
   const yac = await G(() => {
     const g = window.__game; g.paused = true; const sim = g.sim; g.match.offense = 'you'; g.match.drive.down = 1;
     sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(g.play); sim.snap();
     for (let i = 0; i < 60; i++) sim.update(1 / 60);
     const r = sim.receivers.find((x) => x.id === 'X');
-    sim.throwTo({ x: r.x, y: r.y }, true);
+    sim.throwTo({ x: r.x, y: r.y }, true); sim.ball.dice = [0.01, 0.9, 0.9, 0.9]; // (he holds on to it)
     sim.ball.t = sim.ball.dur; // land it on him now
     const caughtAt = r.y;
     sim.ball.to = { x: r.x, y: r.y };
@@ -305,7 +337,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     for (let i = 0; i < 30; i++) sim.update(1 / 60);
     const r = sim.receivers.find((x) => x.id === 'Y');
     r.x = 90 + 22 * 3.15; // catch it out wide on the right
-    sim.throwTo({ x: r.x, y: r.y }, true); sim.ball.to = { x: r.x, y: r.y }; sim.ball.t = sim.ball.dur;
+    sim.throwTo({ x: r.x, y: r.y }, true); sim.ball.to = { x: r.x, y: r.y }; sim.ball.t = sim.ball.dur; sim.ball.dice = [0.01, 0.9, 0.9, 0.9];
     g.paused = false;
     for (let i = 0; i < 3000 && g.screen !== 'banner'; i++) g.update(1 / 60); // the game sees the play end
     const spot = g.match.offense === 'you' ? g.match.drive.ballX : null;
@@ -543,7 +575,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
         sim.throwTo(aim, true); out.thrown++;
         if (sim.target !== r) out.wrong++;
         step(4);
-        if (sim.result === 'catch') { out.caught++; if (sim.carrier !== r) out.wrong++; }
+        if (sim.result === 'catch') { out.caught++; if (sim.carrier !== r && !sim.ball.tip) out.wrong++; }
       }
     }
     // QB sneak: a yard or two most of the time

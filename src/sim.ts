@@ -21,6 +21,9 @@ const CATCH_RADIUS = 7; // receivers attack the ball
 const SIDELINE = 1; // px: a ball carrier this close to the sideline has a foot on it (out of bounds)
 /** How far a defender can reach to play the ball: quick throws are on top of him before he reacts. */
 const defenderReach = (throwLen: number) => clamp(3.5 + throwLen / 45, 4, 6.5);
+const LAUNCH = 0.4; // sim seconds before it comes down he makes up his mind how to go for it (Try)
+const HANDS = 1.15 * YD, DIVE_REACH = 3.3 * YD, LUNGE = 4 * YD, LAID_OUT = 1.5 * YD; // in his hands on his feet; off them; how much faster he gets there then; how far ahead of him his hands are
+const TIP_REACH = 1.5 * YD; // a ball off somebody's hands: you have to be right there
 const BALL_HAWK = 22; // a receiver this close to the landing spot always goes for it
 const BALL_READ = 0.25; // sim seconds for receivers to pick the ball up in the air
 
@@ -136,13 +139,25 @@ export interface Ball {
   dur: number;
   t: number;
   carrier: Actor | null;
-  dice?: [number, number]; // rolled at the throw, so the picture can see a catch or a break-up coming
+  dice?: number[]; // rolled at the throw, so the picture can see the ending coming: the catch, the hands, does it pop up, how he goes for it
+  off?: Try | null; // how the receiver and the defender go for it (undefined: too early to say)
+  def?: Try | null;
+  tip?: Tip; // it's up in the air off somebody's hands
+  bat?: { p: Actor; at: number }; // a rusher who gets a hand on it at the line
 }
 
+/** How a man goes for the ball: in stride, off his feet, with one hand, up in a crowd, or with his toes on the sideline. */
+export type How = 'stride' | 'dive' | 'onehand' | 'high' | 'toe';
+/** Somebody going for the ball. gap: how far short of it his legs leave him (px); dir: which way it is. */
+export interface Try { p: Actor; how: How; gap: number; dir: Vec }
+/** A live ball off somebody's hands: tipped by a defender, bobbled by a receiver, or batted at the line. */
+export interface Tip { by: Actor; kind: 'tip' | 'bobble' | 'bat' }
+const rollDice = () => [Math.random(), Math.random(), Math.random(), Math.random()];
+
 /** Who gets the ball where it comes down: the nearest receiver and defender who can reach it, and how that ends. */
-export interface Contest { result: Result; off: Actor | null; def: Actor | null; offD: number; defD: number }
+export interface Contest { result: Result; off: Actor | null; def: Actor | null; offD: number; defD: number; pop?: Tip } // pop: it bounces up off his hands, anybody's ball
 /** Why a pass wasn't caught. yds: how far it was from the man it was thrown to. */
-export interface Miss { kind: 'broken' | 'dropped' | 'covered' | 'over' | 'short' | 'ahead' | 'behind' | 'wide' | 'nobody' | 'out'; yds: number; text: string }
+export interface Miss { kind: 'broken' | 'dropped' | 'covered' | 'over' | 'short' | 'ahead' | 'behind' | 'wide' | 'nobody' | 'out' | 'batted'; yds: number; text: string }
 
 function gauss(): number {
   return Math.sqrt(-2 * Math.log(1 - Math.random() * 0.999)) * Math.cos(Math.random() * Math.PI * 2);
@@ -193,6 +208,8 @@ export class Sim {
   shell: Shell = 'one'; // what the safeties showed before the snap
   landed: Contest | null = null; // how the ball's landing was decided
   miss: Miss | null = null; // an incompletion: why
+  how: How | null = null; // how it was caught (or picked off)
+  mossed = false; // caught over a defender who was right there with him
   goalY = -1e9; // pixel y of the goal line we're attacking
   get endLineY() { return this.goalY - 10 * YD; }
   screenTarget: Actor | null = null; // the receiver a screen is for (blockers set up in front of him)
@@ -577,10 +594,12 @@ export class Sim {
       to = { x: aim.x + u.x * a * along - u.y * b * lat, y: aim.y + u.y * a * along + u.x * b * lat };
     }
     to.x = clamp(to.x, FIELD_LEFT, FIELD_RIGHT);
-    this.ball = { aim, from, to, ...flightFor(from, to, this.zip), t: 0, carrier: null, dice: [Math.random(), Math.random()] };
+    this.ball = { aim, from, to, ...flightFor(from, to, this.zip), t: 0, carrier: null, dice: rollDice() };
+    if (!accurate) this.ball.bat = this.handsUp(this.ball);
     this.phase = 'air';
     this.airT = 0;
-    this.landed = this.miss = null;
+    this.landed = this.miss = this.how = null;
+    this.mossed = false;
     this.intended = null;
     // who he threw to: the receiver whose route takes him nearest the aim point when the ball gets there
     let best: Actor | null = null, bestD = 6 * YD;
@@ -589,6 +608,18 @@ export class Sim {
       if (d < bestD) { best = p; bestD = d; }
     }
     this.target = best;
+  }
+
+  /** A quick throw right over a rusher: now and then he gets a hand on it. */
+  private handsUp(b: Ball): Ball['bat'] {
+    const far = dist(b.from, b.to), u = unit(b.from, b.to);
+    if (far > 18 * YD) return undefined;
+    for (const r of this.rushers) {
+      const dx = r.x - b.from.x, dy = r.y - b.from.y, along = dx * u.x + dy * u.y;
+      if (along < 0.8 * YD || along > Math.min(4.5 * YD, far * 0.7) || Math.abs(dx * u.y - dy * u.x) > 0.9 * YD) continue;
+      if (Math.random() < 0.06 * clamp(1 + this.rd(r, 'rsh') * 0.03, 0.5, 1.8)) return { p: r, at: (b.dur * along) / far };
+    }
+    return undefined;
   }
 
   /** How fast receivers are off the line, `t` into the play: they build up speed. */
@@ -675,10 +706,15 @@ export class Sim {
     // makes leading a receiver work.
     if (landing && this.airT >= BALL_READ && !this.intended) this.intended = this.pickIntended(landing);
     const remain = this.ball ? Math.max(0.05, this.ball.dur - this.ball.t) : 1;
+    const go = this.ball?.off;
     for (const p of this.receivers) {
+      if (this.t < p.stunUntil) { p.vel = { x: 0, y: 0 }; continue; } // he laid out for it and he's on the ground
       const step = p.speed * dt * release;
       const x0 = p.x, y0 = p.y;
-      if (landing && p === this.intended) {
+      if (landing && go?.p === p) { // it's coming down: go get it, off his feet if he has to
+        const dive = go.how === 'dive', to = dive ? { x: landing.x - go.dir.x * LAID_OUT, y: landing.y - go.dir.y * LAID_OUT } : landing;
+        moveToward(p, to, Math.min(dist(p, to) / remain, p.speed * release + (dive ? LUNGE : 0)) * dt);
+      } else if (landing && p === this.intended) {
         // on his route the ball is coming to him: keep running it (the out stays an out); otherwise go get it
         const onRoute = remain > 0.15 && dist(this.routeAhead(p, remain), landing) < 2.5 * YD;
         if (onRoute) this.followRoute(p, step, dt);
@@ -691,10 +727,11 @@ export class Sim {
   /** The receiver it was thrown to, if he can get there; otherwise whoever can reach the landing spot soonest. */
   private pickIntended(landing: Vec): Actor | null {
     const remain = Math.max(0.05, this.ball!.dur - this.ball!.t);
-    const t = this.target;
+    const t = this.ball!.tip ? null : this.target; // (a loose ball is anybody's)
     if (t && (dist(t, landing) / t.speed - remain <= 0.45 || dist(t, landing) < BALL_HAWK)) return t;
     let best: Actor | null = null, bestSlack = Infinity;
     for (const p of this.receivers) {
+      if (this.t < p.stunUntil) continue;
       const d = dist(p, landing);
       const slack = d / p.speed - remain; // <= 0 means he gets there before the ball
       if ((slack <= 0.2 || d < BALL_HAWK) && slack < bestSlack) { best = p; bestSlack = slack; }
@@ -879,7 +916,7 @@ export class Sim {
   private updateCoverage(dt: number): void {
     const landing = this.landing();
     for (const d of this.defense) {
-      if (this.steering(d) || (d.job !== 'man' && d.job !== 'zone')) continue;
+      if (this.steering(d) || (d.job !== 'man' && d.job !== 'zone') || this.t < d.stunUntil) continue;
       const range = d.kind === 'lb' ? 30 : d.kind === 'dl' ? 24 : d.zone?.deep ? 100 : 45;
       // a man defender whose man gets a quick throw is right on his hip: he sees it arrive sooner
       const quick = d.job === 'man' && d.man === this.target && this.ball ? 0.45 + 0.55 * clamp(dist(this.ball.from, this.ball.to) / (18 * YD), 0, 1) : 1;
@@ -991,55 +1028,136 @@ export class Sim {
     ball.t += dt;
     const s = Math.min(1, ball.t / ball.dur);
     const pos = this.ballGround();
+    if (ball.bat && ball.t >= ball.bat.at) { // batted at the line: into the ground, or up for grabs
+      const by = ball.bat.p;
+      if (ball.dice![2] < 0.5) { this.pop({ by, kind: 'bat' }, pos); return; }
+      this.miss = { kind: 'batted', yds: 0, text: 'BATTED DOWN AT THE LINE' };
+      this.finish('inc', this.qb.y);
+      return;
+    }
+    if (ball.off === undefined && ball.dur - ball.t <= LAUNCH) this.goFor(ball);
     // The catch is decided where the ball comes down: whoever is at the spot
     // when it gets there. (Defenders jump routes by breaking to that spot.)
     if (s < 1) return;
     // past the end line it's out of the back of the end zone: nobody can come down with it in bounds
     if (pos.y < this.endLineY) { this.miss = { kind: 'out', yds: 0, text: 'OUT OF THE END ZONE' }; this.finish('inc', this.qb.y); return; }
     const c = this.landed = this.contest(ball);
-    if (c.result === 'catch') { this.startRun(c.off!); return; }
+    if (ball.off?.how === 'dive') ball.off.p.stunUntil = this.t + 1.1; // whatever comes of it, he's on the ground now
+    if (ball.def?.how === 'dive' && c.def === ball.def.p) ball.def.p.stunUntil = this.t + 0.7;
+    if (c.pop) { this.pop(c.pop, pos); return; }
+    const go = c.result === 'catch' ? ball.off : ball.def;
+    if (c.result !== 'inc') this.how = go && go.p === (c.result === 'catch' ? c.off : c.def) ? go.how : 'stride';
+    if (c.result === 'catch') { this.caught(c, pos); return; }
     if (c.result === 'int') { ball.carrier = c.def; this.finish('int', c.def!.y); return; }
     this.miss = this.whyMissed(c, pos);
     this.finish('inc', this.qb.y); // nobody there, or knocked away
   }
 
+  /** He has it: on his feet he runs with it; off them, or on the sideline, that's the spot. */
+  private caught(c: Contest, pos: Vec): void {
+    const p = c.off!;
+    this.mossed = this.how === 'high' && this.ball!.dice![3] > 0.6 && dist(this.ball!.from, pos) > 15 * YD && !!c.def && c.defD < c.offD + 0.15 * YD;
+    if (this.how !== 'dive' && this.how !== 'toe') { this.startRun(p); return; }
+    this.ball!.carrier = this.carrier = p;
+    this.runT = 0;
+    this.touchdown = pos.y <= this.goalY;
+    this.outOfBounds = this.how === 'toe' && !this.touchdown;
+    this.finish('catch', this.touchdown ? pos.y : Math.max(pos.y, this.goalY + 1));
+  }
+
+  /** Who can go for a ball in the air. */
+  private canCatch(p: Actor): boolean {
+    return this.t >= p.stunUntil && (p.team === 'off' ? p.job === 'route' : (p.user || p.job === 'man' || p.job === 'zone') && !this.held(p));
+  }
+
+  /** It's coming down: how the receiver and the nearest defender go for it. */
+  private goFor(ball: Ball): void {
+    const to = ball.to, left = Math.max(0, ball.dur - ball.t), far = dist(ball.from, to), style = ball.dice?.[3] ?? 1;
+    const tryOf = (p: Actor, gap: number): Try => ({ p, how: 'stride', gap: Math.max(0, gap), dir: unit(p, to) });
+    ball.off = ball.def = null;
+    for (const p of this.actors) { // the defender: whoever his legs bring closest
+      if (p.team === 'off' || !this.canCatch(p)) continue;
+      const gap = dist({ x: p.x + p.mv.x * left, y: p.y + p.mv.y * left }, to);
+      if (gap < DIVE_REACH && gap < (ball.def?.gap ?? Infinity)) ball.def = tryOf(p, gap);
+    }
+    if (ball.def) ball.def.how = ball.def.gap > HANDS && (ball.tip || (ball.dice?.[1] ?? 1) < 0.12) ? 'dive' : // (all or nothing: miss it and he's out of the play)
+      far > 12 * YD && !ball.tip ? 'high' : 'stride';
+    const it = ball.tip ? this.pickIntended(to) : this.intended;
+    if (!it || !this.canCatch(it)) return;
+    const go = tryOf(it, dist(it, to) - it.speed * left);
+    if (go.gap > DIVE_REACH) return; // no chance
+    ball.off = go;
+    const out = to.x > CX ? 1 : -1, edge = (out > 0 ? FIELD_RIGHT - to.x : to.x - FIELD_LEFT) / YD, crowd = !!ball.def && ball.def.gap < 2.2 * YD, v = Math.hypot(it.vel.x, it.vel.y);
+    const behind = v > 3 * YD && (it.vel.x * go.dir.x + it.vel.y * go.dir.y) / v < -0.3 && dist(it, to) > 0.6 * YD; // he's run past it
+    if (edge < 0.5 && style < 0.4 && go.gap < 1.6 * YD && ((to.x - it.x) * out > 0.3 * YD || it.vel.x * out > 3 * YD)) go.how = 'toe';
+    else if (behind && go.gap < 2 * YD) go.how = 'onehand';
+    else if (go.gap > HANDS) go.how = 'dive';
+    else if (ball.tip) go.how = go.gap > 0.5 * YD ? 'dive' : 'stride';
+    else if (crowd && far > 12 * YD) go.how = style < 0.1 ? 'onehand' : 'high';
+    else if (crowd && far > 4 * YD) go.how = style < 0.16 ? 'dive' : style < 0.22 ? 'onehand' : 'stride'; // goes down to get it away from him
+    else if (go.gap > 0.7 * YD || (far > 16 * YD && style < 0.08)) go.how = 'onehand';
+  }
+
+  /** It comes off somebody's hands and stays up: whoever gets there first. */
+  private pop(tip: Tip, at: Vec): void {
+    const was = this.ball!, u = unit(was.from, was.to), bob = tip.kind === 'bobble', dur = bob ? rand(0.42, 0.56) : rand(0.6, 1), by = tip.by;
+    const fwd = (bob ? rand(-0.2, 0.7) : rand(-1, 4)) * YD, side = gauss() * (bob ? 0.35 : 1.7) * YD, base = bob ? { x: at.x + by.vel.x * dur * 0.7, y: at.y + by.vel.y * dur * 0.7 } : at;
+    const to = { x: clamp(base.x + u.x * fwd - u.y * side, FIELD_LEFT, FIELD_RIGHT), y: base.y + u.y * fwd + u.x * side };
+    this.ball = { aim: was.aim, from: { ...at }, to, peak: 5, dur, t: 0, carrier: null, dice: rollDice(), tip };
+    this.intended = bob ? by : null;
+  }
+
   /** How it ends if the ball comes down now, with everybody where they are. */
   contest(ball = this.ball!): Contest {
-    const pos = ball.to, [roll, hands] = ball.dice ?? [Math.random(), Math.random()];
+    const pos = ball.to, [roll, hands, up] = ball.dice ?? rollDice(), { off, tip } = ball;
     // nearest receiver and nearest defender who can reach the ball
-    const defReach = defenderReach(dist(ball.from, ball.to));
-    const reachOf = (p: Actor) => p.team === 'off' ? CATCH_RADIUS * clamp(1 + this.rd(p, 'hnd') * 0.006, 0.85, 1.15) : defReach;
+    const far = dist(ball.from, pos), defReach = tip ? TIP_REACH : defenderReach(far);
+    const dives = (p: Actor) => off?.p === p && off.how === 'dive' && dist(p, pos) < 2.3 * YD;
+    const reachOf = (p: Actor) => p.team === 'def' ? defReach : dives(p) ? DIVE_REACH : tip ? TIP_REACH : CATCH_RADIUS * clamp(1 + this.rd(p, 'hnd') * 0.006, 0.85, 1.15);
+    const away = (p: Actor) => dives(p) ? off!.gap : dist(p, pos);
     const nearest = (team: Team) => {
       let best: Actor | null = null, bestD = Infinity;
       for (const p of this.actors) {
-        if (p.team !== team) continue;
-        const eligible = team === 'off' ? p.job === 'route' : (p.user || p.job === 'man' || p.job === 'zone') && !this.held(p);
-        const d = dist(p, pos);
-        if (eligible && d <= reachOf(p) && d < bestD) { best = p; bestD = d; }
+        if (p.team !== team || !this.canCatch(p)) continue;
+        const d = away(p);
+        if (d <= reachOf(p) && d < bestD) { best = p; bestD = d; }
       }
       return { p: best, d: bestD };
     };
     // the receiver it was thrown to has the right of way (a go route running past doesn't take an out away)
-    const it = this.intended, itD = it ? dist(it, pos) : Infinity;
+    const it = this.intended, itD = it && this.canCatch(it) ? away(it) : Infinity;
     const o = it && itD <= reachOf(it) ? { p: it, d: itD } : nearest('off'), d = nearest('def');
-    let result: Result = 'inc';
-    if (o.p && !d.p) result = 'catch';
-    else if (d.p && !o.p) result = roll < 0.12 * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8) ? 'int' : 'inc'; // defenders drop plenty
-    else if (o.p && d.p) {
+    const hnd = this.rd(o.p, 'hnd'), bsk = clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8), how = o.p && off?.p === o.p ? off.how : 'stride';
+    let result: Result = 'inc', pop: Tip | undefined;
+    if (tip) { // off somebody's hands: whoever is closer gets his hands on it
+      const mine = o.p && (!d.p || o.d < d.d + (tip.kind === 'bobble' && tip.by === o.p ? YD : 0));
+      if (mine) result = roll < clamp((tip.kind === 'bobble' ? 0.72 : 0.6) + hnd * 0.006 - (d.p ? 0.15 : 0), 0.2, 0.95) ? 'catch' : 'inc';
+      else if (d.p) result = roll < clamp(0.42 * bsk, 0.1, 0.8) ? 'int' : 'inc';
+    } else if (o.p && !d.p) {
+      const hold = { stride: 0.965, high: 0.95, toe: 0.88, onehand: 0.8, dive: 0.95 - 0.21 * Math.max(0, o.d / YD - 1) }[how];
+      if (roll < clamp(hold + hnd * (how === 'stride' ? 0.002 : 0.006), 0.25, 0.99)) result = 'catch';
+      else if (how !== 'dive' && how !== 'toe' && up < 0.75) pop = { by: o.p, kind: 'bobble' };
+    } else if (d.p && !o.p) {
+      if (roll < 0.1 * bsk) result = 'int'; // defenders drop plenty
+      else if (up < 0.2) pop = { by: d.p, kind: 'tip' };
+    } else if (o.p && d.p) {
       // Contested: the closer the receiver is to the ball than the defender
       // (edge, px), the likelier the catch; the longer the ball hangs, the
       // more time the defender has to play it.
       const edge = d.d - o.d;
-      const hang = clamp(1.45 - dist(ball.from, ball.to) / 150, 0.4, 1.2); // quick throws favour the receiver
+      const hang = clamp(1.45 - far / 150, 0.4, 1.2); // quick throws favour the receiver
       const pCatch = clamp(0.55 + edge * 0.06, 0.12, 0.85) * hang + this.catchBias
-        + this.rd(o.p, 'hnd') * 0.004 - this.rd(d.p, 'cov') * 0.002;
-      const pInt = clamp(0.02 + Math.max(0, -edge) * 0.02, 0.02, 0.12) * clamp(1 + this.rd(d.p, 'bsk') * 0.03, 0.4, 1.8)
+        + hnd * 0.004 - this.rd(d.p, 'cov') * 0.002;
+      const pInt = clamp(0.012 + Math.max(0, -edge) * 0.018, 0.012, 0.11) * bsk
         * clamp(1 - this.rd(this.qb, 'dec') * 0.02, 0.6, 1.4); // a QB who reads it well puts it where only his man can get it
       result = roll < pCatch ? 'catch' : roll < pCatch + pInt ? 'int' : 'inc';
+      if (result === 'catch' && up < 0.06) pop = { by: o.p, kind: 'bobble' }; // juggles it with a man on him
+      else if (result === 'inc' && up < 0.2) pop = { by: d.p, kind: 'tip' };
     }
     // linebackers and linemen have worse hands: half their picks are drops
     if (result === 'int' && d.p!.kind !== 'db' && hands < 0.5) result = 'inc';
-    return { result, off: o.p, def: d.p, offD: o.d, defD: d.d };
+    if (pop) result = 'inc';
+    return { result, off: o.p, def: d.p, offD: o.d, defD: d.d, pop };
   }
 
   /** In a fight for the ball that nobody wins: did the defender get a hand in, or did the receiver drop it? */
@@ -1047,6 +1165,10 @@ export class Sim {
 
   private whyMissed(c: Contest, pos: Vec): Miss {
     const it = this.intended ?? this.target ?? this.receivers.reduce((a, b) => (dist(a, pos) < dist(b, pos) ? a : b)), yds = Math.round(dist(it, pos) / YD);
+    const tip = this.ball!.tip, how = this.ball!.off?.p === c.off ? this.ball!.off?.how : null;
+    if (tip) return tip.kind === 'bobble' ? { kind: 'dropped', yds, text: 'BOBBLED AND DROPPED' } : tip.kind === 'bat' ? { kind: 'batted', yds, text: 'BATTED AT THE LINE' } : { kind: 'broken', yds, text: 'TIPPED AWAY' };
+    if (c.off && !c.def && how === 'toe') return { kind: 'out', yds, text: "COULDN'T KEEP HIS FEET IN" };
+    if (c.off && !c.def && (how === 'dive' || how === 'onehand')) return { kind: 'dropped', yds, text: 'OFF HIS FINGERTIPS' };
     if (c.off && c.def) return this.dropped(c) ? { kind: 'dropped', yds, text: 'DROPPED' } : { kind: 'broken', yds, text: 'BROKEN UP' };
     if (c.def) return { kind: 'covered', yds, text: 'THE DEFENDER GOT THERE FIRST' };
     if (yds > 9) return { kind: 'nobody', yds, text: 'NOBODY THERE' };
@@ -1141,7 +1263,7 @@ export class Sim {
     const screened = new Set<Actor>();
     const pursuers = [...active].sort((p, q) => dist(p, c) - dist(q, c));
     for (const r of this.receivers) {
-      if (r === c) continue;
+      if (r === c || this.t < r.stunUntil) continue;
       const target = pursuers.find((d) => !screened.has(d) && dist(d, r) < 45);
       if (!target) { this.run(r, { x: r.x, y: c.y - 10 }, r.speed * 0.5, dt); continue; }
       screened.add(target);

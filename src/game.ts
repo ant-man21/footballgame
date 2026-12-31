@@ -86,6 +86,16 @@ export interface Screens {
 const SHOW_SECS = 6; // college halftime: the band on the field from the blimp before the stats
 const HALFTIME_SECS = 25; // then the stats wait this long for a tap
 
+/** What to call a catch (or a pick) that wasn't an ordinary one. */
+function howCaught(sim: Sim): string | null {
+  const tip = sim.ball?.tip?.kind, picked = sim.result === 'int';
+  if (tip === 'bobble' && !picked) return 'JUGGLED IT';
+  if (tip) return picked ? 'TIPPED' : sim.how === 'dive' ? 'DIVING, OFF A TIP' : 'OFF A TIP';
+  if (sim.how === 'dive') return picked ? 'DIVING PICK' : 'DIVING CATCH';
+  if (picked) return null;
+  return sim.mossed ? 'OVER THE DEFENDER' : sim.how === 'onehand' ? 'ONE-HANDED' : sim.how === 'toe' ? 'TOE TAP' : null;
+}
+
 export class Game {
   settings = loadSettings();
   sim = new Sim();
@@ -827,6 +837,9 @@ export class Game {
         // (after a touchdown the new drive starts in the middle)
       }
       if (sim.miss && b.headline === 'INCOMPLETE') b.detail = sim.miss.text; // why, so you know what to fix
+      const how = sim.result === 'catch' || sim.result === 'int' ? howCaught(sim) : null;
+      if (how && (b.headline === 'CATCH!' || b.headline === 'CAUGHT')) b.headline = `${how}!`; // a catch worth talking about
+      else if (how && (sim.touchdown || sim.result === 'int')) b.detail = `${how} - ${b.detail}`;
       if (this.match.drive.isTry) this.match.drive.ballX = 0; // the try is snapped from the middle
       if (this.match.over) b.note = 'FINAL';
       else if (this.match.quarter !== q) b.note = this.match.ot ? 'TIED: OVERTIME!' : q === 2 ? 'HALFTIME' : `END OF Q${q}`;
@@ -1065,7 +1078,7 @@ export class Game {
   crowd(): Crowd {
     const sim = this.sim, done = sim.phase === 'done';
     const target = this.screen === 'intro' ? this.intro?.hype ?? 0 : !(this.screen === 'play' || this.screen === 'banner') ? 0
-      : done && sim.touchdown ? 1 : done && sim.result === 'int' ? 0.7 : sim.phase === 'run' ? 0.35 : sim.phase === 'air' ? 0.12 : 0;
+      : done && sim.touchdown ? 1 : done && sim.result === 'int' ? 0.7 : done && sim.result === 'catch' && howCaught(sim) ? 0.6 : sim.phase === 'run' ? 0.35 : sim.phase === 'air' ? 0.12 : 0;
     const dt = Math.max(0, this.clock - this.hypeClock);
     this.hypeClock = this.clock;
     this.hype += (target - this.hype) * Math.min(1, dt * (target > this.hype ? 6 : 0.8));

@@ -18,7 +18,7 @@ export const FIELDS = [
   'result', 'yards', 'td', 'why', 'whyYds', 'by', 'offD', 'defD', // the end (offD / defD: how far the receiver and the defender who could reach it were)
   'low', 'jump', // the picture: how low the ball got before the end, its biggest move in one frame
   'frames', 'gap', 'gap95', 'gapMax', 'late', 'work', 'work95', // ms between frames, and spent making them
-  'flag',
+  'flag', 'how', 'tip', // how it was caught when it wasn't in stride; off whose hands (tip, bobble, bat)
 ] as const;
 type Field = typeof FIELDS[number];
 type Row = Partial<Record<Field, number | string | null>>;
@@ -144,6 +144,8 @@ export class PlayLog {
   private finish(g: Game, row: Row): void {
     const s = g.sim, c = s.landed;
     row.result = s.result; row.yards = r1(D({ y: s.spotY })); row.td = s.touchdown ? 1 : 0;
+    if (s.how && s.how !== 'stride') row.how = s.mossed ? 'mossed' : s.how;
+    if (s.ball?.tip) row.tip = s.ball.tip.kind;
     if (s.miss) { row.why = s.miss.kind; row.whyYds = s.miss.yds; }
     if (s.ball?.carrier) row.by = s.ball.carrier.id;
     if (c?.off) row.offD = r1(c.offD / YD);
