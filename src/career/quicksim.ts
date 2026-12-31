@@ -46,7 +46,7 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   } else if (Math.random() < pCmp) {
     const k = Math.random();
     let yds = k < 0.5 ? rand(2, 10) : k < 0.85 ? rand(8, 19) : k < 0.96 ? rand(17, 34) : rand(30, 70);
-    yds *= clamp(1 + e * 0.018, 0.65, 1.35);
+    yds *= 1.05 * clamp(1 + e * 0.018, 0.65, 1.35);
     const td = yds >= toGoal;
     secs = 2.6 + Math.min(yds, toGoal) * 0.08;
     m.afterPlay({ result: 'catch', yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.18 }, secs);

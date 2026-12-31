@@ -231,6 +231,8 @@ export function makeCollegeSchedule(rng: Rng): CGame[] {
       else if (fcsGames.get(a.id)! < (a.conference === 'INDEPENDENT' ? 2 : a.tier === 'P4' ? 1 : 2)) playFcs(week, a);
     }
   }
+  // somebody still a game short (often an independent): one more FCS opponent in a free week
+  for (const week of order) for (const c of fbs) if (count.get(c.id)! < 12 && !busy.get(c.id)!.has(week)) playFcs(week, c);
   // 3. FCS schools fill to 11 against each other (nearby first)
   for (const week of order) {
     const pool = rng.shuffle(fcs.filter((c) => count.get(c.id)! < 11 && !busy.get(c.id)!.has(week)));

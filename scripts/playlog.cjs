@@ -28,6 +28,7 @@ console.log(`\nYOUR OFFENSE  ${mine.length} plays, ${f1(avg(mine.map((r) => (r.r
 console.log(`throws: ${T.length}, caught ${pc(C.length, T.length)}, picked ${pc(T.filter((r) => r.result === 'int').length, T.length)}, under pressure ${pc(T.filter((r) => r.pressured).length, T.length)}, out after ${f1(med(T.map((r) => r.throwAt)))} s (finger down ${f1(med(T.map((r) => r.held || 0)))} s)`);
 for (const [name, a, b] of [['behind / short', -99, 6], ['6-12', 6, 12], ['12-20', 12, 20], ['20+', 20, 99]]) { const g = T.filter((r) => r.toD >= a && r.toD < b); if (g.length) console.log(`  ${name.padEnd(15)} ${String(g.length).padStart(3)} throws, caught ${pc(g.filter((r) => r.result === 'catch').length, g.length)}`); }
 console.log(`  aim mode: ${['pull', 'aim'].map((m) => { const g = T.filter((r) => r.mode === m); return `${m} ${g.length} (caught ${pc(g.filter((r) => r.result === 'catch').length, g.length)})`; }).join(', ')}`);
+const M = rows.filter((r) => r.moves); console.log(`with the ball: moves on ${M.length} plays (${count(M.flatMap((r) => r.moves.split(' '))) || '-'}), tackles broken ${rows.reduce((s, r) => s + (r.broke || 0), 0)}`);
 console.log(`how caught: ${count(C.map((r) => r.how || 'in stride'))}; off somebody's hands: ${count(T.filter((r) => r.tip).map((r) => `${r.tip}/${r.result}`)) || '-'}`);
 console.log(`why not caught: ${count(T.filter((r) => r.why).map((r) => r.why)) || '-'}`);
 const A = T.filter((r) => r.leadU !== null);

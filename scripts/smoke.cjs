@@ -328,6 +328,53 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(W.tipped.res === 'int' && W.tipped.second && /TIPPED/.test(W.tipped.said), `deflections: a tipped ball can be picked off (${said('tipped')})`);
   check(W.batted.res === 'inc' && !W.batted.second && /BATTED/.test(W.batted.said) && W.up.second && W.up.res === 'inc', `deflections: batted at the line, into the ground or up for grabs (${said('batted')})`);
 
+  // 4d. With the ball in his hands: every move is drawn and can beat a man, tackles come in kinds, blockers put people
+  // on their backs, and your finger steers him (drag) and makes the moves (tap, flick).
+  await G(() => {
+    const g = window.__game, Y = 3.15; window.__realUpdate = g.update.bind(g);
+    window.__ballCarrier = (who = 'X') => { // he has just caught it in the open; nobody else is near
+      g.paused = false; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.isTry = false; g.match.drive.down = 1; g.match.drive.toGo = 10; g.match.drive.ballOn = 20; g.sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+      const s = g.sim; s.snap(); window.__realUpdate(1 / 60); const c = s.receivers.find((x) => x.id === who);
+      s.defense.forEach((q, i) => { q.x = 20 + i * 14; q.y = 310; q.speed = 0; }); s.receivers.forEach((q) => { if (q !== c) { q.x = 90; q.y = 300; q.speed = 0; } });
+      c.x = 90; c.y = 215; c.vel = { x: 0, y: -c.speed }; s.t = 1; s.throwTo({ x: 90, y: 215 }, true); s.ball.dice = [0.01, 0.9, 0.9, 0.9]; s.ball.bat = undefined; s.ball.to = { x: 90, y: 215 }; s.ball.t = s.ball.dur;
+      for (let i = 0; i < 8; i++) window.__realUpdate(1 / 60);
+      return [s, c, s.defense.find((q) => q.kind === 'db'), Y];
+    };
+  });
+  const run = await G(() => {
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), real = window.__realUpdate, dice = Math.random, out = {};
+    const go = (name, luck, kind, o = {}) => {
+      const [s, c, d, Y] = window.__ballCarrier(o.who); d.x = c.x + (o.side ?? 0) * Y; d.y = c.y - (o.ahead ?? 3) * Y; d.speed = o.speed ?? 14; d.mv = { x: 0, y: 14 }; d.tested = true; d.react = 0; s.trickAgain = 0;
+      const seen = new Set(), his = new Set(); let z = 0, turn = 0, was = null, beat = null, said = ''; Math.random = () => luck;
+      const did = kind ? s.move(kind, o.way ?? 0) : null; for (const q of s.defense) if (q !== d) q.tested = true; if (!kind) s.trickAgain = 99;
+      for (let i = 0; i < 90 && s.phase === 'run' && !(beat && !(s.trick && s.t < s.trick.until)); i++) { real(1 / 60); g.render(h); const m = g.stage.bodies.get(c); seen.add(m.pose); z = Math.max(z, m.z); if (was !== null) turn += Math.abs(Math.atan2(Math.sin(m.yaw - was), Math.cos(m.yaw - was))); was = m.yaw; beat ??= s.beat; if (beat && !said) said = g.toast?.text; his.add(g.stage.bodies.get(d).pose); }
+      for (let i = 0; i < 24; i++) { real(1 / 60); g.render(h); his.add(g.stage.bodies.get(d).pose); if (s.phase === 'done') seen.add(g.stage.bodies.get(c).pose); }
+      Math.random = dice; out[name] = { did, beat: beat && beat.who === d && beat.kind, hit: s.hit, by: s.tackler === d, seen: [...seen].join(' '), his: [...his].join(' '), z, turn, end: s.phase, yds: (215 - c.y) / Y, said };
+    };
+    go('juke', 0.01, 'juke', { way: 1 }); go('spin', 0.01, 'spin'); go('truck', 0.01, 'truck'); go('stiff', 0.01, 'stiff', { side: 1.5, ahead: 1 }); go('hurdle', 0.01, 'hurdle');
+    go('wrap', 0.6, null); go('big', 0.3, null, { speed: 45 }); go('caught', 0.99, 'truck'); go('trip', 0.6, null, { ahead: -1.8, side: 0.2, speed: 45 });
+    // a teammate puts a man on his back
+    const [s, c, d, Y] = window.__ballCarrier(), b = s.receivers.find((q) => q !== c); b.x = c.x + 2 * Y; b.y = c.y - 6 * Y; b.speed = 20; b.leadReadyAt = 0; d.x = b.x; d.y = b.y - 1.6 * Y; Math.random = () => 0.01; for (let i = 0; i < 30 && !s.pancakes; i++) real(1 / 60); Math.random = dice; for (let i = 0; i < 12; i++) { real(1 / 60); g.render(h); }
+    out.pancake = { n: s.pancakes, his: g.stage.bodies.get(d).pose };
+    return out;
+  });
+  const beats = ['juke', 'spin', 'truck', 'stiff', 'hurdle'];
+  check(beats.every((k) => run[k].did === k && run[k].beat === k), `moves: each one can beat a man (${beats.map((k) => run[k].said).join(' ')})`);
+  check(/juke/.test(run.juke.seen) && run.spin.turn > 5 && /runtruck/.test(run.truck.seen) && /runstiff/.test(run.stiff.seen) && /hurdle/.test(run.hurdle.seen) && run.hurdle.z > 0.7, `moves: and each one looks like it (he turns ${run.spin.turn.toFixed(1)} radians, he's ${run.hurdle.z.toFixed(1)} yards up)`);
+  check(/stumble/.test(run.juke.his) && /back/.test(run.truck.his) && run.pancake.n === 1 && run.pancake.his === 'back', 'moves: a man who bites stumbles, a man run over or pancaked is on his back');
+  check(run.wrap.hit === 'wrap' && run.big.hit === 'big' && run.trip.hit === 'trip' && ['wrap', 'big', 'trip'].every((k) => run[k].by && run[k].end === 'done') && /back/.test(run.big.seen) && !run.caught.beat && run.caught.end === 'done', `tackles: wrapped up, knocked on his back, tripped from behind; a truck doesn't always work (${['wrap', 'big', 'trip', 'caught'].map((k) => `${k}: ${run[k].hit}/${run[k].by}/${run[k].end}${run[k].beat ? ' beat ' + run[k].beat : ''}`).join(', ')})`);
+  const thumb = async (dx, dy, hold) => { // a real touch while he runs: flick or drag from the middle of the screen
+    const at = await G(() => { const g = window.__game, [s, c] = window.__ballCarrier(); g.update = () => {}; s.trickAgain = 0; s.trick = null; window.__was = c.x; return { x: g.view.w / 2, y: g.view.h * 0.6 }; });
+    await touch('touchStart', [await toScreen(at)]); if (dx || dy) await touch('touchMove', [await toScreen({ x: at.x + dx, y: at.y + dy })]);
+    if (hold) await G(() => { for (let i = 0; i < 30; i++) window.__realUpdate(1 / 60); });
+    await touch('touchEnd', []);
+    return G(() => { const g = window.__game, s = g.sim; for (let i = 0; i < 2; i++) window.__realUpdate(1 / 60); return { kind: s.trick && s.trick.kind, side: s.trick && s.trick.side, moved: (s.carrier.x - window.__was) / 3.15 }; });
+  };
+  const T = { tap: await thumb(0, 0), left: await thumb(-24, 2), right: await thumb(24, -2), up: await thumb(2, -24), down: await thumb(1, 24), dragL: await thumb(-24, -4, true), dragR: await thumb(24, -4, true) };
+  check(!!T.tap.kind && T.left.kind === 'juke' && T.left.side === -1 && T.right.side === 1 && /truck|hurdle|stiff/.test(T.up.kind) && T.down.kind === 'spin', `touch: tap = ${T.tap.kind}, flick across = juke that way, up = ${T.up.kind}, down = spin`);
+  check(T.dragL.moved < -1 && T.dragR.moved > 1 && !T.dragL.kind, `touch: drag steers him (${T.dragL.moved.toFixed(1)} and ${T.dragR.moved.toFixed(1)} yards across in half a second)`);
+  await G(() => { const g = window.__game; g.update = window.__realUpdate; delete g.update; g.sim.forceCall = null; g.match.offense = 'you'; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh')); });
+
   // 5. Run after the catch: the receiver keeps going until tackled, out, or in.
   const yac = await G(() => {
     const g = window.__game; g.paused = true; const sim = g.sim; g.match.offense = 'you'; g.match.drive.down = 1;

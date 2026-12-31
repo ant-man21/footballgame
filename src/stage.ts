@@ -5,7 +5,7 @@
 // Field coordinates: u = yards across (0 = the middle, + = right), d = yards downfield from the
 // line of scrimmage, z = yards off the ground. World pixels (sim.ts) convert with uOf() / dOf().
 import { AIR, FAN_DOTS, FAN_SIZES, Fans, HALF, ROWS, SIDE, type Strip, type Theme, letters, paintEnd, paintField, paintSky, rng } from './arena';
-import { type Bones, type Hold, INK, type Look, POSES, type PoseName, drawBall, drawBody, effort, handOnPicture, lookOf, running, turnOver, turnTo } from './body';
+import { type Bones, type Hold, INK, type Look, otherWay, POSES, type PoseName, drawBall, drawBody, effort, handOnPicture, lookOf, running, turnOver, turnTo } from './body';
 import { CX, LOS_Y, TIME_SCALE, YD } from './config';
 import { Px, pack, shade } from './px';
 import { jerseyOf } from './ratings';
@@ -60,7 +60,7 @@ interface Body {
   b: Bones; run: number; hard: number; // hard: how long his strides are (effort())
   pose: string; since: number; ball: Hold; drawn: boolean; grip: Grip | null; over: boolean;
 }
-interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; side?: number; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean }
+interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; side?: number; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean; flip?: boolean; lift?: number; spin?: boolean } // flip: his legs the other way round; lift: yards off the ground; spin: he turns exactly this way, at once
 /** Where something is: on the picture, and how far downfield and off the ground. */
 interface Spot { x: number; y: number; u: number; d: number; z: number }
 
@@ -108,6 +108,8 @@ export class Stage {
   private caughtAt = -9;
   private slip = { u: 0, d: 0, z: 0 }; // how far from his hands it was then: it flies the rest
   private overAt = -9; // when the play ended
+  private popped: Sim['beat'] = null; // the last beaten man we've seen go down
+  private boom = false;
   private loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; g: number; angle: number; spin: number } | null = null;
 
   /** The picture is w by h art dots, each of them `unit` logical (HUD) pixels. */
@@ -249,14 +251,18 @@ export class Stage {
       return { pose: 'split', yaw: 0 };
     }
     if (sim.phase === 'done') {
-      const down = sim.result === 'sack' ? qb : (sim.result === 'catch' || sim.result === 'run') && !sim.touchdown && !sim.outOfBounds ? sim.carrier : null;
+      const down = sim.result === 'sack' ? qb : (sim.result === 'catch' || sim.result === 'run') && !sim.touchdown && (!sim.outOfBounds || sim.wrap) ? sim.carrier : null;
       const has: Hold = p === sim.ball?.carrier || (p === qb && !sim.ball) ? 'tuck' : null, ago = this.clock - this.overAt;
       if (m?.grip?.full === 'layout' && (ago < 0.9 || !(sim.touchdown && has))) return { pose: ago < 0.07 ? 'layout' : 'dive', yaw: m.grip.yaw, ball: has && 'hold', rate: 20, stiff: true }; // he laid out for it: down he goes, and slides
       if (m?.grip?.full === 'toe' && ago < 0.3) return this.gripAct(m, has && 'hold');
       if (m?.grip?.full === 'toe' && has && !sim.touchdown && ago < 1.2) return { pose: 'dive', yaw: m.grip.yaw, ball: 'hold', rate: 13, stiff: true }; // and over the line he goes
       if (m?.grip && p !== down && (has ? this.clock - this.caughtAt < 0.3 : sim.result === 'inc' && ago < 0.2)) return this.gripAct(m, has && inHand(m.grip)); // still coming down with it, or it went through his hands
-      if (p === down) return { pose: 'dive', yaw: m?.yaw ?? 0, ball: has, rate: 14, stiff: true };
-      if (down && !off && Math.hypot(p.x - down.x, p.y - down.y) < 2.6 * YD) return { pose: 'dive', yaw: toward(down.x, down.y), rate: 14, stiff: true };
+      if (p === down) {
+        if (sim.hit === 'big') return { pose: 'back', yaw: m?.yaw ?? 0, ball: has, rate: 24, stiff: true, lift: ago < 0.3 ? Math.sin((ago / 0.3) * Math.PI) * 0.55 : 0 }; // off his feet and onto his back
+        if (sim.hit === 'wrap' && ago < 0.13) return { pose: 'buckle', yaw: m?.yaw ?? 0, ball: has, rate: 26, stiff: true };
+        return { pose: sim.hit === 'wrap' && i % 3 === 0 ? 'back' : 'dive', yaw: m?.yaw ?? 0, ball: has, rate: 15, stiff: true };
+      }
+      if (down && !off && (p === sim.tackler || Math.hypot(p.x - down.x, p.y - down.y) < (sim.tackler ? 1.3 : 2.6) * YD)) return { pose: 'dive', yaw: toward(down.x, down.y), rate: 16, stiff: true, lift: p === sim.tackler && sim.hit !== 'trip' ? 0.3 : 0 }; // on top of him
       const happy = sim.touchdown ? off : sim.result === 'int' ? !off : sim.result === 'sack' && !off && p.kind === 'dl';
       if (!down && speed > 2.4) return { pose: 'run', arms: has ? 'carry' : '', yaw: going, ball: has }; // running it out
       if (happy) return { pose: 'cheer', yaw: Math.PI + ((i % 5) - 2) * 0.35, ball: has && 'high', hop: 0.5 };
@@ -264,7 +270,12 @@ export class Stage {
       if (sim.result === 'inc' && p === (sim.intended ?? sim.target)) return { pose: 'sad', yaw: Math.PI };
       return { pose: i % 3 ? 'idle' : 'hips', yaw: m?.yaw ?? front, ball: has };
     }
-    if (sim.t < p.stunUntil) return { pose: 'dive', yaw: m?.yaw ?? front, rate: 14, stiff: true }; // he missed the tackle
+    if (sim.t < p.stunUntil) { // he missed the tackle, bit on a move, or got run over
+      const yaw = m?.yaw ?? front, left = p.stunUntil - sim.t;
+      if (p.down === 'stumble') return { pose: 'stumble', yaw, rate: 24, stiff: true, flip: (sim.trick?.side ?? 1) * (off ? 1 : -1) > 0 };
+      if (left < 0.3) return { pose: 'up', yaw, rate: 13, stiff: true };
+      return { pose: p.down === 'flat' ? 'back' : 'dive', yaw, rate: p.down === 'flat' ? 20 : 14, stiff: true };
+    }
 
     // the quarterback
     if (p === qb && sim.phase !== 'run') {
@@ -281,7 +292,16 @@ export class Stage {
       return { pose: speed > 1.2 ? 'run' : 'hold', arms: 'hold', yaw, gaze: roll ? yaw * 0.6 : 0, ball: 'hold' };
     }
     if (sim.phase === 'run' && p === sim.carrier) {
-      const t = this.clock - this.caughtAt;
+      const t = this.clock - this.caughtAt, tr = sim.trick && sim.t < sim.trick.until ? sim.trick : null, way = Math.atan2(p.vel.x, -p.vel.y);
+      if (sim.wrap) return { pose: 'run', arms: 'truck', yaw: way, ball: 'tuck', rate: 18 }; // somebody has him: he keeps his legs going
+      if (tr) {
+        const f = clamp((sim.t - tr.at) / (tr.until - tr.at), 0, 1);
+        if (tr.kind === 'juke') return { pose: 'juke', yaw: way, ball: 'tuck', rate: 34, flip: tr.side > 0 };
+        if (tr.kind === 'spin') return { pose: 'run', arms: 'truck', yaw: way + tr.side * f * TAU, ball: 'tuck', rate: 26, spin: true };
+        if (tr.kind === 'hurdle') return { pose: 'hurdle', yaw: way, ball: 'tuck', rate: 26, lift: Math.sin(f * Math.PI) * 1.25 };
+        if (tr.kind === 'truck') return { pose: 'run', arms: 'truck', yaw: way, ball: 'tuck', rate: 24 };
+        return { pose: 'run', arms: tr.side < 0 ? 'stiffR' : 'stiffL', yaw: way, ball: tr.side < 0 ? 'tuckL' : 'tuck', rate: 24 }; // (away from the man, so the hand on his side)
+      }
       if (m?.grip && t < (m.grip.jump ? 0.24 : 0.14)) return this.gripAct(m, inHand(m.grip));
       return { pose: 'run', arms: 'carry', yaw: going, ball: 'tuck', rate: t < 0.45 ? 15 : 30 };
     }
@@ -300,6 +320,7 @@ export class Stage {
       if (p === this.stretch) m.grip ??= { arms: 'snatch', side: Math.sign(turnTo(going, toward(sim.ball.to.x, sim.ball.to.y))) * 4, yaw: going, jump: dist(sim.ball.from, p) < dist(sim.ball.from, sim.ball.to) - YD };
       if (m.grip) return this.gripAct(m, null);
     }
+    if (sim.wrap?.by === p && sim.carrier) return sim.hit === 'trip' ? { pose: 'dive', yaw: toward(sim.carrier.x, sim.carrier.y), rate: 20, stiff: true } : { pose: 'run', arms: 'wrap', yaw: toward(sim.carrier.x, sim.carrier.y), rate: 24, stiff: true }; // hanging on to him
     // hands on somebody
     if (!off && p.man && sim.t < p.man.jam && sim.phase === 'live') return { pose: 'run', arms: 'push', yaw: toward(p.man.x, p.man.y), rate: 22, stiff: true }; // jamming him at the line
     const mate = p.engaged ?? p.engagedBy ?? p.heldBy ?? (p.blockTarget?.heldBy === p ? p.blockTarget : null);
@@ -361,7 +382,7 @@ export class Stage {
           if (speed > 3.5 && Math.abs(goal[16]) > 0.3 && Math.random() < dt * 16) this.puffs.push({ u, d: d - 0.1, a: 0.1, s: 0.8 }); // his cleats dig in
         }
       } else {
-        goal = [...POSES[a.pose]];
+        goal = a.flip ? otherWay(POSES[a.pose]) : [...POSES[a.pose]];
         if (a.pose === 'idle' || a.pose === 'ready' || a.pose === 'split' || a.pose === 'gun' || a.pose === 'hips') goal[0] += Math.sin(this.clock * 3.6 + i * 1.3) * 0.9; // breathing
         if (a.pose === 'cheer') { goal[4] += Math.sin(this.clock * 9 + i) * 2; goal[6] += Math.cos(this.clock * 9 + i) * 2; }
       }
@@ -376,19 +397,22 @@ export class Stage {
         m.off[n] *= e;
         m.b[n] = goal[n] + m.off[n];
       }
-      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.75 : a.pose === 'layout' ? Math.sin(clamp(since / 0.36, 0, 1) * Math.PI) * 0.4 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : 0;
+      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.75 : a.pose === 'layout' ? Math.sin(clamp(since / 0.36, 0, 1) * Math.PI) * 0.4 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : a.lift ?? 0;
       m.z = lerp(m.z, z, 1 - Math.exp(-20 * dt));
       let face = turnTo(0, a.yaw);
-      if (a.pose === 'layout' || a.pose === 'dive') { const lo = 0.85, s = (Math.abs(face) < 0.05 ? turnTo(0, m.yaw) || (i & 1 ? 1 : -1) : face) < 0 ? -1 : 1; face = s * clamp(Math.abs(face), lo, Math.PI - lo); } // flat out straight away from us he'd look like he's kneeling: turned a little, you see all of him
-      m.yaw += turnTo(m.yaw, face) * (1 - Math.exp(-13 * dt));
+      if (a.pose === 'layout' || a.pose === 'dive' || a.pose === 'back') { const lo = 0.85, s = (Math.abs(face) < 0.05 ? turnTo(0, m.yaw) || (i & 1 ? 1 : -1) : face) < 0 ? -1 : 1; face = s * clamp(Math.abs(face), lo, Math.PI - lo); } // flat out straight away from us he'd look like he's kneeling: turned a little, you see all of him
+      m.yaw += turnTo(m.yaw, face) * (a.spin ? 1 : 1 - Math.exp(-13 * dt));
       const watch = a.gaze !== undefined ? turnTo(m.yaw, a.gaze) : a.stiff || sim.phase === 'presnap' || sim.phase === 'done' || p === sim.carrier ? 0 : turnTo(m.yaw, Math.atan2(uOf(eye.x) - u, dOf(eye.y) - d));
       m.gaze += turnTo(m.gaze, m.yaw + clamp(watch, -1.25, 1.25)) * (1 - Math.exp(-9 * dt));
       m.ball = a.ball ?? null;
       if (sim.phase === 'presnap' || sim.phase === 'live') m.grip = null;
-      if (a.pose === 'dive' && speed > 2.5 && Math.random() < dt * 26) this.puffs.push({ u, d: d - 0.2, a: 0.1, s: 1 }); // slides through the grass
-      if (a.pose === 'dive' && since < 0.02 + dt) for (let q = 0; q < 3; q++) this.puffs.push({ u: u + q * 0.6 - 0.6, d, a: 0, s: 1.4 });
+      if ((a.pose === 'dive' || a.pose === 'back' || a.pose === 'stumble') && speed > 2.5 && Math.random() < dt * 26) this.puffs.push({ u, d: d - 0.2, a: 0.1, s: 1 }); // slides through the grass
+      if ((a.pose === 'dive' || a.pose === 'back' || a.pose === 'juke') && since < 0.02 + dt) for (let q = 0; q < 3; q++) this.puffs.push({ u: u + q * 0.6 - 0.6, d, a: 0, s: 1.4 });
       else if (speed > 6.3 && Math.random() < dt * 3) this.puffs.push({ u, d: d - 0.2, a: 0, s: 0.9 });
     });
+    const pop = sim.beat && sim.beat !== this.popped && (sim.beat.kind === 'truck' || sim.beat.kind === 'pancake') ? sim.beat.who : sim.hit === 'big' && !this.boom ? sim.tackler : null;
+    this.popped = sim.beat; this.boom = sim.hit === 'big';
+    if (pop) for (let q = 0; q < 7; q++) this.puffs.push({ u: uOf(pop.x) + Math.cos(q * 0.9) * 0.9, d: dOf(pop.y) + Math.sin(q * 0.9) * 0.6, a: 0, s: 1.7 }); // pads popping
     for (const q of this.puffs) q.a += dt * 2.2;
     this.puffs = this.puffs.filter((q) => q.a < 1);
     if (dt > 0) this.moveBall(sim, dt);

@@ -11,7 +11,7 @@ import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
 import { DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
-import { HASH_YD, Sim, type Tendency, throwSpread } from './sim';
+import { HASH_YD, type Move, Sim, type Tendency, throwSpread } from './sim';
 import { HD, grassTile } from './hd';
 import { type Kit, type TeamColor, shade } from './sprites';
 import type { Light, Theme } from './arena';
@@ -36,6 +36,8 @@ const HALF_RING = 0.6; // sim seconds for the QB to catch the shotgun snap
 const AIM_OFFSET = 10; // AIM mode: the landing spot sits this far above your finger (screen px)
 const DEF_PRESNAP = 1.7; // seconds after you call your defense before the CPU snaps
 const STICK_RANGE = 22; // joystick: drag this far (screen px) for full speed
+const FLICK_SECS = 0.26, FLICK = 9; // a touch this short is a move, not steering; this far (screen px) and it has a direction
+const BEAT = { juke: 'JUKED HIM!', spin: 'SPIN MOVE!', truck: 'RAN HIM OVER!', stiff: 'STIFF ARM!', hurdle: 'HURDLED HIM!', pancake: 'PANCAKE BLOCK!', broke: 'BROKE A TACKLE!' };
 const BETWEEN_RATE = 2.5; // game seconds that run off per real second between plays (clock running)
 const USER_DEFENDER = 'MIKE';
 /**
@@ -141,7 +143,12 @@ export class Game {
   private halfShown = false; // this game's halftime show has played
   toast: { text: string; color: string; until: number } | null = null;
   drag: { start: Vec; cur: Vec } | null = null; // offense: throw gesture (screen coordinates)
-  stick: { origin: Vec; cur: Vec } | null = null; // defense: joystick (screen coordinates)
+  stick: { origin: Vec; cur: Vec } | null = null; // the joystick: your linebacker, or your man with the ball (screen coordinates)
+  private touchedAt = -9; // when that touch started: a quick one is a move
+  private wantMove: { ask: Move | 'best' | 'power'; side: number; at: number } | null = null; // asked for just before he had the ball
+  private hintRuns = 6; // how many more runs show how to steer him
+  private lastBeat: Sim['beat'] = null;
+  private hitStop = 0; // a big hit holds the picture for a moment (real seconds left)
   cpuQb: CpuQb | null = null;
   private snapAt = 0;
   private queuedThrow: Vec | null = null; // released before the QB had the snap
@@ -648,7 +655,7 @@ export class Game {
 
     const phase = this.sim.phase;
     if (!this.onOffense) { this.stick = { origin: p, cur: p }; return; } // defense: joystick anywhere
-    if (phase === 'run' && this.sim.carrier === this.sim.qb) { this.stick = { origin: p, cur: p }; return; } // your QB is running: steer him
+    if (phase === 'run' || phase === 'air') { this.stick = { origin: p, cur: p }; this.touchedAt = this.clock; return; } // your man with the ball: drag to steer him, tap or flick for a move
 
     const calm = phase === 'presnap' || phase === 'done'; // (the corner buttons are away while the play runs)
     if (calm && hit(this.modeButton, p)) { this.settings.aim = this.mode === 'pull' ? 'aim' : 'pull'; this.applySettings(); return; }
@@ -690,7 +697,12 @@ export class Game {
   }
 
   pointerUp(p: Vec): void {
+    const st = this.stick;
     this.stick = null;
+    if (st && this.onOffense && this.clock - this.touchedAt < FLICK_SECS) { // a tap: his best move; a flick: juke that way, up: through or over him, down: spin
+      const dx = p.x - st.origin.x, dy = p.y - st.origin.y, far = Math.hypot(dx, dy) > FLICK, side = Math.sign(dx);
+      this.wantMove = { ask: !far ? 'best' : Math.abs(dx) > Math.abs(dy) ? 'juke' : dy < 0 ? 'power' : 'spin', side: far && Math.abs(dx) > Math.abs(dy) * 0.5 ? side : 0, at: this.clock };
+    }
     if (!this.drag) return;
     this.drag.cur = p;
     const to = this.target();
@@ -809,8 +821,18 @@ export class Game {
     } else sim.userMove = { x: 0, y: 0 };
     sim.userControl = !!this.stick; // let go and he plays his assignment
 
-    const wasDone = sim.phase === 'done';
-    sim.update(dt);
+    if (this.wantMove && sim.phase === 'run') { if (sim.move(this.wantMove.ask, this.wantMove.side) || this.clock - this.wantMove.at > 0.35) this.wantMove = null; }
+    else if (this.wantMove && this.clock - this.wantMove.at > 0.35) this.wantMove = null;
+
+    const wasDone = sim.phase === 'done', hit = sim.hit;
+    this.hitStop -= dt;
+    sim.update(this.hitStop > 0 ? dt * 0.15 : dt);
+    if (sim.beat !== this.lastBeat) { // somebody got beaten
+      this.lastBeat = sim.beat;
+      if (sim.beat && (sim.beat.kind === 'truck' || sim.beat.kind === 'pancake' || sim.beat.kind === 'hurdle')) this.hitStop = 0.07;
+      if (sim.beat && this.onOffense) this.showToast(BEAT[sim.beat.kind], C.yellow);
+    }
+    if (sim.hit === 'big' && hit !== 'big') this.hitStop = 0.09;
     if (this.cpuQb && sim.phase === 'live') {
       const to = this.cpuQb.update(sim);
       if (to) sim.throwTo(to);
@@ -840,6 +862,9 @@ export class Game {
       const how = sim.result === 'catch' || sim.result === 'int' ? howCaught(sim) : null;
       if (how && (b.headline === 'CATCH!' || b.headline === 'CAUGHT')) b.headline = `${how}!`; // a catch worth talking about
       else if (how && (sim.touchdown || sim.result === 'int')) b.detail = `${how} - ${b.detail}`;
+      if (sim.phase === 'done' && this.onOffense) this.hintRuns -= sim.runT > 0.3 ? 1 : 0;
+      if (sim.broken > 1 && !b.note && (sim.result === 'catch' || sim.result === 'run')) b.detail = `${b.detail} - BROKE ${sim.broken} TACKLES`;
+      if (sim.hit === 'big' && b.headline === 'CATCH!') b.headline = 'BIG HIT!';
       if (this.match.drive.isTry) this.match.drive.ballX = 0; // the try is snapped from the middle
       if (this.match.over) b.note = 'FINAL';
       else if (this.match.quarter !== q) b.note = this.match.ot ? 'TIED: OVERTIME!' : q === 2 ? 'HALFTIME' : `END OF Q${q}`;
@@ -1143,9 +1168,9 @@ export class Game {
     if (this.isScramble(to)) { const q = this.stage.project(this.sim.qb); drawText(ctx, 'RUN', q.x, Math.min(q.y + 4, this.view.h - 8), { align: 'center', color: C.yellow, shadow: '#000' }); }
   }
 
-  /** Defense: the joystick under your thumb. */
+  /** The joystick under your thumb: your linebacker, or your man with the ball. */
   private renderStick(ctx: CanvasRenderingContext2D): void {
-    if (!this.stick || this.onOffense) return;
+    if (!this.stick || (this.onOffense && (this.sim.phase !== 'run' || this.clock - this.touchedAt < 0.12))) return;
     const { origin: o, cur } = this.stick;
     ctx.fillStyle = 'rgba(255,241,232,0.45)';
     for (let i = 0; i < 24; i += 2) {
@@ -1221,6 +1246,8 @@ export class Game {
     if (before && offense) {
       if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
       if (this.repeats(this.play) >= 3) drawText(ctx, "THEY'VE SEEN THIS PLAY", fieldMid, e.b - 20, { align: 'center', color: C.orange, shadow: '#000' });
+    } else if (this.screen === 'play' && offense && sim.phase === 'run' && this.hintRuns > 0 && !this.stick && !this.autoplay) {
+      drawText(ctx, 'DRAG: STEER - TAP OR FLICK: MOVES', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
     } else if (this.screen === 'play' && !offense && sim.phase !== 'done') {
       if (before) drawText(ctx, `${sim.call.name} - YOU: ${this.assignment()}`, fieldMid, e.b - 20, { align: 'center', color: C.yellow, shadow: '#000' });
       if (!this.stick) drawText(ctx, 'YOU: MIKE LB - DRAG TO TAKE OVER', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });

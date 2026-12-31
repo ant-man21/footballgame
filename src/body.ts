@@ -55,7 +55,9 @@ export type Bones = number[];
 const B = (hip: number, lean: number, head: number, r: [number, number], l: [number, number], rf: [number, number], lf: [number, number], out: [number, number], wide: number, el: [number, number], roll = 0, twist = 0): Bones =>
   [hip, lean, head, ...r, ...l, ...rf, ...lf, ...out, wide, ...el, roll, twist, 0, 0];
 
-export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe';
+export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe' | 'juke' | 'hurdle' | 'buckle' | 'stumble' | 'back' | 'up';
+/** The same legs and lean the other way round (his arms stay: the ball is in one of them). */
+export const otherWay = (b: Bones): Bones => { const q = [...b]; [q[7], q[8], q[9], q[10]] = [b[9], b[10], b[7], b[8]]; q[16] = -b[16]; q[17] = -b[17]; q[18] = -b[19]; q[19] = -b[18]; return q; };
 export const POSES: Record<PoseName, Bones> = {
   idle: B(35, 0.05, 0, [-2, -26], [6, -25], [-6, 0], [6, 0], [10, -10], 0, [3, 3]),
   hips: B(35, 0.02, 0, [-1, -19], [-1, -18], [-7, 0], [8, 0], [9, -9], 2, [3, 3]),
@@ -76,6 +78,13 @@ export const POSES: Record<PoseName, Bones> = {
   layout: B(20, 1.3, -0.85, [28, 7], [28, 9], [-30, 9], [-23, 17], [5, -5], 1, [0, 0]),
   onehand: B(36, 0.04, -0.35, [13, 24], [-2, -17], [-10, 1], [10, 0], [10, -14], 1, [1, 3]),
   onehandL: B(36, 0.04, -0.35, [-2, -17], [13, 24], [-10, 1], [10, 0], [14, -10], 1, [3, 1]),
+  // with the ball: planting hard to go to his left, over a man, and going down; a defender fooled, or on his back; and getting up again
+  juke: B(28, 0.34, -0.25, [8, -13], [4, -8], [2, 0], [-6, 7], [5, -20], 1, [3, 3], -0.42, 0.25),
+  hurdle: B(41, 0.42, -0.35, [9, -11], [13, 5], [19, 17], [-12, 19], [4, -17], 2, [3, 0]),
+  buckle: B(20, 0.75, -0.4, [9, -12], [12, -12], [6, 0], [-15, 3], [4, -8], 3, [3, 3]),
+  stumble: B(24, 0.8, -0.65, [15, -17], [12, -10], [-13, 2], [9, 0], [17, -17], 4, [0, 0], -0.38, -0.3),
+  back: B(8, -1.38, 0.75, [2, 8], [6, 4], [24, 5], [19, 15], [17, -19], 5, [2, 2]),
+  up: B(19, 0.95, -0.75, [9, -22], [13, -20], [-15, 0], [6, 0], [6, -7], 3, [3, 3]),
   toe: B(31, 0.72, -0.75, [23, 14], [23, 14], [-19, 1], [-13, 1], [5, -5], -1, [1, 1]),
   // catches: in front of the chest, over the shoulder on the run (hands out like a basket), above the head; a defender's swat
   grab: B(34, 0.2, -0.1, [15, -4], [15, -4], [-9, 0], [9, 0], [4, -4], 1, [0, 0]),
@@ -84,7 +93,7 @@ export const POSES: Record<PoseName, Bones> = {
   swat: B(36, 0.12, -0.35, [12, 25], [6, -10], [-11, 2], [10, 0], [2, -11], 0, [1, 3]),
 };
 
-export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL';
+export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL' | 'truck' | 'stiffL' | 'stiffR' | 'wrap';
 
 // The stride. The planted foot moves back under him exactly as fast as he moves over the grass, so it
 // never slides; the faster he goes the longer the step, the shorter the foot is down and the higher he kicks.
@@ -116,9 +125,13 @@ export function running(a: number, k: number, arms: Arms = '', way = 0): Bones {
     0, -c * 0.34 * k * (arms ? 0.35 : 1), rf * sw, lf * sw,
   ];
   if (arms === 'carry') { p[3] = 8 - c * 2; p[4] = -13; p[11] = 5; }
+  else if (arms === 'truck') { p[0] -= 5.5; p[1] += 0.46; p[2] -= 0.3; p[3] = 10 - c; p[4] = -11; p[5] = 12 + c; p[6] = -8; p[11] = 3; p[12] = -2; p[13] = 2; } // shoulder down, both arms on the ball
+  else if (arms === 'stiffL') { p[3] = 8 - c * 2; p[4] = -13; p[11] = 5; p[5] = 15; p[6] = 2; p[12] = -23; p[15] = 0; p[17] = 0.3; } // his left hand in a man's face
+  else if (arms === 'stiffR') { p[5] = 8 + c * 2; p[6] = -13; p[12] = -5; p[3] = 15; p[4] = 2; p[11] = 23; p[14] = 0; p[17] = -0.3; }
+  else if (arms === 'wrap') { p[0] -= 9; p[1] += 0.42; p[2] -= 0.25; p[3] = 17; p[4] = -5; p[5] = 17; p[6] = -8; p[11] = -2; p[12] = 3; p[13] = 3; p[14] = p[15] = 0; } // both arms around him
   else if (arms === 'push') { p[3] = 21; p[4] = 3 - c * 2; p[5] = 22; p[6] = 5 + c * 2; p[0] -= 4; p[1] += 0.12; p[11] = 6; p[12] = -6; p[13] = 3; p[14] = p[15] = 0; }
   else if (arms) { // the hands are busy: only the legs run
-    const q = POSES[arms];
+    const q = POSES[arms as PoseName];
     for (const i of [3, 4, 5, 6, 11, 12, 14, 15]) p[i] = q[i];
     if (arms === 'ready') { p[0] = 29.5 - low * 0.8; p[1] = 0.34; p[2] = -0.34; p[13] = 3; } else if (arms === 'hold' || arms === 'cock') { p[1] = q[1]; p[2] = q[2]; } else p[2] = q[2];
   }
@@ -135,8 +148,8 @@ function bend(ax: number, ay: number, bx: number, by: number, l0: number, l1: nu
   return first ? [px, py, ex, ey] : [qx, qy, ex, ey];
 }
 
-/** Where the ball is: between his hands, tucked under his right arm, or out in his right (or left) hand. */
-export type Hold = 'hold' | 'tuck' | 'high' | 'left' | null;
+/** Where the ball is: between his hands, tucked under his right (or left) arm, or out in his right (or left) hand. */
+export type Hold = 'hold' | 'tuck' | 'tuckL' | 'high' | 'left' | null;
 const UP = 0.96, AWAY = 0.3; // how a body's height and depth show on the picture
 
 /** Where his shoulders are (forward, up) and what his size does to his arms. */
@@ -146,8 +159,8 @@ const shoulders = (b: Bones, big: number): [number, number, number] => {
 };
 /** Where the ball he's holding is on his body: forward, to his right, up. */
 function ballSpot(b: Bones, big: number, ball: Hold): [number, number, number] {
-  const l = ball === 'left' ? 1 : 0, [sf, su, z] = shoulders(b, big), [, , ef, eu] = bend(sf, -(su - 3), sf + b[3 + l * 2] * z, -(su - 3 + b[4 + l * 2] * z), 14 * z, 14 * z, b[14 + l]);
-  return ball === 'tuck' ? [ef + 1.5, b[11] + 0.5, -eu + 1.5] : [ef + 1, ball === 'hold' ? (b[11] + b[12]) / 2 : b[11 + l], -eu + 1.5];
+  const l = ball === 'left' || ball === 'tuckL' ? 1 : 0, [sf, su, z] = shoulders(b, big), [, , ef, eu] = bend(sf, -(su - 3), sf + b[3 + l * 2] * z, -(su - 3 + b[4 + l * 2] * z), 14 * z, 14 * z, b[14 + l]);
+  return ball === 'tuck' ? [ef + 1.5, b[11] + 0.5, -eu + 1.5] : ball === 'tuckL' ? [ef + 1.5, b[12] - 0.5, -eu + 1.5] : [ef + 1, ball === 'hold' ? (b[11] + b[12]) / 2 : b[11 + l], -eu + 1.5];
 }
 /** The same spot in dots from his feet on the picture, drawn at size k and turned to yaw. */
 export function handOnPicture(look: Look, b: Bones, k: number, yaw: number, ball: Hold): [number, number] {
@@ -221,7 +234,7 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
     const d = (el[2] + hand[2]) / 2, skin = lit(SKIN[look.skin], d), fore = look.sleeve & (side > 0 ? 1 : 2) ? lit(T.trim, d) : skin, glove = look.gloves ? lit(look.gloves, d) : skin, c0 = mid(sh, el, 0.72), c1 = mid(sh, el, 0.86);
     parts.push([d - (up > 8 ? 1 : 0), () => {
       limb(el, hand, 3 + big * 0.9, 2.4 + big * 0.6, fore);
-      if (ball && side > 0 === (ball !== 'left')) { const q = at(...ballSpot(b, big, ball)); football(g, q[0], q[1]); }
+      if (ball && side > 0 === (ball !== 'left' && ball !== 'tuckL')) { const q = at(...ballSpot(b, big, ball)); football(g, q[0], q[1]); }
       g.oval(hand[0], hand[1], 2.9 + big * 0.4, 2.9 + big * 0.4, glove);
       limb(c0, c1, 3.9 + big, 3.7 + big, tone(T.trim, 0.5));
       limb(sh, c0, 4.5 + big * 1.2, 3.9 + big, lit(T.jersey, d));

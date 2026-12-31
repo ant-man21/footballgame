@@ -42,8 +42,21 @@ const PRESSURE_DIST = 18; // a free rusher this close doubles the error
 
 // Run after catch
 const TACKLE_DIST = 5;
-const FALL_FORWARD = 1; // yards a tackled runner falls forward
-const BREAK_CHANCE: Partial<Record<Kind, number>> = { wr: 0.14, te: 0.18, rb: 0.2 };
+const BREAK_CHANCE: Partial<Record<Kind, number>> = { wr: 0.08, te: 0.12, rb: 0.13 }; // runs through an arm tackle without doing anything about it
+const TRICK_AGAIN = 0.95; // sim seconds before he can make another move
+/** How long each move lasts (sim seconds), how fast he still goes, and how often it works on a man right there. */
+const MOVES = {
+  juke: { secs: 0.3, pace: 0.6, side: 7, odds: 0.5 }, spin: { secs: 0.42, pace: 0.78, side: 3.5, odds: 0.4 },
+  truck: { secs: 0.55, pace: 0.95, side: 0, odds: 0.45 }, stiff: { secs: 0.55, pace: 0.92, side: 0, odds: 0.4 }, hurdle: { secs: 0.5, pace: 1, side: 0, odds: 0.46 },
+};
+export type Move = keyof typeof MOVES;
+/** What each kind of player likes to do with a man in front of him, or coming from the side. */
+const LIKES: Record<'wr' | 'te' | 'rb' | 'qb', { front: [Move, number][]; side: [Move, number][] }> = {
+  wr: { front: [['juke', 5], ['spin', 2], ['hurdle', 4]], side: [['stiff', 6], ['spin', 3], ['hurdle', 3]] },
+  te: { front: [['truck', 8], ['hurdle', 3], ['juke', 1]], side: [['stiff', 7], ['truck', 3], ['hurdle', 1]] },
+  rb: { front: [['juke', 3], ['truck', 5], ['spin', 2], ['hurdle', 3]], side: [['stiff', 5], ['spin', 3], ['truck', 2], ['hurdle', 2]] },
+  qb: { front: [['juke', 6], ['spin', 2], ['hurdle', 1]], side: [['stiff', 3], ['spin', 3]] },
+};
 const STUN_TIME = 0.7; // a defender who misses a tackle is out of the play this long
 const SCREEN_DIST = 6; // a receiver this close to a pursuer slows him down
 const USER_SPEED = 1.15; // your linebacker gets a little extra jump
@@ -92,6 +105,8 @@ export interface Actor {
   // run after catch
   vel: Vec;
   stunUntil: number;
+  down: 'dive' | 'flat' | 'stumble'; // how he's out of it until then: laid out, on his back, or fooled and off balance
+  tested: boolean; // the runner has made up his mind about him
   user: boolean; // the defender you control
   delay: number; // receivers: sim seconds before he releases into his route (screens sell a block first)
   blockTarget: Actor | null; // downfield blockers: the defender he's on
@@ -183,7 +198,7 @@ function makeActor(id: string, team: Team, kind: Kind, x: number, y: number): Ac
     man: null, zone: null, goal: { x, y }, react: 0,
     assigned: null, engaged: null, beatenBy: [], setSpot: { x, y: y + 1.5 * YD },
     engagedBy: null, shedAt: Infinity, burstAt: 0, push: 0,
-    pace: 1, mv: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, stunUntil: 0, read: { x: 0, y: 0 }, user: false, leverage: 1, cushion: 1,
+    pace: 1, mv: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, stunUntil: 0, down: 'dive', tested: false, read: { x: 0, y: 0 }, user: false, leverage: 1, cushion: 1,
     tight: 1, drop: { x: 0, y: 0 }, plays: 'book', sawLeg: 0, jam: 0, found: false,
     delay: 0, blockTarget: null, leadReadyAt: 0, heldBy: null, heldUntil: 0, keyDelay: 0, pl: undefined,
   };
@@ -204,6 +219,15 @@ export class Sim {
   result: Result | null = null;
   carrier: Actor | null = null; // receiver running after the catch
   runT = 0; // sim seconds since the catch
+  trick: { kind: Move; side: number; at: number; until: number } | null = null; // the move the runner is making
+  private trickAgain = 0;
+  beat: { kind: Move | 'pancake' | 'broke'; who: Actor; t: number } | null = null; // the last man he (or a block) got rid of
+  moves: Move[] = []; // every move made on this run
+  broken = 0; // tackles he has gotten out of on this run
+  pancakes = 0;
+  wrap: { by: Actor; from: number; until: number } | null = null; // somebody has him: he drags him along until he goes down
+  hit: 'wrap' | 'trip' | 'big' | null = null; // how he went down
+  tackler: Actor | null = null; // and who got him
   private runStart = 0.4; // fraction of top speed the runner starts the run at
   spotY = 0; // where the play ended (pixel y), for measuring the gain
   touchdown = false;
@@ -294,6 +318,9 @@ export class Sim {
     this.intended = null;
     this.target = null;
     this.sneakStop = null;
+    this.moves = [];
+    this.trick = this.beat = this.wrap = this.hit = this.tackler = null;
+    this.trickAgain = this.broken = this.pancakes = this.slowed = 0;
     this.ball = null;
     this.result = null;
     const td = opts.tendency;
@@ -841,8 +868,7 @@ export class Sim {
     for (const b of leads) {
       const t = b.blockTarget;
       if (t && t.heldBy === b && this.t < t.heldUntil) { // stay on him, between him and the ball
-        const u = unit(t, focus ?? b);
-        moveToward(b, { x: t.x + u.x * 5, y: t.y + u.y * 5 }, b.speed * 2 * dt);
+        this.stayOn(b, t, focus ?? b, dt);
         continue;
       }
       if (t && t.heldBy === b) t.heldBy = null; // he shed it
@@ -851,17 +877,12 @@ export class Sim {
       if (this.t < b.leadReadyAt) continue;
       const ref = focus ?? b;
       const d = this.defense
-        .filter((x) => x.job !== 'rush' && !x.heldBy && !taken.has(x) && dist(x, ref) < 60)
+        .filter((x) => x.job !== 'rush' && !x.heldBy && this.t >= x.stunUntil && !taken.has(x) && dist(x, ref) < 60)
         .sort((p, q) => dist(p, ref) - dist(q, ref))[0];
       if (!d) { if (focus) this.run(b, { x: focus.x, y: focus.y - 8 }, b.speed * 0.6, dt); continue; }
       taken.add(d);
       this.run(b, { x: lerp(d.x, ref.x, 0.3), y: lerp(d.y, ref.y, 0.3) }, b.speed, dt);
-      if (dist(b, d) < 6) {
-        d.heldBy = b;
-        d.heldUntil = this.t + rand(1.2, 2.4) * (b.kind === 'ol' ? 0.8 : 0.35) // receivers' stalk blocks are brief
-          * clamp(1 + this.rd(b, 'blk') * 0.012, 0.7, 1.3) / clamp(1 + this.rd(d, 'tkl') * 0.008, 0.8, 1.2);
-        b.blockTarget = d;
-      }
+      if (dist(b, d) < 6) this.lockUp(b, d, b.kind === 'ol' ? 0.8 : 0.35); // (receivers' stalk blocks are brief)
     }
   }
 
@@ -992,7 +1013,7 @@ export class Sim {
           const m = d.man;
           if (m.leg !== d.sawLeg) { // his man just cut
             d.sawLeg = m.leg;
-            if (this.phase === 'live' && m.leg < m.path.length && d.kind !== 'dl' && Math.random() < 0.03 * clamp(1 + this.rd(m, 'rte') * 0.04, 0.4, 2)) { d.stunUntil = this.t + 0.6; continue; } // and he slipped
+            if (this.phase === 'live' && m.leg < m.path.length && d.kind !== 'dl' && Math.random() < 0.03 * clamp(1 + this.rd(m, 'rte') * 0.04, 0.4, 2)) { d.stunUntil = this.t + 0.6; d.down = 'stumble'; continue; } // and he slipped
           }
           const onBack = m.kind === 'rb' && d.plays !== 'jump';
           const read = clamp(1 + this.rd(d, 'cov') * 0.012, 0.7, 1.3) / clamp(1 + this.rd(m, 'rte') * 0.012, 0.7, 1.3);
@@ -1106,8 +1127,8 @@ export class Sim {
     // past the end line it's out of the back of the end zone: nobody can come down with it in bounds
     if (pos.y < this.endLineY) { this.miss = { kind: 'out', yds: 0, text: 'OUT OF THE END ZONE' }; this.finish('inc', this.qb.y); return; }
     const c = this.landed = this.contest(ball);
-    if (ball.off?.how === 'dive') ball.off.p.stunUntil = this.t + 1.1; // whatever comes of it, he's on the ground now
-    if (ball.def?.how === 'dive' && c.def === ball.def.p) ball.def.p.stunUntil = this.t + 0.7;
+    if (ball.off?.how === 'dive') { ball.off.p.stunUntil = this.t + 1.1; ball.off.p.down = 'dive'; } // whatever comes of it, he's on the ground now
+    if (ball.def?.how === 'dive' && c.def === ball.def.p) { ball.def.p.stunUntil = this.t + 0.7; ball.def.p.down = 'dive'; }
     if (c.pop) { this.pop(c.pop, pos); return; }
     const go = c.result === 'catch' ? ball.off : ball.def;
     if (c.result !== 'inc') this.how = go && go.p === (c.result === 'catch' ? c.off : c.def) ? go.how : 'stride';
@@ -1263,7 +1284,7 @@ export class Sim {
     for (const r of this.receivers) r.mv = { ...r.vel };
     // the line play is over: everyone turns and chases
     for (const a of this.actors) { a.engaged = null; a.engagedBy = null; }
-    for (const d2 of this.defense) d2.react = rand(0.12, 0.3) + (d2.job === 'rush' ? 0.2 : 0); // read the catch
+    for (const d2 of this.defense) d2.react = rand(0.06, 0.22) + (d2.job === 'rush' ? 0.2 : 0); // read the catch
     // caught in stride? he keeps most of his speed
     // caught in stride he keeps most of his speed; an over-the-shoulder deep ball costs some
     const moving = Math.hypot(c.vel.x, c.vel.y) > c.speed * 0.5;
@@ -1281,7 +1302,8 @@ export class Sim {
     // Carrier: head upfield, bending away from nearby tacklers and the sideline.
     const want = { x: 0, y: -1 };
     if (this.sneakStop !== null) { this.updateSneak(c, dt); return; }
-    const steer = c.kind === 'qb' && this.userControl && Math.hypot(this.userMove.x, this.userMove.y) > 0.15; // you steer the QB
+    if (this.wrap) { this.dragged(c, dt); return; }
+    const steer = this.userControl && !this.user && Math.hypot(this.userMove.x, this.userMove.y) > 0.15; // your man: you steer him
     for (const d of steer ? [] : active) {
       const dd = dist(d, c);
       if (dd > 30 || d.y > c.y + 12) continue; // only worry about those in front or beside
@@ -1297,7 +1319,8 @@ export class Sim {
     else want.y = Math.min(want.y, -0.35); // always keep going forward
     const wl = Math.hypot(want.x, want.y);
     const turn = Math.min(1, (steer ? 9 : 5) * dt);
-    const speed = c.speed * (c.kind === 'qb' ? 1 : 0.92) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1); // gathers himself after the catch
+    const tr = this.trick && this.t < this.trick.until ? this.trick : null, mv = tr && MOVES[tr.kind];
+    const speed = c.speed * (c.kind === 'qb' ? 1 : 0.9) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1); // gathers himself after the catch, or after a hit
     c.vel = {
       x: lerp(c.vel.x, (want.x / wl) * speed, turn),
       y: lerp(c.vel.y, (want.y / wl) * speed, turn),
@@ -1306,6 +1329,8 @@ export class Sim {
     const x0 = c.x, y0 = c.y;
     c.x += (c.vel.x / vl) * speed * dt;
     c.y += (c.vel.y / vl) * speed * dt;
+    if (tr && mv!.side) c.x += tr.side * mv!.side * YD * dt; // the cut
+    if (!steer) this.ownMove(c, active);
 
     // Out of bounds the moment his foot touches the sideline; a touchdown only
     // if he breaks the plane in bounds. Both in one step: whichever came first.
@@ -1323,15 +1348,24 @@ export class Sim {
     }
     if (scored) { this.touchdown = true; this.finish(this.runResult, c.y); return; }
 
-    // Other receivers try to get in the way of the nearest pursuers.
+    // The other receivers block for him: get in front of the nearest pursuers and stay on them.
     const screened = new Set<Actor>();
     const pursuers = [...active].sort((p, q) => dist(p, c) - dist(q, c));
     for (const r of this.receivers) {
       if (r === c || this.t < r.stunUntil) continue;
-      const target = pursuers.find((d) => !screened.has(d) && dist(d, r) < 45);
+      const mine = r.blockTarget;
+      if (mine && mine.heldBy === r && this.t < mine.heldUntil) { this.stayOn(r, mine, c, dt); screened.add(mine); continue; }
+      if (mine) { if (mine.heldBy === r) mine.heldBy = null; r.blockTarget = null; r.leadReadyAt = this.t + 0.5; } // he shed it
+      const target = pursuers.find((d) => !screened.has(d) && !d.heldBy && dist(d, r) < 45);
       if (!target) { this.run(r, { x: r.x, y: c.y - 10 }, r.speed * 0.5, dt); continue; }
       screened.add(target);
       this.run(r, { x: lerp(target.x, c.x, 0.3), y: lerp(target.y, c.y, 0.3) }, r.speed, dt);
+      if (dist(r, target) < 5.5 && this.t >= r.leadReadyAt) this.lockUp(r, target, 0.45);
+    }
+
+    for (const d of defenders) if (this.t < d.stunUntil) { // beaten: he keeps going the way he was going, on the ground or off balance
+      d.x += d.mv.x * dt; d.y += d.mv.y * dt;
+      const q = Math.exp(-(d.down === 'flat' ? 7 : 4.5) * dt); d.mv = { x: d.mv.x * q, y: d.mv.y * q };
     }
 
     // Defenders take a pursuit angle (aim where he's going) and try to tackle.
@@ -1347,19 +1381,126 @@ export class Sim {
         this.run(d, aim, d.speed * (this.held(d) ? this.holdFactor(d) : blocked ? 0.55 : 1), dt, BREAK);
       }
       if (this.held(d)) continue; // blocked: can't make the tackle
-      if (dist(d, c) < TACKLE_DIST) {
-        const brk = (BREAK_CHANCE[c.kind] ?? 0.15) * clamp(1 + this.rd(c, 'elu') * 0.025, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5);
-        if (Math.random() < brk) {
-          d.stunUntil = this.t + STUN_TIME; // broken tackle!
-        } else {
-          this.finish(this.runResult, Math.max(c.y - FALL_FORWARD * YD, this.goalY + 1)); // falls forward
-          return;
-        }
-      }
+      if (dist(d, c) < TACKLE_DIST && this.contact(c, d)) return;
     }
     this.separate();
   }
 
+
+  private slowed = 0; // he took a hit and kept his feet: it costs him some speed until then
+
+  /** A defender gets to him: does he go down? */
+  private contact(c: Actor, d: Actor): boolean {
+    const tr = this.trick && this.t < this.trick.until + 0.08 ? this.trick : null, skill = clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5);
+    const u = unit(c, d), v = Math.hypot(c.vel.x, c.vel.y) || 1, front = (u.x * c.vel.x + u.y * c.vel.y) / v > 0.3;
+    let odds = BREAK_CHANCE[c.kind] ?? 0.05, how: Move | 'broke' = 'broke';
+    if (tr) {
+      const big = c.kind === 'te' || c.kind === 'rb' ? 1.25 : 0.85;
+      odds = MOVES[tr.kind].odds * (tr.kind === 'truck' ? big * (d.kind === 'dl' ? 0.4 : d.kind === 'lb' ? 0.8 : 1.1) : tr.kind === 'stiff' ? big * (front ? 0.6 : 1) : tr.kind === 'hurdle' ? (front ? 1 : 0.7) : 0.45); // (a juke or a spin has mostly worked, or not, before he gets there)
+      if (c.kind === 'qb') odds *= 0.6; // he's no running back
+      how = tr.kind;
+    }
+    if (Math.random() < clamp(odds * skill, 0.02, 0.85)) {
+      this.shake(d, how);
+      if (how === 'truck' || how === 'broke') this.slowed = this.t + 0.3;
+      return false;
+    }
+    // down he goes: a big hit head-on, a trip from behind, or wrapped up and dragged down
+    const closing = front ? (c.vel.y * d.mv.y + c.vel.x * d.mv.x) / (v * (Math.hypot(d.mv.x, d.mv.y) || 1)) : 1;
+    this.tackler = d;
+    this.hit = closing < -0.4 && Math.random() < 0.4 ? 'big' : u.y > 0.35 ? 'trip' : 'wrap';
+    if (this.hit === 'big') { this.finish(this.runResult, Math.max(c.y, this.goalY + 1)); return true; }
+    const power = (c.kind === 'te' || c.kind === 'rb' ? 1.25 : c.kind === 'qb' ? 0.35 : 0.9) * clamp(1 + this.rd(c, 'elu') * 0.01, 0.8, 1.3);
+    this.wrap = { by: d, from: this.t, until: this.t + (this.hit === 'trip' ? 0.2 : rand(0.2, 0.55) * power) };
+    this.trick = null;
+    return true;
+  }
+
+  /** He's rid of a man. */
+  private shake(d: Actor, how: Move | 'pancake' | 'broke'): void {
+    d.stunUntil = this.t + (how === 'juke' || how === 'spin' ? rand(0.55, 0.8) : how === 'truck' || how === 'pancake' ? 1.2 : STUN_TIME);
+    d.down = how === 'truck' || how === 'pancake' ? 'flat' : how === 'juke' || how === 'spin' ? 'stumble' : 'dive';
+    d.heldBy = null;
+    const c = this.carrier, by = how === 'pancake' ? d.mv : c?.vel; // knocked back the way the runner is going (or where he came from)
+    if (by && d.down === 'flat') { const n = Math.hypot(by.x, by.y) || 1, v = (how === 'pancake' ? -3.2 : 4.5) * YD; d.mv = { x: (by.x / n) * v, y: (by.y / n) * v }; }
+    this.beat = { kind: how, who: d, t: this.t };
+    if (how === 'pancake') this.pancakes++; else this.broken++;
+  }
+
+  /** Somebody has him: he drags the tackler along, slower and slower, until he goes down (or gets in). */
+  private dragged(c: Actor, dt: number): void {
+    const w = this.wrap!, f = clamp((this.t - w.from) / Math.max(0.01, w.until - w.from), 0, 1), v = c.speed * lerp(0.62, 0.2, f), n = Math.hypot(c.vel.x, c.vel.y) || 1;
+    c.x += (c.vel.x / n) * v * dt; c.y += (c.vel.y / n) * v * dt;
+    const u = unit(c, w.by);
+    moveToward(w.by, { x: c.x + u.x * 2.6, y: c.y + u.y * 2.6 }, 12 * YD * dt);
+    for (const d of this.defense) if (d !== w.by && this.t >= d.stunUntil && !this.held(d)) {
+      if (dist(d, c) < 4.5) w.until -= dt * 1.5; // here comes the rest of them
+      else this.run(d, { x: c.x, y: c.y }, d.speed * 0.8, dt, BREAK);
+    }
+    if (c.y <= this.goalY) { this.touchdown = true; this.finish(this.runResult, c.y); return; }
+    if (c.x < FIELD_LEFT + SIDELINE || c.x > FIELD_RIGHT - SIDELINE) { c.x = clamp(c.x, FIELD_LEFT + SIDELINE, FIELD_RIGHT - SIDELINE); this.outOfBounds = true; this.finish(this.runResult, Math.max(c.y, this.goalY + 1)); return; }
+    if (this.t >= w.until) this.finish(this.runResult, Math.max(c.y - (this.hit === 'trip' ? 1 : 0.4) * YD, this.goalY + 1)); // falls forward
+  }
+
+  /** The defenders he has to worry about: on their feet, free, close. */
+  private closest(c: Actor): { d: Actor; at: number; front: boolean; side: number } | null {
+    let best: Actor | null = null, at = Infinity;
+    for (const d of this.defense) { const q = dist(d, c); if (this.t >= d.stunUntil && !this.held(d) && q < at) { best = d; at = q; } }
+    if (!best) return null;
+    const u = unit(c, best), v = Math.hypot(c.vel.x, c.vel.y) || 1, hx = c.vel.x / v, hy = c.vel.y / v;
+    return { d: best, at, front: u.x * hx + u.y * hy > 0.35, side: u.x < 0 ? -1 : 1 };
+  }
+
+  /**
+   * The runner makes a move: the one asked for, 'power' (over or through him) or 'best' (what he likes to do against
+   * the man in front of him). side: which way (-1 left, 1 right, 0 = away from the defender). Returns the move he made.
+   */
+  move(ask: Move | 'best' | 'power', side = 0): Move | null {
+    const c = this.carrier;
+    if (this.phase !== 'run' || !c || this.wrap || this.sneakStop !== null || this.t < this.trickAgain || this.runT < 0.08) return null;
+    const near = this.closest(c), likes = LIKES[c.kind === 'te' || c.kind === 'rb' || c.kind === 'qb' ? c.kind : 'wr'], list = near && !near.front && near.at < 5 * YD ? likes.side : likes.front;
+    let kind: Move = 'juke';
+    if (ask === 'best') { let r = Math.random() * list.reduce((s, q) => s + q[1], 0); for (const [k, w] of list) { r -= w; if (r <= 0) { kind = k; break; } } }
+    else if (ask === 'power') kind = near && near.at < 3.5 * YD && !near.front ? 'stiff' : c.kind === 'te' || (c.kind === 'rb' && Math.random() < 0.6) ? 'truck' : 'hurdle';
+    else kind = ask;
+    const M = MOVES[kind], s = side || (near ? -near.side : c.x > CX ? -1 : 1);
+    this.trick = { kind, side: s, at: this.t, until: this.t + M.secs };
+    this.trickAgain = this.t + TRICK_AGAIN;
+    this.moves.push(kind);
+    if (kind === 'juke' || kind === 'spin') { // whoever is right in front of him bites, or doesn't
+      for (const d of this.defense) {
+        const q = dist(d, c) / YD;
+        if (this.t < d.stunUntil || this.held(d) || q > 5 || d.y > c.y + 1.5 * YD) continue;
+        const timing = q < 1.7 ? 0.7 : q < 4 ? 1 : 0.55; // too late, just right, too early
+        if (Math.random() < clamp(M.odds * (c.kind === 'qb' ? 0.6 : 1) * timing * clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5), 0.05, 0.9)) this.shake(d, kind);
+      }
+    }
+    return kind;
+  }
+
+  /** Nobody is telling him what to do: now and then he makes a move of his own on the man coming at him. */
+  private ownMove(c: Actor, active: Actor[]): void {
+    if (this.t < this.trickAgain || this.sneakStop !== null || this.wrap || this.runT < 0.08) return;
+    for (const d of active) {
+      if (d.tested || this.held(d) || dist(d, c) > 3.4 * YD) continue;
+      d.tested = true;
+      if (Math.random() < ({ wr: 0.42, te: 0.45, rb: 0.5 }[c.kind as string] ?? 0.1) * clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6)) { this.move('best'); return; }
+    }
+  }
+
+  /** A block downfield: he gets his hands on him, or puts him on his back. */
+  private lockUp(b: Actor, d: Actor, long: number): void {
+    const edge = clamp(1 + this.rd(b, 'blk') * 0.012, 0.7, 1.3) / clamp(1 + this.rd(d, 'tkl') * 0.008, 0.8, 1.2);
+    if (!d.user && Math.random() < (b.kind === 'ol' ? (d.kind === 'db' ? 0.2 : 0.12) : 0.09) * edge * edge) { this.shake(d, 'pancake'); b.leadReadyAt = this.t + 0.4; return; }
+    d.heldBy = b;
+    d.heldUntil = this.t + rand(1.2, 2.4) * long * edge;
+    b.blockTarget = d;
+  }
+  /** Stays on him, between him and the ball. */
+  private stayOn(b: Actor, d: Actor, focus: Actor, dt: number): void {
+    const u = unit(d, focus);
+    moveToward(b, { x: d.x + u.x * 5, y: d.y + u.y * 5 }, b.speed * 2 * dt);
+  }
 
   /**
    * A QB running behind the line looks for the hole: of a fan of directions

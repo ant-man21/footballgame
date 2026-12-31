@@ -13,6 +13,33 @@ confirm the `deploy.yml` run.
 
 ---
 
+## On-field gameplay (Dec 2026, the owner's list after playing the new camera)
+
+Asked for: faster, real running, smaller players, better numbers, different
+catches and deflections, plays that aren't samey, blocks / trucks / hurdles,
+and "a run game eventually". Built in four steps, all described in `CLAUDE.md`
+> Key concepts:
+
+1. Running and speed (momentum, strides that don't slide, 20% faster plays),
+   smaller players, readable numbers, OFFENSE ONLY in exhibitions.
+2. Catches and deflections (dives, toe taps, one hand, over a man, tips,
+   bobbles, balls batted at the line).
+3. No two snaps the same (`reads.cjs` measures it).
+4. After the catch: moves, kinds of tackles, pancake blocks, steering and
+   flicks by touch, a short hold on big hits.
+
+**Next: the run game** (the owner wants it, not started). What's there for it:
+`updateRun()` with `move()` / `contact()` / `dragged()` works for any carrier,
+`lane()` finds a hole, `lockUp()` / `stayOn()` are blocks with a pancake
+chance, `LIKES.rb` has a back's moves, and the touch controls already steer
+whoever has the ball. Missing: handoffs and pitches (sim + poses), run blocking
+for the line (today's `keep()` only holds the pass-pro blocks longer), run
+plays as data with a landmark (inside zone, outside zone, power, sweep), run
+fits for the front seven, play action off them, RB rushing stats and grades,
+run plays in `callPlay()`, the quick-sim and the CPU's calls.
+
+---
+
 ## Watch item: the Dual Threat (do NOT change yet)
 
 The owner reports a Dual Threat QB "abusing" his legs and wants to play
