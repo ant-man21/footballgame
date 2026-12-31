@@ -184,7 +184,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   // 3d. Throwing: a pull goes where the finger points, a ball nobody catches comes down on the grass, a caught
   // one ends up in his hands, and the field still goes to the screen in one piece (that's what keeps it smooth).
   const fly = await G(() => {
-    const g = window.__game, st = g.stage, ctx = g.fieldCtx, C = CanvasRenderingContext2D.prototype, put = C.putImageData, pic = C.drawImage, out = { off: 0, pulls: 0, puts: 0, pics: 0, frames: 0, falls: [], gaps: [] };
+    const g = window.__game, st = g.stage, ctx = g.fieldCtx, C = CanvasRenderingContext2D.prototype, put = C.putImageData, pic = C.drawImage, out = { off: 0, pulls: 0, puts: 0, pics: 0, frames: 0, falls: [], gaps: [], swerve: [] };
     const mode = g.mode; g.mode = 'pull';
     for (const [x, y] of [[0, 30], [25, 30], [-25, 30], [40, 12], [-8, 45]]) {
       g.drag = { start: { x: 200, y: 60 }, cur: { x: 200 + x, y: 60 + y } };
@@ -206,7 +206,9 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
         const r = Math.min(...g.sim.actors.map((a) => Math.hypot(a.x - x, a.y - q.y) - a.speed * secs)); if (r > room) { room = r; to = q; }
       }
       g.sim.throwTo(to, true);
-      let last = null, jump = 0; while (g.sim.phase === 'air') { last = st.last; step(); }
+      let last = null, jump = 0, swerve = 0; const way = [], thrown = g.sim.ball; while (g.sim.phase === 'air') { last = st.last; if (last && g.sim.ball === thrown) way.push(last); step(); }
+      for (let i = 5; i < way.length; i++) swerve = Math.max(swerve, 3600 * Math.hypot(way[i].u - 2 * way[i - 1].u + way[i - 2].u, way[i].d - 2 * way[i - 1].d + way[i - 2].d)); // (yards a second, every second, sideways or along: a ball in the air has none)
+      out.swerve.push(swerve);
       const who = g.sim.ball.carrier;
       if (who) { // from the last frame in the air until he has it: never more than a frame's flight at a time
         const b = st.bodies.get(who);
@@ -242,6 +244,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(fly.pulls >= 4 && fly.off < 0.01, `a pull throws where your finger points on the screen (off by ${fly.off.toExponential(0)} rad)`);
   check(fly.falls.length === 3 && fly.falls.every(([down, z, v]) => down > 0 && down < 30 && z < 0.2 && v < 0.5), `a ball nobody can reach lands on the grass and comes to rest (${fly.falls.map((f) => f.map((v) => v.toFixed(1)).join('/')).join(' ')})`);
   check(fly.gaps.length >= 4 && fly.gaps.every((v) => v < 1.2), `a catch is made with the hands (the ball moves ${fly.gaps.map((v) => v.toFixed(1)).join(' ')} yds a frame at most)`);
+  { const sw = fly.swerve.slice().sort((a, b) => a - b); check(sw.length >= 6 && sw[sw.length - 1] < 160, `a thrown ball flies straight: nobody pulls it in (at most ${Math.round(sw[sw.length - 1])} yds/s2 of swerve in ${sw.length} throws)`); }
   check(fly.puts === fly.frames && fly.pics === 0, `the field is sent to the screen in one piece, thrown ball or not (${fly.puts} pictures in ${fly.frames} frames)`);
 
   // 4. One touch snaps and starts the aim; release throws.

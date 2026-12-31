@@ -354,14 +354,16 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
 }
 
 /** The ball in the air: a little football pointing along (dx, dy), r half its length. */
-export function drawBall(g: Px, r: number, angle: number): void {
-  const x = g.ox, y = g.oy, dx = Math.cos(angle) * r, dy = -Math.sin(angle) * r;
+/** The ball: long = how much of its length you see (0 = nose on: round), spin = how far it has turned around its nose. */
+export function drawBall(g: Px, r: number, angle: number, long = 1, spin = 0): void {
+  const x = g.ox, y = g.oy, l = Math.max(long, 0.12), dx = Math.cos(angle) * r * l, dy = -Math.sin(angle) * r * l;
   g.clear();
   g.zoom = 1;
   const e = clamp(r * 0.22, 1, 1.7);
   for (const [q, w] of [[0.55, 0.6], [1.1, 0.26]]) g.cel(x - dx * q, y - dy * q, x + dx * q, y + dy * q, r * w, r * w, EDGE, EDGE, e);
   for (const [q, w] of [[1.1, 0.26], [0.55, 0.6]]) g.cel(x - dx * q, y - dy * q, x + dx * q, y + dy * q, r * w, r * w, LEATHER[0], LEATHER[1]);
-  g.cel(x - dx * 0.25, y - dy * 0.25, x + dx * 0.25, y + dy * 0.25, Math.max(0.5, r * 0.1), Math.max(0.5, r * 0.1), LACE);
+  const up = Math.sin(spin) * 0.34 * r, sx = Math.sin(angle) * up, sy = Math.cos(angle) * up; // the laces come round
+  if (Math.cos(spin) > -0.2) g.cel(x - dx * 0.25 + sx, y - dy * 0.25 + sy, x + dx * 0.25 + sx, y + dy * 0.25 + sy, Math.max(0.5, r * 0.1), Math.max(0.5, r * 0.1), LACE);
 }
 
 export const turnTo = (a: number, b: number): number => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };
