@@ -128,6 +128,11 @@ export function makeRoster(name: string, strength = 0, tier = 0): Roster {
   return tier ? { name, players, tier } : { name, players };
 }
 
+/** Makes everybody on a team this much better (or worse): the difficulty changed during a game. */
+export function shiftRoster(t: Roster, by: number): void {
+  for (const p of t.players) { for (const k of RATING_KEYS) p.r[k] = clampR(p.r[k] + by, t.tier); p.ovr = overall(p.pos, p.r); }
+}
+
 /** The norm for a position and rating at a tier. */
 export const normFor = (pos: Pos, k: RatingKey, tier = 0) => (NORMS[pos][k] ?? 55) + tier;
 

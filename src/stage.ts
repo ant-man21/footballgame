@@ -82,6 +82,7 @@ export class Stage {
   protected o(n: number): number { return Math.max(1, R(n * this.fine)); }
   cam = { u: 0, d: 0, zoom: 1 };
   protected rest = { u: 0, d: 0, zoom: 1 };
+  private look = 1; // the camera setting (setLook)
   /** What the notch and the round corners take at the left and the right of the picture (logical pixels): the play is framed between them. */
   safe = { l: 0, r: 0 };
   protected f = 0;
@@ -185,9 +186,15 @@ export class Stage {
       let from = -99, to = 99;
       for (const [pu, pd] of pts) { const yds = (BACK + (pd - d) * CS) / (this.f * zoom); from = Math.max(from, pu + ROOM - right * yds); to = Math.min(to, pu - ROOM + left * yds); }
       if (from > to && zoom > FARTHEST) continue;
-      this.rest = { u: (from + to) / 2, d, zoom };
+      this.rest = { u: (from + to) / 2, d, zoom: zoom * this.look };
       return;
     }
+  }
+
+  /** The camera setting: this much closer (over 1) or farther (under 1) than the look that just fits the play. At once, whatever is going on. */
+  setLook(look: number): void {
+    const k = look / this.look;
+    this.look = look; this.rest.zoom *= k; this.cam.zoom *= k;
   }
 
   /** Frames the play and goes straight there: the next snap. */
@@ -212,7 +219,7 @@ export class Stage {
       want.d = Math.max(this.rest.d, dOf(sim.carrier.y) - 5);
       want.u = lerp(this.rest.u, uOf(sim.carrier.x), 0.75);
       if (sim.handed) secs = 0.6;
-      want.zoom = Math.max(this.rest.zoom, sim.handed ? 1.12 : 0.97); // (a run: closer, the holes are small)
+      want.zoom = Math.max(this.rest.zoom, (sim.handed ? 1.12 : 0.97) * this.look); // (a run: closer, the holes are small)
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));
     want.u = clamp(want.u, -12, 12);

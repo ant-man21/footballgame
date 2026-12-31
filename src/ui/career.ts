@@ -21,7 +21,7 @@ import { type Kit, kitsFor } from '../sprites';
 import { type TeamStats, newStats } from '../drive';
 import type { Game } from '../game';
 import type { IntroInfo } from '../intro';
-import { DIFFICULTIES, type Difficulty, QUARTERS, cycle } from '../settings';
+import { DIFFICULTIES, type Difficulty, QUARTERS, cycle, quarterName, stepQuarter } from '../settings';
 import { type Vec, clamp, lerp } from '../util';
 import type { View } from '../view';
 import { type Rect, accentOn, badge, band, contrast, badgeWidth, box, button, hit, inkOn, label, labelY, meter, EDGE, screenBg, slab, stars, stepper, tab, under, wash } from './kit';
@@ -266,6 +266,7 @@ export class CareerScreens {
         if (hit(L.callsYou, p)) { c.s.calls = 'you'; this.save(); }
         if (hit(L.diffL, p)) c.setDifficulty(cycle(DIFFICULTIES, c.difficulty, -1) as Difficulty);
         if (hit(L.diffR, p)) c.setDifficulty(cycle(DIFFICULTIES, c.difficulty, 1) as Difficulty);
+        for (const [b, dir] of [[L.qL, -1], [L.qR, 1]] as const) if (hit(b, p)) { c.s.quarter = stepQuarter(c.s.quarter, dir); this.save(); }
         if (hit(this.bottomButton(v), p)) this.screen = 'hub';
         return;
       }
@@ -446,7 +447,7 @@ export class CareerScreens {
     const y1 = v.landscape ? 24 : 46, y2 = v.landscape ? 70 : 120, y3 = v.landscape ? 116 : 194;
     return {
       defY: y1, callsY: y2, diffY: y3, descY: v.landscape ? 28 : 32,
-      diffL: r(x, y3 + 10, 22, 16), diffR: r(x + w - 22, y3 + 10, 22, 16),
+      diffL: r(x, y3 + 10, 22, 16), diffR: r(x + half - 22, y3 + 10, 22, 16), qL: r(x + half + 4, y3 + 10, 22, 16), qR: r(x + w - 22, y3 + 10, 22, 16),
       defPlay: r(x, y1 + 10, half, 16), defSim: r(x + half + 4, y1 + 10, half, 16),
       callsCoach: r(x, y2 + 10, half, 16), callsYou: r(x + half + 4, y2 + 10, half, 16),
     };
@@ -949,8 +950,10 @@ export class CareerScreens {
     }
     drawText(ctx, 'DIFFICULTY', x, L.diffY, { color: C.yellow });
     stepper(ctx, L.diffL, L.diffR, DIFFICULTIES.find((d) => d.id === c.difficulty)!.name, c.difficulty === 'allpro' ? C.orange : c.difficulty === 'rookie' ? C.green : C.white);
-    drawText(ctx, DIFF_NOTE[c.difficulty], x + w / 2, L.diffL.y + 20, { align: 'center', color: C.grey });
-    if (!v.landscape) drawText(ctx, 'CHANGING IT RE-SCORES YOUR STARS NEXT GAME', x + w / 2, L.diffL.y + 29, { align: 'center', color: C.darkGrey });
+    drawText(ctx, 'QUARTERS', L.qL.x, L.diffY, { color: C.yellow });
+    stepper(ctx, L.qL, L.qR, quarterName(s.quarter));
+    drawText(ctx, `${DIFF_NOTE[c.difficulty]} - FROM YOUR NEXT GAME ON`.length * 4 > w ? DIFF_NOTE[c.difficulty] : `${DIFF_NOTE[c.difficulty]} - FROM YOUR NEXT GAME ON`, x + w / 2, L.diffL.y + 20, { align: 'center', color: C.grey });
+    if (!v.landscape) drawText(ctx, 'A NEW DIFFICULTY RE-SCORES YOUR STARS', x + w / 2, L.diffL.y + 29, { align: 'center', color: C.darkGrey });
     button(ctx, this.bottomButton(v), 'DONE', C.green);
   }
 

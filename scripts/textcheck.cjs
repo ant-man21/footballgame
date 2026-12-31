@@ -69,6 +69,10 @@ if (require.main === module) (async () => {
     await look('title', () => { window.__game.showTitle(); });
     await look('levels', () => { window.__game.menu.pickLevel = true; });
     await look('settings', () => { window.__game.showTitle(); window.__game.menu.showSettings = true; });
+    await look('huddle', () => { const g = window.__game; g.settings.defense = 'sim'; g.newGame(); g.match.offense = 'you'; Object.assign(g.match.drive, { ballOn: 60, down: 4, toGo: 3 }); g.lastPlayId = 'flood'; g.startHuddle(); });
+    await look('at the line', () => { const g = window.__game; g.pickPlay(window.__plays.find((q) => q.id === 'flood')); });
+    for (const camera of ['close', 'normal', 'wide']) await look(`settings in a game ${camera}`, (c) => { const g = window.__game; if (!g.menu) { g.log.data.rows.push({ n: 1 }); g.pauseOpen = true; const b = g.pauseButtons.settings, P = { x: b.x + 5, y: b.y + 5 }; g.pointerDown(P); g.pointerUp(P); } g.settings.camera = c; g.applySettings(); }, camera);
+    await page.evaluate(() => { const g = window.__game; g.settings.camera = 'normal'; g.settings.defense = 'play'; g.applySettings(); });
     await look('start', () => { window.__game.showTitle(); window.__careerUI.open(); });
     await look('create', () => { const u = window.__careerUI, L = u.startLayout(window.__game.view); u.tap({ x: L.fresh.x + 5, y: L.fresh.y + 5 }, window.__game.view); });
     for (const arch of ['gunslinger', 'manager', 'dual']) await look(`create ${arch}`, career, { arch });

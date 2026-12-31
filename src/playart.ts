@@ -20,7 +20,9 @@ export function pixelLine(ctx: CanvasRenderingContext2D, x0: number, y0: number,
   }
 }
 
-export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number, y: number, w: number, h: number): void {
+/** mirror: the play the other way round. */
+export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number, y: number, w: number, h: number, mirror = false): void {
+  if (mirror) { ctx.save(); ctx.translate(2 * x + w, 0); ctx.scale(-1, 1); drawPlayArt(ctx, play, x, y, w, h); ctx.restore(); return; }
   ctx.fillStyle = '#18583d';
   ctx.fillRect(x, y, w, h);
 

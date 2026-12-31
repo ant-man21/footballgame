@@ -11,7 +11,7 @@ import { type TeamStats, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { type Intel, Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
-import { DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
+import { CAMERA_LOOK, DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
 import { HASH_YD, type Move, Sim, type Tendency, throwSpread } from './sim';
 import { type Kit, type TeamColor, shade } from './sprites';
 import type { Light, Theme } from './arena';
@@ -27,7 +27,7 @@ import { type Shot, Stage } from './stage';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
-import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, trenches } from './ratings';
+import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, shiftRoster, trenches } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View, pageView } from './view';
 import { button, inkOn, label } from './ui/kit';
@@ -114,7 +114,7 @@ export class Game {
   sim = new Sim();
   match = new Match('you');
   play: Play = PLAYS[0]; // your current offensive call
-  flipped = false; // you flipped the play at the line (the strong side otherwise goes to the field)
+  flipped = false; // FLIP in the huddle, for this snap (the strong side otherwise goes to the field)
   lastPlayId: string | null = null; // for SAME PLAY
   defCall: Call | null = null; // your defensive call (null = let the coordinator pick)
   lastCallId: string | null = null;
@@ -124,7 +124,8 @@ export class Game {
   team: Roster = loadRoster(); // your team (saved on this device)
   rosterView: RosterView | null = null; // the TEAM screen
   private rosterFrom: 'title' | 'pause' | 'career' = 'title';
-  cpuTeam: Roster = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength);
+  private cpuEdge = DIFFICULTY_TUNING[this.settings.difficulty].strength; // what the difficulty adds to their ratings
+  cpuTeam: Roster = makeRoster('CPU', this.cpuEdge);
   runs: boolean[] = []; // your last 10 calls: was it a handoff?
   gains: Record<Side, number[]> = { you: [], cpu: [] }; // what each team's last carries gained (the defense changes who's on the field)
   defPack: Pack | 'auto' = 'auto'; // your defense's personnel: the coach's choice, or yours (SUBS in the huddle)
@@ -213,6 +214,13 @@ export class Game {
   applySettings(): void {
     this.mode = this.settings.aim;
     this.sim.speedFactor = SPEED_FACTOR[this.settings.speed];
+    this.stage.setLook(CAMERA_LOOK[this.settings.camera]);
+    const s = DIFFICULTY_TUNING[this.settings.difficulty].strength, by = s - this.cpuEdge;
+    if (by && this.screen !== 'title' && !this.inCareer) { // the difficulty changed during a game: their team gets better or worse from the next snap on
+      shiftRoster(this.cpuTeam, by);
+      if (this.careerGame) this.careerGame.units.cpu = rosterUnits(this.cpuTeam);
+    }
+    this.cpuEdge = s;
     saveSettings(this.settings);
   }
 
@@ -232,23 +240,22 @@ export class Game {
 
   // buttons over the field, clear of the notch and the home bar
   private get edge() { const v = this.view; return { l: v.left + 4, r: v.w - v.right - 4, b: v.h - Math.min(v.bottom, 8) - 4 }; }
-  get playsButton(): Rect { const e = this.edge; return { x: e.l, y: e.b - 15, w: 46, h: 15 }; }
-  get flipButton(): Rect { const e = this.edge; return { x: e.l, y: e.b - 32, w: 46, h: 15 }; } // (clear of the receiver above it)
-  get modeButton(): Rect { const e = this.edge; return { x: e.r - 46, y: e.b - 15, w: 46, h: 15 }; }
+  /** CHANGE PLAY: back to the play selection. The only one down there: how you throw is in SETTINGS, FLIP is in the play selection. */
+  get playsButton(): Rect | null {
+    const e = this.edge;
+    return this.screen === 'play' && this.sim.phase === 'presnap' && this.onOffense && !this.careerGame?.coachCalls ? { x: e.l, y: e.b - 15, w: 56, h: 15 } : null;
+  }
   get pauseButton(): Rect {
     const e = this.edge;
     return this.screen === 'huddle' ? { x: this.view.w - this.view.right - 45, y: 3, w: 42, h: 13 } : { x: e.r - 36, y: 4, w: 36, h: 15 };
   }
-  /** FLAG PLAY: under the result, and in the huddle (the play before). */
+  /** FLAG LAST in the huddle: marks the play before for the log (also in SETTINGS, for when the coach calls the plays). */
   get flagButton(): Rect | null {
-    const e = this.edge, w = 62;
-    if (!this.log.last || this.pauseOpen) return null;
-    if (this.screen === 'banner' && this.banner?.kind === 'play') return { x: e.r - w, y: e.b - 16, w, h: 16 };
-    return this.screen === 'huddle' && this.view.landscape ? { x: this.view.left + 3, y: 3, w, h: 13 } : null;
+    return this.log.last && !this.pauseOpen && this.screen === 'huddle' && this.view.landscape ? { x: this.view.left + 3, y: 3, w: 62, h: 13 } : null;
   }
   private renderFlag(ctx: CanvasRenderingContext2D): void {
     const b = this.flagButton, done = !!this.log.last?.flag;
-    if (b) button(ctx, b, done ? 'FLAGGED' : this.screen === 'huddle' ? 'FLAG LAST' : 'FLAG PLAY', done ? C.orange : C.grey);
+    if (b) button(ctx, b, done ? 'FLAGGED' : 'FLAG LAST', done ? C.orange : C.grey);
   }
   private copyLog(): void {
     const menu = this.menu;
@@ -396,6 +403,7 @@ export class Game {
     this.drag = null;
     this.stick = null;
     this.drive = null;
+    this.flipped = false;
     const m = this.match;
     if (m.over) { this.screen = 'final'; this.menu = null; return; }
     const cg = this.careerGame;
@@ -429,6 +437,7 @@ export class Game {
         fieldGoal: d.down === 4 && m.ot < 3 && fg <= FG_MAX ? fg : null,
         extraPoint: m.tryChoice, // the try: KICK XP, or pick a play to go for 2
         intel: () => this.intel(),
+        mirror: () => this.mirrored, flipped: () => this.flipped,
       });
     } else {
       if (d.down === 4 && this.cpuFourthDown(m.score.cpu - m.score.you)) return;
@@ -508,13 +517,15 @@ export class Game {
     }
   }
 
+  /** Your plays run the other way round: the strong side goes to the wide side of the field, FLIP turns that round. */
+  private get mirrored(): boolean { return this.match.drive.ballX > 0.5 !== this.flipped; }
+
   /** Lines everyone up for the snap with the calls made in the huddle. */
   private setupSnap(keepCall = false): void {
     const d = this.match.drive;
     this.menu = null;
     this.screen = 'play';
-    // Plays point their strong side to the field (the wide side of a hash); FLIP mirrors that.
-    const toField = d.ballX > 0.5;
+    const toField = d.ballX > 0.5; // plays point their strong side to the field (the wide side of a hash)
     if (this.onOffense) {
       // The defense adapts: the more you lean on a play, the more it calls
       // coverages that beat it, and the quicker it jumps it.
@@ -527,7 +538,7 @@ export class Game {
         callBias: reps >= 2 || lean ? (c) => (reps >= 2 && beats(vs, c) ? 1 / (1 + reps * 0.8) : 1) * (c.shell === 'two' ? 1 - 0.45 * lean : 1 + 0.45 * lean) : undefined,
         recognition: clamp((reps - 1) / 4, 0, 1),
         tendency: this.tendency(),
-        ballX: d.ballX, mirror: toField !== this.flipped,
+        ballX: d.ballX, mirror: this.mirrored,
         call: keepCall ? this.sim.call : undefined,
         level: this.subsAgainst('you'),
       });
@@ -640,7 +651,6 @@ export class Game {
   /** Pick a play from code (tests) or the huddle. */
   pickPlay(play: Play): void {
     this.play = play;
-    this.flipped = false;
     this.lastPlayId = play.id;
     if (this.onOffense && (this.screen === 'huddle' || (this.screen === 'play' && this.sim.phase === 'presnap'))) this.setupSnap();
   }
@@ -656,6 +666,7 @@ export class Game {
         if (this.onOffense) { const p = PLAYS.find((x) => x.id === this.lastPlayId); if (p) this.pickPlay(p); }
         else this.setupSnap(); // keeps the last defensive call
         break;
+      case 'flip': this.flipped = !this.flipped; break;
       case 'punt': this.showPunt(); break;
       case 'fg': this.showFieldGoal(); break;
       case 'xp': { const q = this.match.quarter; this.showResult(this.match.kickExtraPoint(), q); break; }
@@ -720,6 +731,7 @@ export class Game {
       const a = this.menu.tap(p, this.view);
       if (a?.type === 'settings') this.applySettings();
       if (a?.type === 'log') this.copyLog();
+      if (a?.type === 'flag') this.log.flag();
       if (a?.type === 'close') { this.menu = this.huddleMenu; this.huddleMenu = null; }
       return;
     }
@@ -727,7 +739,7 @@ export class Game {
     if (this.screen !== 'final' && hit(this.pauseButton, p)) { this.pauseOpen = true; this.confirmRestart = false; return; }
 
     const flag = this.flagButton;
-    if (flag && hit(flag, p)) { if (!this.log.last?.flag) { this.log.flag(); if (this.screen === 'huddle') this.showToast('FLAGGED! COPY THE LOG IN SETTINGS', C.orange); } return; } // (on the result the button turning orange says it: a toast would cover why it was incomplete)
+    if (flag && hit(flag, p)) { if (!this.log.last?.flag) { this.log.flag(); this.showToast('FLAGGED! COPY THE LOG IN SETTINGS', C.orange); } return; } // (on the result the button turning orange says it: a toast would cover why it was incomplete)
 
     if (this.screen === 'huddle' && this.menu) { this.huddleAction(this.menu.tap(p, this.view)); return; }
     if (this.screen === 'final') { if (this.careerGame && !this.careerGame.exhibition) this.finishCareerGame(); else this.newGame(); return; }
@@ -741,17 +753,29 @@ export class Game {
     if (!this.onOffense) { this.stick = { origin: p, cur: p }; return; } // defense: joystick anywhere
     if (phase === 'run' || phase === 'air') { this.stick = { origin: p, cur: p }; this.touchedAt = this.clock; return; } // your man with the ball: drag to steer him, tap or flick for a move
 
-    const calm = phase === 'presnap' || phase === 'done'; // (the corner buttons are away while the play runs)
-    if (calm && hit(this.modeButton, p)) { this.settings.aim = this.mode === 'pull' ? 'aim' : 'pull'; this.applySettings(); return; }
-    if (calm && hit(this.playsButton, p) && !this.careerGame?.coachCalls) { // back to the huddle to change the call
-      if (phase === 'presnap') this.startHuddle();
-      return;
-    }
-    if (phase === 'presnap' && hit(this.flipButton, p)) { this.flipped = !this.flipped; this.setupSnap(true); return; }
+    const change = this.playsButton;
+    if (change && hit(change, p)) { const f = this.flipped; this.startHuddle(); this.flipped = f; return; } // back to the huddle to change the call
     // One touch does it all: the touch snaps the ball and starts the aim.
     if (phase === 'presnap') this.snap();
     if (this.sim.phase === 'live' && this.play.run === 'hand') { this.stick = { origin: p, cur: p }; this.touchedAt = -9; } // a handoff: nothing to throw, the same finger steers the back once he has it
     else if (this.sim.phase === 'live') this.drag = { start: p, cur: p };
+  }
+
+  /** SETTINGS during a game: only what makes a difference in this one, over the field so you see what the camera does. */
+  private openSettings(): void {
+    const simmed = this.careerGame ? this.careerGame.simDefense : this.settings.defense === 'sim';
+    this.huddleMenu = this.menu;
+    this.pauseOpen = false;
+    this.menu = new Menu({
+      kind: 'offense', selectedId: null, settings: this.settings, settingsOnly: true,
+      rows: ['camera', 'aim', 'speed', ...(simmed ? ['drives' as const] : []), ...(this.inCareer ? [] : ['difficulty' as const])],
+      flag: () => (!this.log.last ? null : this.log.last.flag ? 'set' : 'can'),
+    });
+    if (this.screen !== 'huddle' && !this.drive) return;
+    // nobody's lined up between plays: your next snap, to have something to look at (the real one is set up after the huddle)
+    const d = this.match.drive, mine = this.onOffense;
+    this.sim.reset(this.play, d.goalY, { teams: mine ? { off: this.yourTeam, def: this.cpuTeam } : { off: this.cpuTeam, def: this.yourTeam }, ballX: d.ballX, mirror: this.mirrored });
+    this.stage.cut(this.sim);
   }
 
   private pauseTap(p: Vec): void {
@@ -763,9 +787,7 @@ export class Game {
       this.showToast(`TIMEOUT (${this.match.timeouts.you} LEFT)`, C.blue);
       this.pauseOpen = false;
     } else if (hit(b.settings, p)) {
-      this.huddleMenu = this.menu;
-      this.menu = new Menu({ kind: 'offense', selectedId: null, settings: this.settings, settingsOnly: true });
-      this.pauseOpen = false;
+      this.openSettings();
     } else if (this.inCareer && hit(b.restart, p)) { // career: simulate the rest of the game
       if (this.confirmSim) this.simRestOfCareerGame();
       else this.confirmSim = true;
@@ -1030,6 +1052,13 @@ export class Game {
     }
     if (this.screen === 'halftime') { this.renderHalftime(ctx); return; }
     if (this.screen === 'drive' && this.drive) { this.renderDrive(ctx, this.drive); return; }
+    if (this.menu?.showSettings) { // over the field
+      ctx.clearRect(0, 0, this.view.w, this.view.h);
+      if (this.fieldCtx) this.stage.draw(this.fieldCtx, { ...this.shot(), players: true });
+      this.renderWeather(ctx);
+      this.menu.render(ctx, this.view);
+      return;
+    }
     if (this.screen === 'huddle' && this.menu) {
       this.menu.render(ctx, this.view);
       this.renderPauseButton(ctx);
@@ -1049,7 +1078,6 @@ export class Game {
     this.renderCard(ctx);
     if (this.screen === 'final') this.renderFinal(ctx);
     if (this.pauseOpen) this.renderPause(ctx);
-    if (this.menu?.showSettings) this.menu.render(ctx, this.view);
   }
 
   /** Their drive from beside the field. */
@@ -1352,19 +1380,14 @@ export class Game {
 
   private renderHud(ctx: CanvasRenderingContext2D): void {
     const sim = this.sim, v = this.view, e = this.edge, offense = this.onOffense, fieldMid = v.w / 2;
-    const live = sim.phase === 'live' || sim.phase === 'air' || sim.phase === 'run', before = this.screen === 'play' && sim.phase === 'presnap';
+    const before = this.screen === 'play' && sim.phase === 'presnap';
     this.renderScore(ctx);
     this.renderPack(ctx);
     if (this.screen !== 'final') this.renderPauseButton(ctx);
     if (this.screen === 'play' && offense) {
-      const coach = !!this.careerGame?.coachCalls;
-      if (!live) {
-        button(ctx, this.playsButton, coach ? 'COACH' : 'PLAYS', coach ? C.darkGrey : C.white);
-        if (before) button(ctx, this.flipButton, this.flipped ? 'FLIPPED' : 'FLIP', this.flipped ? C.yellow : C.white);
-        button(ctx, this.modeButton, this.mode.toUpperCase(), C.white);
-        drawText(ctx, 'THROW', this.modeButton.x + 23, this.modeButton.y - 7, { align: 'center', color: C.white, shadow: '#000' });
-      }
-      drawText(ctx, this.play.name, live ? e.l : this.playsButton.x + 50, e.b - 10, { color: C.yellow, shadow: '#000' });
+      const change = this.playsButton;
+      if (change) button(ctx, change, 'CHANGE PLAY', C.white);
+      drawText(ctx, this.play.name, change ? change.x + change.w + 5 : e.l, e.b - 10, { color: C.yellow, shadow: '#000' });
     }
     if (before && offense) {
       if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, this.play.run === 'hand' ? 'TOUCH TO SNAP - DRAG TO RUN' : this.play.run ? 'TOUCH TO SNAP' : 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });

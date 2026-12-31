@@ -76,6 +76,8 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap(mid(lv.hs));
   check(await G(() => { const g = window.__game, cg = g.careerGame; return !!cg && cg.exhibition && !cg.crowd.big && cg.you.tier === -16 && g.screen === 'huddle'; }), 'HIGH SCHOOL: random high schools at high school level');
   await G(() => window.__game.showTitle());
+  const edges = await G(() => { const g = window.__game, d0 = g.settings.difficulty, out = []; for (const d of ['rookie', 'allpro']) { g.settings.difficulty = d; g.applySettings(); let t = 0; for (let i = 0; i < 8; i++) { g.level = 'hs'; g.newGame(); t += g.careerGame.units.cpu.off / 8; } out.push(t); g.showTitle(); } g.settings.difficulty = d0; g.applySettings(); g.level = 'pro'; return out; });
+  check(edges[0] < -3 && edges[1] > 2.5, `DIFFICULTY counts in their simulated drives too (their offense ${edges.map((e) => e.toFixed(1)).join(' on ROOKIE, ')} on ALL-PRO)`);
   // OFFENSE ONLY: the other team's drives are simulated, in every PLAY NOW game
   await tap(mid(tt.play));
   await tap(mid(lv.side));
@@ -344,17 +346,19 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     check(r.cov === 'COVER 3' && r.s, `${mode}: ${r.result} vs ${r.cov} -> "${r.s.headline} ${r.s.detail}"`);
   }
   await throwPlay('pull', { x: 200, y: 100 }, { x: 206, y: 130 }, 'smoke-pull.png');
-  // 4b. The play log: every play is written down; FLAG PLAY keeps a recording; the text can be read back.
-  await tap(mid(await G(() => window.__game.flagButton)));
+  // 4b. The play log: every play is written down; FLAG LAST (in the huddle) keeps a recording; the text can be read back.
   await page.screenshot({ path: `${OUT}/smoke-result.png` });
+  check(await G(() => !window.__game.flagButton), 'the result has no buttons on it');
+  await tap({ x: 90, y: 150 });
+  check((await G(() => window.__game.screen)) === 'huddle', 'tap after the result goes back to the huddle');
+  await G(() => { const g = window.__game; g.match.kickoffBy = null; g.match.tryFor = null; g.match.tryChoice = false; g.match.drive.isTry = false; g.match.offense = 'you'; g.match.drive.down = 1; g.startHuddle(); });
+  await tap(mid(await G(() => window.__game.flagButton)));
   const plog = await G(() => { const g = window.__game, still = g.screen, last = g.log.last; return { still, flag: last.flag, res: last.result, sim: g.sim.result, thrown: last.throwAt, text: g.log.text(g) }; });
-  check(plog.still === 'banner' && plog.flag === 1 && plog.res === plog.sim && plog.thrown > 0, `play log: that throw is in it (${plog.res}, let go after ${plog.thrown} s), and FLAG PLAY marks it`);
+  check(plog.still === 'huddle' && plog.flag === 1 && plog.res === plog.sim && plog.thrown > 0, `play log: that throw is in it (${plog.res}, let go after ${plog.thrown} s), and FLAG LAST marks it`);
   fs.writeFileSync(LOGFILE, plog.text);
   const readLog = (...a) => require('child_process').execFileSync('node', [`${__dirname}/playlog.cjs`, LOGFILE, ...a], { encoding: 'utf8' });
   const flagged = JSON.parse(plog.text).tapes.at(-1);
   check(/FLAGGED 1\n/.test(readLog()) && / air /.test(readLog(String(flagged.n))), `play log: scripts/playlog.cjs reads it, with the recording of the flagged play (${plog.text.length} characters)`);
-  await tap({ x: 90, y: 150 });
-  check((await G(() => window.__game.screen)) === 'huddle', 'tap after the result goes back to the huddle');
   // (if that throw happened to be picked off, the CPU has the ball: put us back on offense)
   await G(new Function(offense + ' g.startHuddle();'));
   const same = await G(() => { const q = window.__game.menu.layout(window.__game.view).quick.find((b) => b.type === 'same'); return q && { x: q.r.x + q.r.w / 2, y: q.r.y + q.r.h / 2 }; });
@@ -499,9 +503,21 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(hashes.spot === 6.67, `a catch out wide spots the next snap on the hash (${hashes.spot})`);
   check(hashes.toField && hashes.qbX === 6.7, `on the right hash the QB lines up there and Flood goes to the field (mirrored=${hashes.toField})`);
-  const fb = await G(() => window.__game.flipButton);
-  await tap({ x: fb.x + fb.w / 2, y: fb.y + fb.h / 2 });
-  check(await G((c) => !window.__game.sim.mirror && window.__game.flipped && window.__game.sim.call.id === c, hashes.call), 'FLIP mirrors the play at the line (same defensive look)');
+  await tap(mid(await G(() => window.__game.playsButton)));
+  const fb = await G(() => { const g = window.__game, q = g.menu.layout(g.view).quick.find((b) => b.type === 'flip'); return g.screen === 'huddle' && q && q.r; });
+  check(!!fb, 'CHANGE PLAY goes back to the play selection, and FLIP is there');
+  const cols = () => G(() => { // how much is drawn in each of 40 strips across the second card's diagram
+    const g = window.__game, h = document.getElementById('game').getContext('2d'); g.render(h);
+    const c = g.menu.layout(g.view).cards[1].r, k = h.getTransform(), w = Math.round(k.a * (c.w - 8)), d = h.getImageData(k.a * (c.x + 4) + k.e, k.d * (c.y + 4) + k.f, w, k.d * 30).data, out = Array(40).fill(0);
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 150) out[Math.floor(((i / 4) % w) / w * 40)]++;
+    return out;
+  });
+  const cardA = await cols(); await tap(mid(fb)); const cardB = await cols(), apart = (a, b) => a.reduce((t, x, i) => t + Math.abs(x - b[i]), 0) / a.reduce((t, x) => t + x, 1);
+  const turned = apart([...cardA].reverse(), cardB), as = apart(cardA, cardB);
+  check(turned < 0.25 && as > turned * 2, `FLIP turns the cards round: they show which way the play goes (${turned.toFixed(2)} off its mirror image, ${as.toFixed(2)} off what it was)`);
+  await G(() => { const g = window.__game; g.pickPlay(window.__plays.find((x) => x.id === 'flood')); });
+  check(await G(() => !window.__game.sim.mirror && window.__game.flipped), 'the flipped play lines up the other way round');
+  check(await G(() => { const g = window.__game; g.startHuddle(); return !g.flipped; }), 'FLIP is for one snap');
   const strong = await G(() => { // the nickel back and the strong safety play the side where most receivers are, whichever that is
     const g = window.__game, keep = { X: g.match.drive.ballX, play: g.play, call: g.sim.forceCall }, out = [];
     for (const X of [-6.67, 6.67]) { g.match.drive.ballX = X; g.sim.forceCall = 'c3'; let n = 0; for (let i = 0; i < 12; i++) { g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'flood')); const s = g.sim, z = s.actors.find((a) => a.id === 'SS').zone; if (Math.sign(z.x) === -Math.sign(X)) n++; } out.push(n); }
@@ -521,14 +537,23 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.waitForFunction(() => window.__game.screen === 'banner');
   await tap({ x: 90, y: 150 });
 
-  // 7. Buttons: MODE toggles; PLAYS reopens the playbook between snaps.
+  // 7. CHANGE PLAY reopens the playbook between snaps; settings during a game: over the field, and each one works at once.
   await G(new Function(offense + ' g.startHuddle(); g.pickPlay(g.play);')); // at the line
-  const before = await G(() => window.__game.mode);
-  await tap(mid(await G(() => window.__game.modeButton)));
-  check((await G(() => window.__game.mode)) !== before, 'MODE button toggles aim mode');
+  const live0 = await G(() => { const g = window.__game; g.pauseOpen = true; const b = g.pauseButtons.settings, P = { x: b.x + 5, y: b.y + 5 }; g.pointerDown(P); g.pointerUp(P); return { mode: g.mode, zoom: g.stage.cam.zoom, ovr: g.cpuTeam.players.reduce((s, q) => s + q.ovr, 0) / g.cpuTeam.players.length, rows: g.menu.settingsLayout(g.view).rows.map((r) => r.row.key) }; });
+  const setting = async (key) => tap(mid(await G((k) => { const g = window.__game; return g.menu.settingsLayout(g.view).rows.find((r) => r.row.key === k).right; }, key)));
+  const now = () => G(() => { const g = window.__game; return { mode: g.mode, zoom: g.stage.cam.zoom, ovr: g.cpuTeam.players.reduce((s, q) => s + q.ovr, 0) / g.cpuTeam.players.length, set: { ...g.settings } }; });
+  check(live0.rows.join() === 'camera,aim,speed,difficulty', `settings in a game: only what matters in it (${live0.rows.join(', ')})`);
+  await setting('camera'); const wide = await now(); await page.screenshot({ path: `${OUT}/smoke-settings.png` });
+  await setting('camera'); const near = await now(); await setting('camera'); const usual = await now();
+  check(wide.set.camera === 'wide' && near.set.camera === 'close' && usual.set.camera === 'normal' && wide.zoom < live0.zoom * 0.9 && near.zoom > live0.zoom * 1.1 && Math.abs(usual.zoom - live0.zoom) < 0.001, `CAMERA: wide, close and back to normal, at once (zoom ${[live0.zoom, wide.zoom, near.zoom, usual.zoom].map((z) => z.toFixed(2)).join(' ')})`);
+  await setting('aim'); check((await now()).mode !== live0.mode, 'THROWING changes how you aim'); await setting('aim');
+  await setting('difficulty'); const hard = await now(); await setting('difficulty'); const easy = await now(); await setting('difficulty'); const again = await now();
+  check(hard.set.difficulty === 'allpro' && hard.ovr > live0.ovr + 3.5 && easy.ovr < live0.ovr - 4 && Math.abs(again.ovr - live0.ovr) < 0.8, `DIFFICULTY changes their team during a game (${[live0.ovr, hard.ovr, easy.ovr, again.ovr].map((o) => o.toFixed(1)).join(' ')})`);
+  await tap(mid(await G(() => window.__game.menu.settingsLayout(window.__game.view).done)));
+  check(await G(() => { const g = window.__game; return g.screen === 'play' && g.sim.phase === 'presnap' && !g.menu; }), 'DONE goes back to the play');
   await G(new Function(offense + ' g.startHuddle(); g.pickPlay(g.play);'));
   await tap(mid(await G(() => window.__game.playsButton)));
-  check(await G(() => window.__game.screen === 'huddle'), 'PLAYS button goes back to the huddle before the snap');
+  check(await G(() => window.__game.screen === 'huddle'), 'CHANGE PLAY goes back to the huddle before the snap');
 
   // 8. 4th down: you choose GO FOR IT or PUNT.
   await G(new Function(offense + ' g.match.drive.down = 4; g.match.drive.toGo = 7; g.match.drive.ballOn = 30; g.startHuddle();'));
@@ -952,6 +977,12 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap({ x: ycl.you.x + ycl.you.w / 2, y: ycl.you.y + ycl.you.h / 2 });
   await tap({ x: ycl.done.x + ycl.done.w / 2, y: ycl.done.y + ycl.done.h / 2 });
   check(await G(() => window.__careerUI.screen === 'hub' && window.__careerUI.career.s.calls === 'you' && JSON.parse(localStorage.getItem('footballgame.career.v1')).calls === 'you'), 'GAME PLAN: YOU CALL is picked, saved, and DONE returns to the hub');
+  const cq = await G(() => {
+    const ui = window.__careerUI, c = ui.career, v = window.__game.view, was = c.s.quarter, L = ui.gamePlanLayout(v), hit = (r) => ui.tap({ x: r.x + 5, y: r.y + 5 }, v);
+    ui.screen = 'gameplan'; hit(L.qR); const up = c.s.quarter, saved = JSON.parse(localStorage.getItem('footballgame.career.v1')).quarter, game = c.prepareGame()?.match.quarterSeconds; hit(L.qL); ui.screen = 'hub';
+    return { was, up, saved, game, now: c.s.quarter };
+  });
+  check(cq.up === cq.was + 30 && cq.saved === cq.up && cq.game === cq.up && cq.now === cq.was, `GAME PLAN: quarters go up 30 seconds, saved, and the next game has them (${cq.was} -> ${cq.game})`);
   const dpc = await G(() => {
     const ui = window.__careerUI, c = ui.career, g = window.__game;
     const before = c.difficulty; g.settings.difficulty = 'allpro'; // an exhibition setting doesn't touch the career

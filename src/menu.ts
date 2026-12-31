@@ -8,9 +8,9 @@ import { drawText, textWidth } from './font';
 import { drawPlayArt } from './playart';
 import { FORMATIONS } from './playbook/formations';
 import { CATEGORIES, PLAYS, type Play } from './playbook/plays';
-import { DIFFICULTIES, DRIVES, QUARTERS, SPEEDS, type Settings, cycle } from './settings';
+import { AIMS, CAMERAS, DIFFICULTIES, DRIVES, QUARTERS, SIDES, SPEEDS, type Settings, cycle } from './settings';
 import { drawLogo, titlePlate } from './title';
-import { EDGE, type Rect, box, button, hit, screenBg, tab } from './ui/kit';
+import { EDGE, type Rect, box, button, hit, label, screenBg, stepper, tab } from './ui/kit';
 import type { Vec } from './util';
 import type { View } from './view';
 import type { Level } from './exhibition';
@@ -19,7 +19,7 @@ import type { Level } from './exhibition';
 export type MenuAction =
   | { type: 'pick'; play: Play }
   | { type: 'pickCall'; call: Call }
-  | { type: 'same' } | { type: 'auto' } | { type: 'subs' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
+  | { type: 'same' } | { type: 'flip' } | { type: 'flag' } | { type: 'auto' } | { type: 'subs' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
   | { type: 'close' } | { type: 'settings' } | { type: 'log' } | { type: 'start'; level: Level } | { type: 'team' } | { type: 'career' }
   | null;
 
@@ -34,19 +34,28 @@ export interface MenuOptions {
   fourthDown?: boolean; // offense: show PUNT
   fieldGoal?: number | null; // offense: show FG (the kick's distance in yards)
   extraPoint?: boolean; // offense, after a touchdown: show KICK XP (any play goes for 2)
-  settingsOnly?: boolean; // opened from pause: just the settings panel
+  settingsOnly?: boolean; // opened from pause: just the settings, over the field
+  rows?: (keyof Settings)[]; // which of them: what makes a difference in this game
+  flag?: () => 'set' | 'can' | null; // FLAG LAST PLAY there: already flagged, possible, nothing to flag
+  mirror?: () => boolean; // offense: the plays run the other way round (the cards show it)
+  flipped?: () => boolean; // you chose that with FLIP
   intel?: () => Intel; // what to know before you call it: who their defense has out there, who's winning up front
   subs?: () => string; // defense: your personnel (SUBS cycles through it)
   title?: boolean; // the start screen: PLAY NOW, CAREER, TEAM, SETTINGS (game options live in SETTINGS)
 }
 
 type Option = { id: string; name: string };
-const QUARTER_ROW: { key: keyof Settings; label: string; list: Option[] } = { key: 'quarter', label: 'QUARTER LENGTH', list: QUARTERS };
-const SETTING_ROWS: { key: keyof Settings; label: string; list: Option[] }[] = [
-  { key: 'difficulty', label: 'DIFFICULTY', list: DIFFICULTIES },
-  { key: 'speed', label: 'GAME SPEED', list: SPEEDS },
-  { key: 'aim', label: 'AIM MODE', list: [{ id: 'pull', name: 'PULL' }, { id: 'aim', name: 'AIM' }] },
-  { key: 'drives', label: 'THEIR DRIVES (OFFENSE ONLY)', list: DRIVES },
+/** group: 0 = how you play, in every game; 1 = PLAY NOW games (a career has its own, on GAME PLAN). hints: what each value means (or `all`). */
+interface SettingRow { key: keyof Settings; group: 0 | 1; label: string; list: Option[]; hints: Record<string, string> }
+const GROUPS = ['EVERY GAME', 'PLAY NOW GAMES'];
+const SETTING_ROWS: SettingRow[] = [
+  { key: 'camera', group: 0, label: 'CAMERA', list: CAMERAS, hints: { close: 'BIGGER PLAYERS, LESS OF THE FIELD', normal: 'EVERY RECEIVER IN THE PICTURE', wide: 'MORE OF THE FIELD, SMALLER PLAYERS' } },
+  { key: 'aim', group: 0, label: 'THROWING', list: AIMS, hints: { pull: 'PULL BACK LIKE A SLINGSHOT, LET GO', aim: 'DRAG TO THE SPOT, LET GO' } },
+  { key: 'speed', group: 0, label: 'GAME SPEED', list: SPEEDS, hints: { slow: 'MORE TIME TO READ THE DEFENSE', normal: 'THE USUAL PACE', fast: 'LESS TIME TO READ THE DEFENSE' } },
+  { key: 'drives', group: 0, label: 'THEIR DRIVES', list: DRIVES, hints: { show: 'OFFENSE ONLY: WATCH THEIR BIG PLAYS', result: 'OFFENSE ONLY: JUST HOW IT ENDED' } },
+  { key: 'difficulty', group: 1, label: 'DIFFICULTY', list: DIFFICULTIES, hints: { rookie: 'WEAKER TEAMS, MORE CATCHES FOR YOU', pro: 'AN EVEN MATCH', allpro: 'STRONGER TEAMS' } },
+  { key: 'quarter', group: 1, label: 'QUARTERS', list: QUARTERS, hints: { all: 'FROM YOUR NEXT GAME ON' } },
+  { key: 'defense', group: 1, label: 'YOU PLAY', list: SIDES, hints: { play: 'ON DEFENSE YOU ARE THE LINEBACKER', sim: 'THEIR DRIVES ARE SIMULATED' } },
 ];
 
 type Item = { id: string; cat: string; play?: Play; call?: Call };
@@ -56,6 +65,7 @@ export class Menu {
   page = 0;
   showSettings: boolean;
   logNote = ''; // what COPY PLAY LOG did
+  private touched: keyof Settings = 'camera'; // the setting changed last (in a game: the line under them is about it)
   pickLevel = false; // the title screen: PLAY NOW's level picker is open
   private items: Item[];
   private cats: readonly { id: string; name: string }[];
@@ -97,14 +107,15 @@ export class Menu {
     }));
     // quick buttons along the bottom
     const by = v.h - 18;
-    const labels: { type: 'same' | 'auto' | 'subs' | 'punt' | 'fg' | 'xp'; label: string }[] = [];
+    const labels: { type: 'flip' | 'same' | 'auto' | 'subs' | 'punt' | 'fg' | 'xp'; label: string }[] = [];
     if (this.o.extraPoint) labels.push({ type: 'xp', label: 'KICK XP' });
     if (this.o.kind === 'defense') labels.push({ type: 'auto', label: 'AUTO' });
+    if (this.o.flipped) labels.push({ type: 'flip', label: this.o.flipped() ? 'FLIPPED' : 'FLIP' });
     if (this.o.selectedId) labels.push({ type: 'same', label: this.o.kind === 'offense' ? 'SAME PLAY' : 'SAME CALL' });
     if (this.o.subs) labels.push({ type: 'subs', label: `SUBS ${this.o.subs().toUpperCase()}` });
     if (this.o.fourthDown) labels.push({ type: 'punt', label: 'PUNT' });
     if (this.o.fieldGoal) labels.push({ type: 'fg', label: `FG ${this.o.fieldGoal}` });
-    const bw = 52, total = labels.length * bw + (labels.length - 1) * 4;
+    const bw = Math.min(52, Math.floor((x1 - x0 - (pages > 1 ? 52 : 0)) / Math.max(1, labels.length)) - 4), total = labels.length * bw + (labels.length - 1) * 4;
     const quick = labels.map((l, i) => ({ ...l, r: { x: Math.round(v.w / 2 - total / 2 + i * (bw + 4)), y: by, w: bw, h: 14 } }));
     const prev = pages > 1 ? { x: x0, y: by, w: 22, h: 14 } : null;
     const next = pages > 1 ? { x: x1 - 22, y: by, w: 22, h: 14 } : null;
@@ -131,21 +142,30 @@ export class Menu {
     return { hs: r(0), college: r(1), pro: r(2), side, back };
   }
 
-  /** Settings panel rows: label plus < value > arrows. From the title screen it also has the quarter length. */
+  /**
+   * SETTINGS. From the title: every setting, a line each (label, < value >, what it means), in two groups. In a game: only
+   * what works right now, as a strip along the top (tap a value for the next one) with the field under it, so you see
+   * what the camera does.
+   */
   settingsLayout(v: View) {
-    const title = !!this.o.title;
-    const list = title ? [QUARTER_ROW, ...SETTING_ROWS] : SETTING_ROWS;
-    const top = title ? (v.landscape ? 25 : 50) : v.landscape ? 28 : 60;
-    const rowH = title ? (v.landscape ? 27 : 45 + Math.floor((v.h - 320) / 6)) : v.landscape ? 33 : 44;
-    const w = Math.min(160, v.w - 16), x = Math.round((v.w - w) / 2);
-    const rows = list.map((row, i) => {
-      const y = top + i * rowH;
-      return { row, y, left: { x, y: y + 9, w: 22, h: 16 }, right: { x: x + w - 22, y: y + 9, w: 22, h: 16 }, mid: x + w / 2 };
-    });
-    const mid = Math.round(v.w / 2);
-    const done = title && !v.landscape ? { x: mid - 40, y: v.h - 40, w: 80, h: 18 } : { x: mid - 30, y: v.h - 18, w: 60, h: 14 };
-    const log = title && !v.landscape ? { x: mid - 45, y: v.h - 18, w: 90, h: 14 } : { x: mid + 38, y: v.h - 18, w: 90, h: 14 }; // COPY PLAY LOG
-    return { rows, done, log };
+    const none = { x: -99, y: -99, w: 0, h: 0 };
+    if (this.o.settingsOnly) {
+      const list = SETTING_ROWS.filter((r) => this.o.rows?.includes(r.key)), x0 = v.left + 4, w = v.w - v.right - 4 - x0, bw = Math.floor((w - 4 * (list.length - 1)) / list.length);
+      const rows = list.map((row, i) => { const x = x0 + i * (bw + 4); return { row, x, y: 5, left: none, right: { x, y: 13, w: bw, h: 17 } }; }), r = (x: number, bw: number) => ({ x, y: 35, w: bw, h: 14 });
+      return { rows, heads: [], done: r(x0 + w - 50, 50), log: r(x0 + w - 124, 70), flag: this.o.flag?.() ? r(x0 + w - 198, 70) : null };
+    }
+    const land = v.landscape, w = Math.min(172, land ? Math.floor(v.w / 2) - 8 : v.w - 12), gap = land ? 31 : Math.min(32, Math.floor((v.h - 98) / SETTING_ROWS.length)), top = land ? 23 : 24;
+    const heads: { x: number; y: number; text: string }[] = [], rows: { row: SettingRow; x: number; y: number; left: Rect; right: Rect }[] = [];
+    let y = top;
+    for (const [i, group] of GROUPS.entries()) {
+      const x = land ? Math.round(v.w / 2 + (i ? 4 : -4 - w)) : Math.round((v.w - w) / 2);
+      if (land) y = top;
+      heads.push({ x, y, text: group }); y += 11;
+      for (const row of SETTING_ROWS.filter((r) => r.group === i)) { rows.push({ row, x, y: y + 5, left: { x: x + w - 104, y, w: 22, h: 16 }, right: { x: x + w - 22, y, w: 22, h: 16 } }); y += gap; }
+      y += 2;
+    }
+    const mid = Math.round(v.w / 2), by = v.h - 18;
+    return { rows, heads, done: { x: mid + 9, y: by, w: 70, h: 15 }, log: { x: mid - 79, y: by, w: 84, h: 15 }, flag: null };
   }
 
   tap(p: Vec, v: View): MenuAction {
@@ -165,13 +185,15 @@ export class Menu {
       return null;
     }
     if (this.showSettings) {
-      const { rows, done, log } = this.settingsLayout(v);
+      const { rows, done, log, flag } = this.settingsLayout(v);
       if (hit(log, p)) return { type: 'log' };
+      if (flag && hit(flag, p)) return { type: 'flag' };
       for (const r of rows) {
         const dir = hit(r.left, p) ? -1 : hit(r.right, p) ? 1 : 0;
         if (!dir) continue;
         const s = this.o.settings as unknown as Record<string, string>;
         s[r.row.key] = cycle(r.row.list, s[r.row.key], dir);
+        this.touched = r.row.key;
         return { type: 'settings' };
       }
       if (hit(done, p)) {
@@ -196,7 +218,7 @@ export class Menu {
 
   render(ctx: CanvasRenderingContext2D, v: View, dark: number | null = null): void {
     if (this.o.title && !this.showSettings) { this.renderTitle(ctx, v, dark); return; }
-    screenBg(ctx, v);
+    if (!this.o.settingsOnly) screenBg(ctx, v);
     if (this.showSettings) { this.renderSettings(ctx, v); return; }
     const offense = this.o.kind === 'offense';
     // the corners: what the defense is up to, and the matchup up front (left of the PAUSE button); the title goes between them, on a short screen without the left one
@@ -222,10 +244,11 @@ export class Menu {
       }
       const artH = r.h - 28;
       if (it.play) {
-        drawPlayArt(ctx, it.play, r.x + 3, r.y + 3, r.w - 6, artH);
+        drawPlayArt(ctx, it.play, r.x + 3, r.y + 3, r.w - 6, artH, this.o.mirror?.());
         drawText(ctx, it.play.name, r.x + r.w / 2, r.y + artH + 7, { align: 'center' });
         drawText(ctx, it.play.vs, r.x + 4, r.y + artH + 18, { color: C.yellow });
-        drawText(ctx, FORMATIONS[it.play.formation].name, r.x + r.w - 4, r.y + artH + 18, { align: 'right', color: C.grey });
+        const set = FORMATIONS[it.play.formation].name;
+        drawText(ctx, this.o.mirror?.() ? set.replace(/ RT$/, ' LT') : set, r.x + r.w - 4, r.y + artH + 18, { align: 'right', color: C.grey });
       } else if (it.call) {
         drawCallArt(ctx, it.call, r.x + 3, r.y + 3, r.w - 6, artH);
         drawText(ctx, it.call.name, r.x + r.w / 2, r.y + artH + 7, { align: 'center' });
@@ -235,7 +258,7 @@ export class Menu {
     }
 
     for (const q of quick) {
-      button(ctx, q.r, q.label, q.type === 'punt' ? C.white : q.type === 'subs' ? C.yellow : C.green);
+      button(ctx, q.r, q.label, q.type === 'punt' || (q.type === 'flip' && !this.o.flipped?.()) ? C.white : q.type === 'subs' || q.type === 'flip' ? C.yellow : C.green);
     }
     if (prev && next) {
       button(ctx, prev, '<', C.yellow);
@@ -266,25 +289,30 @@ export class Menu {
     button(ctx, L.settings, 'SETTINGS', C.white);
     const st = this.o.settings;
     const name = (list: Option[], id: string) => list.find((x) => x.id === id)?.name ?? '';
-    drawText(ctx, `${name(DIFFICULTIES, st.difficulty)} - ${name(QUARTERS, st.quarter)} QUARTERS - ${st.aim.toUpperCase()} AIM`, mid, L.team.y + L.team.h + (v.landscape ? 7 : 10), { align: 'center', color: C.grey });
+    drawText(ctx, `${name(DIFFICULTIES, st.difficulty)} - ${name(QUARTERS, st.quarter)} QUARTERS - ${st.aim.toUpperCase()} TO THROW`, mid, L.team.y + L.team.h + (v.landscape ? 7 : 10), { align: 'center', color: C.grey });
     drawText(ctx, `BUILD ${__BUILD__}`, v.landscape ? mid : v.w / 2, v.landscape ? v.h - 9 : L.team.y + L.team.h + 21, { align: 'center', color: C.darkGrey });
   }
 
   private renderSettings(ctx: CanvasRenderingContext2D, v: View): void {
-    drawText(ctx, 'SETTINGS', v.w / 2, v.landscape ? 6 : 20, { scale: 2, color: C.yellow, shadow: C.navy, align: 'center' });
-    const { rows, done, log } = this.settingsLayout(v);
-    const s = this.o.settings as unknown as Record<string, string>;
-    for (const r of rows) {
-      drawText(ctx, r.row.label, r.mid, r.y, { align: 'center', color: C.grey });
-      const cur = r.row.list.find((x) => x.id === s[r.row.key]);
-      button(ctx, r.left, '<', C.yellow);
-      button(ctx, r.right, '>', C.yellow);
-      drawText(ctx, cur?.name ?? '', r.mid, r.left.y + 3, { scale: 2, align: 'center' });
+    const { rows, heads, done, log, flag } = this.settingsLayout(v), s = this.o.settings as unknown as Record<string, string>, only = !!this.o.settingsOnly;
+    if (only) { ctx.fillStyle = 'rgba(17,24,48,0.95)'; ctx.fillRect(0, 0, v.w, 54); ctx.fillStyle = EDGE; ctx.fillRect(0, 54, v.w, 1); } else drawText(ctx, 'SETTINGS', v.w / 2, 7, { scale: 2, color: C.yellow, shadow: C.navy, align: 'center' });
+    for (const h of heads) drawText(ctx, h.text, h.x, h.y, { color: C.yellow });
+    for (const { row, x, y, left, right } of rows) {
+      const i = row.list.findIndex((o) => o.id === s[row.key]), name = row.list[i]?.name ?? '', hint = row.hints[s[row.key]] ?? row.hints.all ?? '';
+      if (only) { // one button: the next value; the dots say how many there are and which one it is
+        const cx = right.x + right.w / 2, n = row.list.length;
+        drawText(ctx, row.label, cx, y, { align: 'center', color: C.grey });
+        button(ctx, right, '');
+        label(ctx, { ...right, h: right.h - 3 }, name, C.white);
+        for (let k = 0; k < n; k++) { ctx.fillStyle = k === i ? C.yellow : 'rgba(255,255,255,0.3)'; ctx.fillRect(Math.round(cx - n * 2.5 + k * 5) + 1, right.y + right.h - 5, 3, 1); }
+        if (row.key === this.touched) drawText(ctx, hint, rows[0].x, done.y + 5, { color: C.white });
+        continue;
+      }
+      drawText(ctx, row.label, x, y, { color: C.white });
+      stepper(ctx, left, right, name, C.white);
+      drawText(ctx, hint, x, y + 14, { color: C.grey });
     }
-    const note = this.o.settings.difficulty === 'rookie' ? 'SLOWER DEFENDERS, MORE CATCHES'
-      : this.o.settings.difficulty === 'pro' ? 'A LITTLE HELP' : 'NO HELP';
-    const diffRow = rows.find((r) => r.row.key === 'difficulty')!;
-    if (!v.landscape) drawText(ctx, note, v.w / 2, diffRow.y + 28, { align: 'center', color: C.grey });
+    if (flag) { const set = this.o.flag?.() === 'set'; button(ctx, flag, set ? 'FLAGGED' : 'FLAG LAST PLAY', set ? C.orange : C.grey); }
     button(ctx, log, this.logNote || 'COPY PLAY LOG', this.logNote ? C.green : C.blue);
     button(ctx, done, 'DONE', C.green);
   }

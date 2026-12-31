@@ -11,7 +11,7 @@ import { type TeamStats, newStats } from '../drive';
 import { drawText, textWidth, wrap } from '../font';
 import type { Game } from '../game';
 import type { IntroInfo } from '../intro';
-import { DIFFICULTIES, type Difficulty, cycle } from '../settings';
+import { DIFFICULTIES, type Difficulty, cycle, quarterName, stepQuarter } from '../settings';
 import { type Kit, kitsFor, shade } from '../sprites';
 import type { Vec } from '../util';
 import type { View } from '../view';
@@ -132,7 +132,7 @@ export class CollegeScreens {
     return {
       defPlay: r(x, y0 + 10, half, 16), defSim: r(x + half + 4, y0 + 10, half, 16),
       callsCoach: r(x, y0 + 46, half, 16), callsYou: r(x + half + 4, y0 + 46, half, 16),
-      diffL: r(x, y0 + 82, 22, 16), diffR: r(x + w - 22, y0 + 82, 22, 16), x, w, y0,
+      diffL: r(x, y0 + 82, 22, 16), diffR: r(x + half - 22, y0 + 82, 22, 16), qL: r(x + half + 4, y0 + 82, 22, 16), qR: r(x + w - 22, y0 + 82, 22, 16), x, w, y0,
     };
   }
   gamedayLayout(v: View) { return { go: r(v.w / 2 - 60, v.h - (v.landscape ? 44 : 64), 120, 22) }; }
@@ -180,6 +180,8 @@ export class CollegeScreens {
         if (hit(L.callsYou, p)) s.calls = 'you';
         if (hit(L.diffL, p)) s.difficulty = cycle(DIFFICULTIES, s.difficulty, -1) as Difficulty;
         if (hit(L.diffR, p)) s.difficulty = cycle(DIFFICULTIES, s.difficulty, 1) as Difficulty;
+        if (hit(L.qL, p)) s.quarter = stepQuarter(s.quarter, -1);
+        if (hit(L.qR, p)) s.quarter = stepQuarter(s.quarter, 1);
         saveCollege(s);
         if (hit(this.bottomButton(v), p)) this.screen = 'hub';
         return;
@@ -490,6 +492,9 @@ export class CollegeScreens {
     pick(L.callsCoach, 'COACH CALLS', s.calls === 'coach'); pick(L.callsYou, 'YOU CALL', s.calls === 'you');
     drawText(ctx, 'DIFFICULTY', L.x, L.y0 + 72, { color: C.grey });
     stepper(ctx, L.diffL, L.diffR, DIFFICULTIES.find((d) => d.id === s.difficulty)!.name, s.difficulty === 'allpro' ? C.orange : C.white);
+    drawText(ctx, 'QUARTERS', L.qL.x, L.y0 + 72, { color: C.grey });
+    stepper(ctx, L.qL, L.qR, quarterName(s.quarter));
+    drawText(ctx, 'FROM YOUR NEXT GAME ON', L.x + L.w / 2, L.diffL.y + 21, { align: 'center', color: C.grey });
     button(ctx, this.bottomButton(v), 'BACK');
   }
 

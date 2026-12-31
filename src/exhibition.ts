@@ -4,7 +4,7 @@
 // blue-vs-red game in Game.newGame.)
 import type { CareerGameSetup } from './game';
 import { Match } from './match';
-import { makeRoster } from './ratings';
+import { makeRoster, rosterUnits } from './ratings';
 import { kitsFor } from './sprites';
 import { COLLEGES } from './career/recruiting';
 import { COLLEGE_TIER } from './career/college';
@@ -48,12 +48,13 @@ export function exhibitionSetup(level: 'hs' | 'college', quarterSecs: number, op
   const h = home ? you : cpu, a = home ? cpu : you;
   const match = new Match('you', quarterSecs);
   match.names = { you: you.abbr, cpu: cpu.abbr };
+  const mine = makeRoster(you.name, you.strength, tier), opp = makeRoster(cpu.name, cpu.strength + oppStrength, tier);
   return {
     exhibition: true,
     match,
-    you: makeRoster(you.name, you.strength, tier),
-    opp: makeRoster(cpu.name, cpu.strength + oppStrength, tier),
-    units: { you: { off: you.strength, def: you.strength }, cpu: { off: cpu.strength, def: cpu.strength } },
+    you: mine,
+    opp,
+    units: { you: rosterUnits(mine), cpu: rosterUnits(opp) },
     simDefense, coachCalls: false, endAtHalf: false,
     label: '', // the who's-who card says it
     kits: home ? { you: k.home, cpu: k.away } : { you: k.away, cpu: k.home },
