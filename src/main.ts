@@ -8,7 +8,7 @@ import { HD } from './hd';
 import { PLAYS } from './playbook/plays';
 import { CareerScreens } from './ui/career';
 import { watchForUpdates } from './update';
-import { PORTRAIT, landscapeView } from './view';
+import { landscapeView, portraitView } from './view';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -29,7 +29,7 @@ game.onCareer = () => careerScreens.open();
 const box = document.getElementById('screen')!, safe = document.getElementById('safe')!;
 const field = document.getElementById('field') as HTMLCanvasElement; // the play itself, under the HUD
 game.fieldCtx = field.getContext('2d', { alpha: false });
-const ART = 1266; // about how many art dots wide the field is; each is a whole number of screen pixels
+const ART = 1266; // about how many art dots the long side of the screen is; each is a whole number of screen pixels
 /**
  * A phone that can't keep up gets less to do, a step at a time and only between plays: first most players are drawn
  * anew every second frame, then the dots get bigger. `load` = ms of work a frame lately, during plays.
@@ -60,19 +60,18 @@ function fit(): void {
   const inset = turned // the top of the phone is at the left of the picture
     ? { left: px(pad.paddingTop) / w, right: px(pad.paddingBottom) / w, bottom: px(pad.paddingLeft) / h }
     : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h };
-  const v = game.sideways || w > h ? landscapeView(w / h, inset) : PORTRAIT;
-  const scale = Math.min(w / v.w, h / v.h), cw = Math.floor(v.w * scale), ch = Math.floor(v.h * scale);
+  const v = game.sideways || w > h ? landscapeView(w / h, inset) : portraitView(w / h);
+  const all = v.h + v.top + v.below, scale = Math.min(w / v.w, h / all), cw = Math.floor(v.w * scale), ch = Math.floor(all * scale);
   game.setView(v);
-  if (canvas.width !== v.w * HD || canvas.height !== v.h * HD) {
+  if (canvas.width !== v.w * HD || canvas.height !== all * HD) {
     canvas.width = v.w * HD; // HD: a finer pixel grid; everything draws in logical pixels
-    canvas.height = v.h * HD;
+    canvas.height = all * HD;
   }
   box.style.width = canvas.style.width = `${cw}px`;
   box.style.height = canvas.style.height = `${ch}px`;
   box.style.transform = turned ? 'rotate(90deg)' : '';
   ctx.imageSmoothingEnabled = false;
-  if (!v.landscape) return;
-  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((cw * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
+  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((Math.max(cw, ch) * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
   const fw = Math.ceil((cw * dpr) / dot), fh = Math.ceil((ch * dpr) / dot);
   if (field.width !== fw || field.height !== fh) { field.width = fw; field.height = fh; }
   field.style.width = `${(fw * dot) / dpr}px`;
@@ -87,12 +86,12 @@ window.addEventListener('orientationchange', () => setTimeout(fit, 100));
 function toLogical(e: PointerEvent) {
   const r = canvas.getBoundingClientRect(), v = game.view;
   if (turned) return { x: ((e.clientY - r.top) / r.height) * v.w, y: ((r.right - e.clientX) / r.width) * v.h };
-  return { x: ((e.clientX - r.left) / r.width) * v.w, y: ((e.clientY - r.top) / r.height) * v.h };
+  return { x: ((e.clientX - r.left) / r.width) * v.w, y: ((e.clientY - r.top) / r.height) * (v.h + v.top + v.below) - v.top };
 }
 /** Tests: where a logical point is on the page. */
 (window as unknown as { __toPage: unknown }).__toPage = (p: { x: number; y: number }) => {
   const r = canvas.getBoundingClientRect(), v = game.view;
-  return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + (p.x / v.w) * r.width, y: r.top + (p.y / v.h) * r.height };
+  return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + (p.x / v.w) * r.width, y: r.top + ((p.y + v.top) / (v.h + v.top + v.below)) * r.height };
 };
 
 let activePointer: number | null = null;
@@ -124,7 +123,7 @@ function frame(now: number) {
   last = now;
   const steps = Math.ceil(dt / 0.018); // (a phone at 30 frames a second takes two steps a frame: the play goes the same as at 60)
   for (let i = 0; i < steps; i++) game.update(dt / steps);
-  ctx.setTransform(HD, 0, 0, HD, 0, 0);
+  ctx.setTransform(HD, 0, 0, HD, 0, game.view.top * HD);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);
   const work = performance.now() - start;

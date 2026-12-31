@@ -21,7 +21,7 @@ export function pixelLine(ctx: CanvasRenderingContext2D, x0: number, y0: number,
 }
 
 export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number, y: number, w: number, h: number): void {
-  ctx.fillStyle = '#0b3d2e';
+  ctx.fillStyle = '#18583d';
   ctx.fillRect(x, y, w, h);
 
   // Diagrams are schematic: the full width across, but stretched vertically

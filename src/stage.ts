@@ -131,8 +131,9 @@ export class Stage {
     this.unit = unit;
     if (w === this.W && h === this.H && this.f) return;
     this.W = w; this.H = h;
-    this.f = (w / this.lens.wide) * this.lens.back;
-    this.fine = w / 640;
+    const long = Math.max(w, h * 0.72); // (an upright picture: closer, and taller)
+    this.f = (long / this.lens.wide) * this.lens.back;
+    this.fine = long / 640;
     this.img = new ImageData(w, h);
     this.scr = new Px(w, h, new Uint32Array(this.img.data.buffer));
     this.bg = null; this.sky = null;

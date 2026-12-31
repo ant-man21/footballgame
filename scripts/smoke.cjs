@@ -34,6 +34,15 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(await G(() => window.__game.screen === 'title' && !window.__game.menu.showSettings), 'the game opens on the title screen (no settings on it)');
   const tt = await G(() => { const g = window.__game; return g.menu.titleLayout(g.view); });
   await page.screenshot({ path: `${OUT}/smoke-title.png` });
+  // behind it a game goes on, seen from the sideline; the page fills a tall phone, and the buttons are where they look
+  const live = await G(() => {
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), f = document.getElementById('field'), upd = g.update, seen = new Set(), v = g.view; g.showTitleGame = true; g.showTitle(); g.update = () => {};
+    let frames = 0; for (; frames < 60 * 25 && seen.size < 3; frames++) { upd.call(g, 1 / 60); g.filmMs = 0; if (frames % 6 === 0 || !g.title?.on) g.render(h); else { g.title.update(1 / 60); g.titleAt = g.clock; } if (g.title.on) seen.add(g.title.acting); }
+    const d = f.getContext('2d').getImageData(0, Math.floor(f.height * 0.35), f.width, 60).data; let green = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 1] > d[i] + 10 && d[i + 1] > d[i + 2] + 10) green++;
+    const box = document.getElementById('screen').getBoundingClientRect();
+    g.showTitleGame = false; g.showTitle(); g.update = upd; delete g.update; return { plays: seen.size, green: green / (f.width * 60), full: box.height / innerHeight, more: v.top + v.below };
+  });
+  check(live.plays >= 3 && live.green > 0.25 && live.full > 0.98 && live.more > 0, `title: plays go on behind the buttons (${live.plays} seen, ${Math.round(live.green * 100)}% grass), all over the screen`);
   await tap(mid(tt.settings));
   const tl = await G(() => { const g = window.__game; const L = g.menu.settingsLayout(g.view); const q = L.rows.find((r) => r.row.key === 'quarter'); return q && { right: q.right, done: L.done, open: g.menu.showSettings }; });
   check(tl && tl.open, 'SETTINGS opens the settings menu, with the quarter length');

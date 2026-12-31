@@ -35,6 +35,12 @@ const PITCH = 0.3, BESIDE = { back: 42, sn: Math.sin(PITCH), cs: Math.cos(PITCH)
 export class Sideline extends Stage {
   /** Which way the offense goes: 1 = to the right, -1 = to the left. */
   way: 1 | -1 = 1;
+  /** A play with something else on the left of the picture: how many yards to the right of the middle it goes on. */
+  aside = 0;
+  /** How far down the picture the camera's spot is (0..1), when it isn't the usual place. */
+  low: number | null = null;
+  /** How much closer the camera is in plays than usual. */
+  closer = 1;
   private grass: SideField | null = null;
   private grassKey = '';
   private shotAt = -1;
@@ -56,7 +62,7 @@ export class Sideline extends Stage {
     super.cut(sim);
     this.turn = (this.way * Math.PI) / 2;
     this.rest = { u: 5.5, d: HOME.f, zoom: 1 };
-    this.cam = { u: this.way * 3 - 0.5 * this.way, d: HOME.f, zoom: HOME.zoom };
+    this.cam = { u: this.way * 2.5 - this.aside, d: HOME.f, zoom: HOME.zoom * this.closer };
     this.vel = { u: 0, d: 0, zoom: 0 };
   }
 
@@ -67,8 +73,9 @@ export class Sideline extends Stage {
     let r = this.way * 2.5, f = HOME.f, zoom = HOME.zoom, secs = 0.55;
     if (sim.phase === 'air' && sim.ball) { const b = sim.ball, k = clamp(b.t / b.dur + 0.25, 0, 1), to = at(b.to.x, b.to.y), q = at(b.from.x, b.from.y); r = lerp(q.r, to.r, k) + this.way * 2; f = lerp(HOME.f, to.f, 0.4 * k); zoom = lerp(HOME.zoom, 1.12, k); secs = 0.4; }
     else if (sim.carrier && (sim.phase === 'run' || sim.phase === 'done')) { const c = at(sim.carrier.x, sim.carrier.y); r = c.r + this.way * 3.5; f = c.f * 0.6 - 2; zoom = 1.3; secs = 0.45; }
-    else if (sim.phase === 'done') { const c = sim.ball?.carrier ?? (sim.result === 'sack' ? sim.qb : null); if (c) { const q = at(c.x, c.y); r = q.r; f = q.f * 0.6 - 2; zoom = 1.3; } else { r = this.cam.u; f = this.cam.d; zoom = this.cam.zoom; } }
-    this.glide({ u: r, d: f, zoom }, secs, dt);
+    else if (sim.phase === 'done') { const c = sim.ball?.carrier ?? (sim.result === 'sack' ? sim.qb : null); if (c) { const q = at(c.x, c.y); r = q.r; f = q.f * 0.6 - 2; zoom = 1.3; } else { r = this.cam.u + this.aside / this.cam.zoom; f = this.cam.d; zoom = this.cam.zoom; } }
+    if (sim.phase !== 'done' || sim.carrier || sim.ball?.carrier || sim.result === 'sack') zoom *= this.closer;
+    this.glide({ u: r - this.aside / zoom, d: f, zoom }, secs, dt);
   }
 
   draw(ctx: CanvasRenderingContext2D, s: Shot): void {
@@ -77,7 +84,7 @@ export class Sideline extends Stage {
     this.tick++;
     const [left, right] = this.way > 0 ? [s.zones.near, s.zones.far] : [s.zones.far, s.zones.near];
     this.x0 = this.way > 0 ? s.ballOn : 100 - s.ballOn;
-    this.lens = { ...BESIDE };
+    this.lens = { ...BESIDE, low: this.low ?? BESIDE.low };
     this.turn = (this.way * Math.PI) / 2;
     if (s.players) { this.follow(s.sim, s.ballOn, dt); this.move(s, dt); }
     this.stadium({ theme: s.theme, left, right, hype: s.hype });

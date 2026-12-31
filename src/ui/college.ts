@@ -16,7 +16,7 @@ import { type Kit, kitsFor, shade } from '../sprites';
 import type { Vec } from '../util';
 import type { View } from '../view';
 import { BUST_H, BUST_W, qbBust } from './art';
-import { type Rect, accentOn, badge, badgeWidth, box, button, hit, inkOn, meter, screenBg, stepper } from './kit';
+import { type Rect, accentOn, badge, badgeWidth, box, button, hit, inkOn, meter, EDGE, screenBg, slab, stepper, tab } from './kit';
 
 type Screen = 'hub' | 'gameday' | 'result' | 'schedule' | 'rankings' | 'stats' | 'plan' | 'summary' | 'done';
 const r = (x: number, y: number, w: number, h: number): Rect => ({ x, y, w, h });
@@ -197,7 +197,7 @@ export class CollegeScreens {
   // ---------- drawing ----------
 
   render(ctx: CanvasRenderingContext2D, v: View): void {
-    screenBg(ctx, v.w, v.h);
+    screenBg(ctx, v);
     if (!this.career) return;
     switch (this.screen) {
       case 'hub': this.renderHub(ctx, v); break;
@@ -221,22 +221,22 @@ export class CollegeScreens {
     const c = this.career!, s = c.s, p = c.player, sc = c.school, L = this.hubLayout(v), land = v.landscape;
     // the banner: school colours, your QB, rank and record
     const fg = inkOn(sc.colors[0]), acc = accentOn(sc.colors);
-    ctx.fillStyle = sc.colors[0]; ctx.fillRect(0, 0, v.w, L.banner);
+    ctx.fillStyle = sc.colors[0]; ctx.fillRect(0, -v.top, v.w, L.banner + v.top);
     ctx.fillStyle = sc.colors[1]; ctx.fillRect(0, L.banner, v.w, 2);
     const bs = land ? 1 : 2, bw = BUST_W * bs + 4, bh = BUST_H * bs + 4;
     box(ctx, r(4, (L.banner - bh) / 2, bw, bh), shade(sc.colors[0], -0.45), sc.colors[1]);
     qbBust(ctx, 6, (L.banner - bh) / 2 + 2, sc.colors, bs);
     const tx = 4 + bw + 5, rank = c.rank(sc.id), rec = c.record();
     const nameScale = textWidth(sc.name, 2) <= v.w - tx - 44 ? 2 : 1;
-    drawText(ctx, sc.name, tx, land ? 4 : 6, { scale: nameScale, color: fg, shadow: shade(sc.colors[0], -0.5) });
+    drawText(ctx, sc.name, tx, land ? 4 : 6, { scale: nameScale, color: fg, shadow: fg === C.white ? shade(sc.colors[0], -0.5) : undefined });
     drawText(ctx, `${sc.mascot} - ${sc.conference}`, tx, land ? 16 : 20, { color: acc });
     if (!land) drawText(ctx, `${c.classLabel} - YEAR ${s.year + 1}${s.walkOn ? ' - WALK-ON' : ''}`, tx, 28, { color: fg });
-    if (rank) drawText(ctx, `NO.${rank}`, v.w - 5, land ? 3 : 6, { scale: 2, align: 'right', color: acc, shadow: shade(sc.colors[0], -0.5) });
+    if (rank) drawText(ctx, `NO.${rank}`, v.w - 5, land ? 3 : 6, { scale: 2, align: 'right', color: acc, shadow: fg === C.white ? shade(sc.colors[0], -0.5) : undefined });
     drawText(ctx, `${rec.text} (${rec.cw}-${rec.cl})`, v.w - 5, land ? 17 : 20, { align: 'right', color: fg });
 
     // the next game
     const g = c.nextGame, cr = L.card;
-    box(ctx, cr, C.navy, g?.round || g?.ccg || g?.bowl ? C.yellow : '#3b4a6b');
+    box(ctx, cr, C.navy, g?.round || g?.ccg || g?.bowl ? C.yellow : EDGE);
     if (g) {
       const o = c.team(c.opponentOf(g)), home = g.home === s.schoolId;
       drawText(ctx, gameTitle(g), cr.x + cr.w / 2, cr.y + 4, { align: 'center', color: C.yellow });
@@ -250,7 +250,7 @@ export class CollegeScreens {
 
     // you
     const Y = L.you;
-    box(ctx, Y, C.navy, '#3b4a6b');
+    box(ctx, Y, C.navy, EDGE);
     drawText(ctx, `${p.first} ${p.last}`, Y.x + 4, Y.y + 4);
     drawText(ctx, String(qbOvr(p)), Y.x + Y.w - 5, Y.y + 4, { scale: 2, align: 'right', color: C.yellow });
     drawText(ctx, 'OVR', Y.x + Y.w - 30, Y.y + 7, { align: 'right', color: C.grey });
@@ -277,9 +277,9 @@ export class CollegeScreens {
     drawText(ctx, 'PRACTICE', L.focusX, L.focusY, { color: C.grey });
     stepper(ctx, L.focusL, L.focusR, FOCUSES.find((f) => f.id === s.focus)!.name, C.yellow);
     const gd = L.gameDay;
-    box(ctx, gd, g ? '#0b3d1d' : C.ink, g ? C.green : C.darkGrey);
-    drawText(ctx, 'GAME DAY', gd.x + gd.w / 2, gd.y + 6, { scale: 2, align: 'center', color: g ? C.green : C.darkGrey });
-    if (g) drawText(ctx, backup ? `WEEK ${g.week} - ON THE BENCH` : `WEEK ${g.week} - ${g.neutral ? 'NEUTRAL SITE' : g.home === s.schoolId ? 'HOME' : 'AWAY'}`, gd.x + gd.w / 2, gd.y + gd.h - 10, { align: 'center', color: C.grey });
+    slab(ctx, gd, g ? C.green : '#222c56');
+    drawText(ctx, 'GAME DAY', gd.x + gd.w / 2, gd.y + 6, { scale: 2, align: 'center', color: g ? C.ink : C.darkGrey });
+    if (g) drawText(ctx, backup ? `WEEK ${g.week} - ON THE BENCH` : `WEEK ${g.week} - ${g.neutral ? 'NEUTRAL SITE' : g.home === s.schoolId ? 'HOME' : 'AWAY'}`, gd.x + gd.w / 2, gd.y + gd.h - 11, { align: 'center', color: '#123a24' });
   }
 
   private renderGameDay(ctx: CanvasRenderingContext2D, v: View): void {
@@ -353,8 +353,7 @@ export class CollegeScreens {
     if (!land) this.title(ctx, v, 'RANKINGS');
     for (const [t, rect, label] of [['top25', T.top25, 'TOP 25'], ['conf', T.conf, c.conf.length > 8 ? 'CONF' : c.conf], ['cfp', T.cfp, 'PLAYOFF']] as const) {
       const on = this.tab === t;
-      box(ctx, rect, on ? C.yellow : C.ink, on ? C.yellow : C.grey);
-      drawText(ctx, label, rect.x + rect.w / 2, rect.y + 4, { align: 'center', color: on ? C.ink : C.grey });
+      tab(ctx, rect, label, on);
     }
     if (this.tab === 'top25') this.renderTop25(ctx, v, T.top);
     else if (this.tab === 'conf') this.renderConf(ctx, v, T.top);
@@ -481,7 +480,7 @@ export class CollegeScreens {
   private renderPlan(ctx: CanvasRenderingContext2D, v: View): void {
     const c = this.career!, s = c.s, L = this.planLayout(v);
     this.title(ctx, v, 'GAME PLAN');
-    const pick = (rr: Rect, label: string, on: boolean) => button(ctx, rr, label, on ? C.green : C.grey, on ? '#0b3d1d' : C.ink);
+    const pick = (rr: Rect, label: string, on: boolean) => tab(ctx, rr, label, on);
     drawText(ctx, 'DEFENSE', L.x, L.y0, { color: C.grey });
     pick(L.defPlay, 'PLAY THE MIKE', s.defense === 'play'); pick(L.defSim, 'SIMULATED', s.defense === 'sim');
     drawText(ctx, 'PLAYS', L.x, L.y0 + 36, { color: C.grey });

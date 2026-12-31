@@ -9,12 +9,12 @@ import { drawPlayArt } from './playart';
 import { FORMATIONS } from './playbook/formations';
 import { CATEGORIES, PLAYS, type Play } from './playbook/plays';
 import { DIFFICULTIES, DRIVES, QUARTERS, SPEEDS, type Settings, cycle } from './settings';
+import { drawLogo, titlePlate } from './title';
+import { EDGE, type Rect, box, button, hit, screenBg, tab } from './ui/kit';
 import type { Vec } from './util';
 import type { View } from './view';
 import type { Level } from './exhibition';
 
-type Rect = { x: number; y: number; w: number; h: number };
-const hit = (r: Rect, p: Vec) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 
 export type MenuAction =
   | { type: 'pick'; play: Play }
@@ -38,13 +38,6 @@ export interface MenuOptions {
   intel?: () => Intel; // what to know before you call it: who their defense has out there, who's winning up front
   subs?: () => string; // defense: your personnel (SUBS cycles through it)
   title?: boolean; // the start screen: PLAY NOW, CAREER, TEAM, SETTINGS (game options live in SETTINGS)
-}
-
-function box(ctx: CanvasRenderingContext2D, r: Rect, fill: string, border: string): void {
-  ctx.fillStyle = border;
-  ctx.fillRect(r.x, r.y, r.w, r.h);
-  ctx.fillStyle = fill;
-  ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
 }
 
 type Option = { id: string; name: string };
@@ -120,23 +113,21 @@ export class Menu {
 
   /** The title screen's buttons, stacked in the middle. */
   titleLayout(v: View) {
-    const w = v.landscape ? 150 : 128, x = Math.round((v.w - w) / 2);
-    const y0 = v.landscape ? 60 : 136, big = v.landscape ? 22 : 26, small = v.landscape ? 18 : 20, gap = v.landscape ? 5 : 7;
-    const play = { x, y: y0, w, h: big };
+    const land = v.landscape, w = land ? 136 : 144, x = land ? v.left + 12 : Math.round((v.w - w) / 2);
+    const big = land ? 24 : 28, small = land ? 18 : 20, gap = land ? 5 : 6;
+    const play = { x, y: land ? 82 : 196, w, h: big };
     const career = { x, y: play.y + big + gap, w, h: big };
-    const half = (w - gap) / 2;
-    const team = { x, y: career.y + big + gap, w: Math.floor(half), h: small };
-    const settings = { x: x + Math.ceil(half) + gap, y: team.y, w: Math.floor(half), h: small };
-    return { play, career, team, settings };
+    const half = Math.floor((w - gap) / 2);
+    const team = { x, y: career.y + big + gap, w: half, h: small };
+    return { play, career, team, settings: { ...team, x: x + w - half } };
   }
 
   /** PLAY NOW's level picker: HIGH SCHOOL / COLLEGE (random schools) / PRO (the classic game), BACK. */
   levelLayout(v: View) {
-    const w = v.landscape ? 150 : 128, x = Math.round((v.w - w) / 2);
-    const y0 = v.landscape ? 53 : 112, h = v.landscape ? 22 : 26, gap = v.landscape ? 5 : 7;
-    const r = (i: number) => ({ x, y: y0 + i * (h + gap), w, h });
-    const side = { x, y: y0 + 3 * (h + gap) + (v.landscape ? 1 : 8), w, h: v.landscape ? 15 : 18 }; // both sides of the ball, or offense only
-    const back = { x: Math.round(v.w / 2 - 30), y: side.y + side.h + (v.landscape ? 5 : 10), w: 60, h: v.landscape ? 14 : 16 };
+    const land = v.landscape, t = this.titleLayout(v).play, h = land ? 22 : 26, gap = 5, y0 = land ? 57 : t.y;
+    const r = (i: number) => ({ x: t.x, y: y0 + i * (h + gap), w: t.w, h });
+    const side = { x: t.x, y: y0 + 3 * (h + gap) + 2, w: t.w, h: land ? 15 : 16 }; // both sides of the ball, or offense only
+    const back = { x: Math.round(t.x + t.w / 2 - 30), y: side.y + side.h + (land ? 4 : 6), w: 60, h: 14 };
     return { hs: r(0), college: r(1), pro: r(2), side, back };
   }
 
@@ -203,13 +194,12 @@ export class Menu {
     return null;
   }
 
-  render(ctx: CanvasRenderingContext2D, v: View): void {
-    if (this.o.title && !this.showSettings) { this.renderTitle(ctx, v); return; }
-    ctx.fillStyle = 'rgba(17,29,43,0.96)';
-    ctx.fillRect(0, 0, v.w, v.h);
+  render(ctx: CanvasRenderingContext2D, v: View, dark: number | null = null): void {
+    if (this.o.title && !this.showSettings) { this.renderTitle(ctx, v, dark); return; }
+    screenBg(ctx, v);
     if (this.showSettings) { this.renderSettings(ctx, v); return; }
     const offense = this.o.kind === 'offense';
-    drawText(ctx, offense ? 'CALL A PLAY' : 'CALL A DEFENSE', v.w / 2, v.landscape ? 3 : 6, { scale: 2, color: offense ? C.yellow : C.red, shadow: C.navy, align: 'center' });
+    drawText(ctx, offense ? 'CALL A PLAY' : 'CALL A DEFENSE', v.w / 2, v.landscape ? 2 : 6, { scale: 2, color: offense ? C.yellow : C.red, shadow: C.navy, align: 'center' });
     if (this.o.subtitle) drawText(ctx, this.o.subtitle, v.w / 2, v.landscape ? 14 : 21, { align: 'center', color: C.grey });
 
     const intel = v.landscape ? this.o.intel?.() : undefined;
@@ -218,15 +208,11 @@ export class Menu {
     intel?.right.forEach((l, i) => drawText(ctx, l.text, v.w - v.right - 53, 4 + i * 8, { align: 'right', color: l.color }));
 
     const { tabs, cards, quick, prev, next, page, pages } = this.layout(v);
-    for (const t of tabs) {
-      const on = t.cat.id === this.tab;
-      box(ctx, t.r, on ? C.yellow : C.ink, on ? C.yellow : C.grey);
-      drawText(ctx, t.cat.name, t.r.x + t.r.w / 2, t.r.y + Math.floor((t.r.h - 5) / 2), { align: 'center', color: on ? C.ink : C.grey });
-    }
+    for (const t of tabs) tab(ctx, t.r, t.cat.name, t.cat.id === this.tab);
 
     for (const { it, r } of cards) {
       const picked = it.id === this.o.selectedId;
-      box(ctx, r, C.navy, picked ? C.yellow : '#3b4a6b');
+      box(ctx, r, C.navy, picked ? C.yellow : EDGE);
       if (picked) { // double border so the last call stands out
         ctx.fillStyle = C.yellow;
         ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, 1);
@@ -247,54 +233,39 @@ export class Menu {
     }
 
     for (const q of quick) {
-      const color = q.type === 'punt' ? C.white : q.type === 'subs' ? C.yellow : C.green;
-      box(ctx, q.r, C.ink, color);
-      drawText(ctx, q.label, q.r.x + q.r.w / 2, q.r.y + 5, { align: 'center', color });
+      button(ctx, q.r, q.label, q.type === 'punt' ? C.white : q.type === 'subs' ? C.yellow : C.green);
     }
     if (prev && next) {
-      box(ctx, prev, C.ink, C.yellow);
-      drawText(ctx, '<', prev.x + prev.w / 2, prev.y + 5, { align: 'center', color: C.yellow });
-      box(ctx, next, C.ink, C.yellow);
-      drawText(ctx, '>', next.x + next.w / 2, next.y + 5, { align: 'center', color: C.yellow });
+      button(ctx, prev, '<', C.yellow);
+      button(ctx, next, '>', C.yellow);
       drawText(ctx, `${page + 1}/${pages}`, v.w - v.right - 6, v.landscape ? 20 : 21, { align: 'right', color: C.yellow });
     }
   }
 
-  /** The title screen: the name over the field, four buttons, and the current settings in one quiet line. */
-  private renderTitle(ctx: CanvasRenderingContext2D, v: View): void {
-    ctx.fillStyle = 'rgba(17,29,43,0.82)'; // the field shows through
-    ctx.fillRect(0, 0, v.w, v.h);
-    const mid = v.w / 2, ty = v.landscape ? 14 : 52;
-    drawText(ctx, 'FOOTBALL', mid, ty, { scale: 4, color: C.yellow, shadow: C.red, align: 'center' });
-    ctx.fillStyle = C.red;
-    ctx.fillRect(Math.round(mid - 70), ty + 26, 140, 1);
-    if (!this.pickLevel || !v.landscape) drawText(ctx, 'PASS-FIRST POCKET GRIDIRON', mid, ty + 31, { align: 'center', color: C.grey });
-    const L = this.titleLayout(v);
-    const btn = (r: Rect, label: string, color: string, scale = 1) => {
-      box(ctx, r, C.ink, color);
-      drawText(ctx, label, r.x + r.w / 2, r.y + Math.floor((r.h - 5 * scale) / 2), { align: 'center', color, scale });
-    };
+  /** The title screen: the name, the buttons on a slanted plate, and the game going on behind them. dark: how much of that picture is still dark (null = there is none). */
+  private renderTitle(ctx: CanvasRenderingContext2D, v: View, dark: number | null): void {
+    const L = this.titleLayout(v), mid = L.play.x + L.play.w / 2;
+    if (dark === null) screenBg(ctx, v);
+    titlePlate(ctx, v, dark ?? 0, v.landscape ? L.play.x + L.play.w + 14 : L.play.y - 30);
+    if (v.landscape) drawLogo(ctx, mid, this.pickLevel ? 6 : 10, this.pickLevel ? 2 : 3); else drawLogo(ctx, mid, 2, 3);
+    const btn = (r: Rect, label: string, color: string) => button(ctx, r, label, color, color, 2);
     if (this.pickLevel) {
-      const P = this.levelLayout(v);
-      drawText(ctx, 'PLAY NOW: PICK A LEVEL', mid, P.hs.y - (v.landscape ? 11 : 16), { align: 'center', color: C.white });
-      btn(P.hs, 'HIGH SCHOOL', C.orange, 2);
-      btn(P.college, 'COLLEGE', C.yellow, 2);
-      btn(P.pro, 'PRO', C.green, 2);
-      const only = this.o.settings.defense === 'sim';
-      btn(P.side, only ? 'YOU PLAY: OFFENSE ONLY' : 'YOU PLAY: OFFENSE + DEFENSE', only ? C.blue : C.white);
-      btn(P.back, 'BACK', C.grey);
-      if (!v.landscape) drawText(ctx, 'TAP TO CHANGE', mid, P.side.y + P.side.h + 3, { align: 'center', color: C.darkGrey });
+      const P = this.levelLayout(v), only = this.o.settings.defense === 'sim';
+      btn(P.hs, 'HIGH SCHOOL', C.orange);
+      btn(P.college, 'COLLEGE', C.yellow);
+      btn(P.pro, 'PRO', C.green);
+      button(ctx, P.side, only ? 'YOU PLAY: OFFENSE ONLY' : 'YOU PLAY: OFFENSE + DEFENSE', only ? C.blue : C.white);
+      button(ctx, P.back, 'BACK', C.grey);
       return;
     }
-    btn(L.play, 'PLAY NOW', C.green, 2);
-    btn(L.career, 'CAREER', C.yellow, 2);
-    btn(L.team, 'TEAM', C.blue);
-    btn(L.settings, 'SETTINGS', C.white);
+    btn(L.play, 'PLAY NOW', C.green);
+    btn(L.career, 'CAREER', C.yellow);
+    button(ctx, L.team, 'TEAM', C.blue);
+    button(ctx, L.settings, 'SETTINGS', C.white);
     const st = this.o.settings;
     const name = (list: Option[], id: string) => list.find((x) => x.id === id)?.name ?? '';
-    const summary = `${name(DIFFICULTIES, st.difficulty)} - ${name(QUARTERS, st.quarter)} QUARTERS - ${st.aim.toUpperCase()} AIM`;
-    drawText(ctx, summary, mid, v.landscape ? v.h - 12 : v.h - 28, { align: 'center', color: C.darkGrey });
-    drawText(ctx, `BUILD ${__BUILD__}`, v.w - 3, v.h - 8, { align: 'right', color: C.darkGrey });
+    drawText(ctx, `${name(DIFFICULTIES, st.difficulty)} - ${name(QUARTERS, st.quarter)} QUARTERS - ${st.aim.toUpperCase()} AIM`, mid, L.team.y + L.team.h + (v.landscape ? 7 : 10), { align: 'center', color: C.grey });
+    drawText(ctx, `BUILD ${__BUILD__}`, v.landscape ? mid : v.w / 2, v.landscape ? v.h - 9 : L.team.y + L.team.h + 21, { align: 'center', color: C.darkGrey });
   }
 
   private renderSettings(ctx: CanvasRenderingContext2D, v: View): void {
@@ -304,19 +275,15 @@ export class Menu {
     for (const r of rows) {
       drawText(ctx, r.row.label, r.mid, r.y, { align: 'center', color: C.grey });
       const cur = r.row.list.find((x) => x.id === s[r.row.key]);
-      box(ctx, r.left, C.ink, C.yellow);
-      drawText(ctx, '<', r.left.x + r.left.w / 2, r.left.y + 6, { align: 'center', color: C.yellow });
-      box(ctx, r.right, C.ink, C.yellow);
-      drawText(ctx, '>', r.right.x + r.right.w / 2, r.right.y + 6, { align: 'center', color: C.yellow });
+      button(ctx, r.left, '<', C.yellow);
+      button(ctx, r.right, '>', C.yellow);
       drawText(ctx, cur?.name ?? '', r.mid, r.left.y + 3, { scale: 2, align: 'center' });
     }
     const note = this.o.settings.difficulty === 'rookie' ? 'SLOWER DEFENDERS, MORE CATCHES'
       : this.o.settings.difficulty === 'pro' ? 'A LITTLE HELP' : 'NO HELP';
     const diffRow = rows.find((r) => r.row.key === 'difficulty')!;
     if (!v.landscape) drawText(ctx, note, v.w / 2, diffRow.y + 28, { align: 'center', color: C.grey });
-    box(ctx, log, C.ink, this.logNote ? C.green : C.blue);
-    drawText(ctx, this.logNote || 'COPY PLAY LOG', log.x + log.w / 2, log.y + Math.floor((log.h - 5) / 2), { align: 'center', color: this.logNote ? C.green : C.blue });
-    box(ctx, done, C.ink, C.white);
-    drawText(ctx, 'DONE', done.x + done.w / 2, done.y + Math.floor((done.h - 5) / 2), { align: 'center' });
+    button(ctx, log, this.logNote || 'COPY PLAY LOG', this.logNote ? C.green : C.blue);
+    button(ctx, done, 'DONE', C.green);
   }
 }

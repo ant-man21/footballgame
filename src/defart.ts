@@ -8,7 +8,7 @@ import { pixelLine } from './playart';
 import { clamp } from './util';
 
 export function drawCallArt(ctx: CanvasRenderingContext2D, call: Call, x: number, y: number, w: number, h: number): void {
-  ctx.fillStyle = '#0b3d2e';
+  ctx.fillStyle = '#18583d';
   ctx.fillRect(x, y, w, h);
   const sx = w / 52, sy = (h - 4) / 29;
   const losY = y + h - Math.round(6.5 * sy);

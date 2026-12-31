@@ -26,8 +26,8 @@ export const PLAY_TIME = 1.5; // and the result of an ordinary play
 
 // Colours (PICO-8-ish palette)
 export const C = {
-  white: '#fff1e8', yellow: '#ffec27', red: '#ff004d', green: '#00e436', grey: '#c2c3c7',
-  darkGrey: '#5f574f', navy: '#1d2b53', blue: '#29adff', ink: '#111d2b', orange: '#ffa300', pink: '#ff77a8',
+  white: '#fbf8ef', yellow: '#ffd83d', red: '#ff5a50', green: '#4fd672', grey: '#b9c1da',
+  darkGrey: '#7480a8', navy: '#22305f', blue: '#5cb8ff', ink: '#141a35', orange: '#ffa53d', pink: '#ff8fb8',
 };
 // One colour per receiver, used for routes on the field and in play art.
 export const ROUTE_COLORS = ['#ffe14a', '#ff8fc0', '#ff9a3c', '#8ff0ff', '#ffffff'];

@@ -4,7 +4,7 @@ import type { Theme } from './arena';
 import type { Look } from './body';
 import { C } from './config';
 import { type TeamStats, ground } from './drive';
-import { drawText } from './font';
+import { drawText, textWidth } from './font';
 import { bandsman, cheerer, flashes } from './intro';
 import type { Side } from './match';
 import type { Extra, Sideline, Zone } from './sideline';
@@ -13,12 +13,14 @@ import { badge, lowerThird, plate, swoosh, wipe } from './ui/tv';
 import { clamp, lerp } from './util';
 import type { View } from './view';
 
-export interface HalftimeInfo {
+export interface BoxScore {
+  names: Record<Side, string>; chips: Record<Side, [string, string]>; // the short names, and the colours behind them
+  score: Record<Side, number>; stats: Record<Side, TeamStats>;
+}
+export interface HalftimeInfo extends BoxScore {
   band: string; // whose band: the mascot
   colors: [string, string]; kit: TeamColor;
   big: boolean; // a college band
-  names: Record<Side, string>; chips: Record<Side, [string, string]>; // the short names, and the colours behind them
-  score: Record<Side, number>; stats: Record<Side, TeamStats>;
 }
 export interface HalftimeHost {
   view: View; theme: Theme; left: Zone; right: Zone;
@@ -62,27 +64,30 @@ export class Halftime {
     });
     if (t < 0.28) wipe(ctx, v, info.colors[0], t / 0.28, true);
     if (t < STATS) lowerThird(ctx, v, 'HALFTIME', `THE ${info.band} BAND TAKES THE FIELD`, info.colors[0], C.yellow, t - 0.3);
-    else this.stats(ctx, v, side, t);
+    else statsCard(ctx, v, info, Math.round(lerp(v.w + 6, v.w - v.right - 8 - 188, side)), 'HALFTIME', 'TAP FOR THE SECOND HALF', t);
   }
+}
 
-  private stats(ctx: CanvasRenderingContext2D, v: View, k: number, t: number): void {
-    const { info } = this, w = 188, h = 142, x = Math.round(lerp(v.w + 6, v.w - v.right - 8 - w, k)), y = Math.round((v.h - h) / 2) + 2, mid = x + w / 2;
-    plate(ctx, { x, y, w, h });
-    ctx.fillStyle = '#23233a'; ctx.fillRect(mid - 33, y - 7, 66, 13);
-    ctx.fillStyle = '#ffd83d'; ctx.fillRect(mid - 32, y - 6, 64, 11);
-    drawText(ctx, 'HALFTIME', mid, y - 3, { align: 'center', color: '#23233a' });
-    badge(ctx, { x: x + 7, y: y + 11, w: 48, h: 19 }, info.names.you, info.chips.you, 2);
-    badge(ctx, { x: x + w - 55, y: y + 11, w: 48, h: 19 }, info.names.cpu, info.chips.cpu, 2);
-    const ahead = info.score.you - info.score.cpu;
-    drawText(ctx, `${info.score.you}`, mid - 19, y + 13, { scale: 3, align: 'center', color: ahead >= 0 ? C.white : C.grey });
-    drawText(ctx, `${info.score.cpu}`, mid + 19, y + 13, { scale: 3, align: 'center', color: ahead <= 0 ? C.white : C.grey });
-    ROWS.forEach(([label, text, worth], i) => {
-      const ry = y + 38 + i * 14, a = worth(info.stats.you), b = worth(info.stats.cpu);
-      if (!(i & 1)) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(x, ry, w, 14); }
-      drawText(ctx, label, mid, ry + 5, { align: 'center', color: C.grey });
-      drawText(ctx, text(info.stats.you), x + 31, ry + 5, { align: 'center', color: a > b ? C.yellow : C.white });
-      drawText(ctx, text(info.stats.cpu), x + w - 31, ry + 5, { align: 'center', color: b > a ? C.yellow : C.white });
-    });
-    if (Math.floor(t * 2) % 2 === 0) drawText(ctx, 'TAP FOR THE SECOND HALF', mid, y + h - 12, { align: 'center', color: C.yellow });
-  }
+/** Both teams' numbers on a TV plate, the better one of each line in yellow. */
+export function statsCard(ctx: CanvasRenderingContext2D, v: View, info: BoxScore, x: number, title: string, foot: string, t: number, result?: { text: string; color: string }): void {
+  const w = 188, h = 142 + (result ? 14 : 0), y = Math.round((v.h - h) / 2) + 2, mid = x + w / 2, tw = Math.max(64, textWidth(title) + 14);
+  plate(ctx, { x, y, w, h });
+  ctx.fillStyle = '#23233a'; ctx.fillRect(Math.round(mid - tw / 2) - 1, y - 7, tw + 2, 13);
+  ctx.fillStyle = '#ffd83d'; ctx.fillRect(Math.round(mid - tw / 2), y - 6, tw, 11);
+  drawText(ctx, title, mid, y - 3, { align: 'center', color: '#23233a' });
+  badge(ctx, { x: x + 7, y: y + 11, w: 48, h: 19 }, info.names.you, info.chips.you, 2);
+  badge(ctx, { x: x + w - 55, y: y + 11, w: 48, h: 19 }, info.names.cpu, info.chips.cpu, 2);
+  const ahead = info.score.you - info.score.cpu;
+  drawText(ctx, `${info.score.you}`, mid - 19, y + 13, { scale: 3, align: 'center', color: ahead >= 0 ? C.white : C.grey });
+  drawText(ctx, `${info.score.cpu}`, mid + 19, y + 13, { scale: 3, align: 'center', color: ahead <= 0 ? C.white : C.grey });
+  const top = y + 38 + (result ? 14 : 0);
+  if (result) drawText(ctx, result.text, mid, y + 37, { scale: textWidth(result.text, 2) < w - 10 ? 2 : 1, align: 'center', color: result.color });
+  ROWS.forEach(([label, text, worth], i) => {
+    const ry = top + i * 14, a = worth(info.stats.you), b = worth(info.stats.cpu);
+    if (!(i & 1)) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(x, ry, w, 14); }
+    drawText(ctx, label, mid, ry + 5, { align: 'center', color: C.grey });
+    drawText(ctx, text(info.stats.you), x + 31, ry + 5, { align: 'center', color: a > b ? C.yellow : C.white });
+    drawText(ctx, text(info.stats.cpu), x + w - 31, ry + 5, { align: 'center', color: b > a ? C.yellow : C.white });
+  });
+  if (Math.floor(t * 2) % 2 === 0) drawText(ctx, foot, mid, y + h - 12, { align: 'center', color: C.yellow });
 }

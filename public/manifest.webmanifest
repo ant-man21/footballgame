@@ -3,7 +3,7 @@
   "short_name": "Football",
   "display": "fullscreen",
   "orientation": "any",
-  "background_color": "#111d2b",
-  "theme_color": "#111d2b",
+  "background_color": "#141a35",
+  "theme_color": "#141a35",
   "start_url": "./"
 }

@@ -1,36 +1,35 @@
 // Ties everything together: a full game (Match), the huddle (calling plays on
 // both sides of the ball), the clock between plays, timeouts, pause, input,
 // aiming, the CPU quarterback when you're on defense, and drawing.
-import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POWER, RESULT_TIME, W, YD, fx } from './config';
+import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POWER, RESULT_TIME, YD } from './config';
 import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { PACKS, type Pack, runTrend, subs } from './defense/subs';
 import { drawText, textWidth } from './font';
 import { type PlayLine, type Units, simDrive } from './career/quicksim';
-import { type TeamStats, ground, rawFromSim } from './drive';
+import { type TeamStats, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { type Intel, Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
 import { DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSettings, saveSettings } from './settings';
 import { HASH_YD, type Move, Sim, type Tendency, throwSpread } from './sim';
-import { HD, grassTile } from './hd';
 import { type Kit, type TeamColor, shade } from './sprites';
 import type { Light, Theme } from './arena';
 import { INK, outfit } from './body';
 import { PlayLog } from './playlog';
 import { copyText } from './ui/export';
 import { DriveShow } from './driveshow';
-import { Halftime } from './halftime';
+import { TitleShow } from './title';
+import { type BoxScore, Halftime, statsCard } from './halftime';
 import { Sideline } from './sideline';
 import { type Shot, Stage } from './stage';
-import { type Crowd, drawEndStands, drawGoalpost, padColor } from './stadium';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
 import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, trenches } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View } from './view';
-import { inkOn } from './ui/kit';
+import { button, inkOn } from './ui/kit';
 
 export type AimMode = 'pull' | 'aim';
 
@@ -90,6 +89,15 @@ export interface Screens {
 
 const HALFTIME_SECS = 30; // the halftime show waits this long for a tap
 
+/** A stadium in the home school's colours (or the classic one). */
+const makeTheme = (c: CareerGameSetup['crowd'], light: Light, snow: boolean): Theme => ({
+  light, snow, big: !!c?.big, logo: c?.abbr ?? (c ? c.homeName.slice(0, 1) : null),
+  home: c?.home ?? ['#2f7fe8', '#24408f'], away: c?.away ?? ['#e2463f', '#8c2230'],
+  signs: c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
+});
+/** The colour of a school's end zone. */
+const zoneColor = (k: Kit): string => shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3);
+
 /** What to call a catch (or a pick) that wasn't an ordinary one. */
 function howCaught(sim: Sim): string | null {
   const tip = sim.ball?.tip?.kind, picked = sim.result === 'int';
@@ -130,6 +138,10 @@ export class Game {
   drive: DriveShow | null = null; // their simulated drive, shown like the highlights on TV
   /** Their simulated drives are shown (automated tests turn it on when they test it). */
   showDrives = !(navigator as unknown as { webdriver?: boolean }).webdriver;
+  private title: TitleShow | null = null;
+  private titleAt = 0;
+  /** A game goes on behind the title (automated tests turn it on when they test it). */
+  showTitleGame = !(navigator as unknown as { webdriver?: boolean }).webdriver;
   fieldCtx: CanvasRenderingContext2D | null = null; // its own canvas, under the HUD's (main.ts)
   private light: Light = 'day'; // the time of day, when the game doesn't say
   clock = 0;
@@ -164,7 +176,6 @@ export class Game {
   private snapAt = 0;
   private queuedThrow: Vec | null = null; // released before the QB had the snap
   runoff = 0; // game seconds run off since the last play ended (the play clock)
-  camY = 0; // scrolls the flat field (the title screen and the pregame show)
   careerGame: CareerGameSetup | null = null; // playing a career game (coach calls the plays), or a high school / college exhibition
   level: Level = 'pro'; // PLAY NOW's level of play
   private filmMs = 0; // how long a picture from the sideline takes
@@ -194,6 +205,7 @@ export class Game {
     this.careerGame = null;
     this.screen = 'title';
     this.pauseOpen = false;
+    this.title = null; // (another game each time)
     this.menu = new Menu({ kind: 'offense', selectedId: null, settings: this.settings, title: true });
   }
 
@@ -212,9 +224,6 @@ export class Game {
 
   setView(v: View): void { this.view = v; this.drag = null; this.stick = null; }
 
-  // world <-> screen on the flat field (the play itself goes through stage.project / stage.ground)
-  sx = (x: number) => this.view.ox + x * this.view.s;
-  sy = (y: number) => this.view.oy + (y + this.camY) * this.view.s;
 
   // buttons over the field, clear of the notch and the home bar
   private get edge() { const v = this.view; return { l: v.left + 4, r: v.w - v.right - 4, b: v.h - Math.min(v.bottom, 8) - 4 }; }
@@ -305,7 +314,6 @@ export class Game {
     this.afterIntro = then;
     this.screen = 'intro';
     this.menu = null;
-    this.camY = 0;
   }
 
   private endIntro(): void {
@@ -382,7 +390,6 @@ export class Game {
     this.cpuQb = null;
     this.drag = null;
     this.stick = null;
-    this.camY = 0;
     this.drive = null;
     const m = this.match;
     if (m.over) { this.screen = 'final'; this.menu = null; return; }
@@ -565,7 +572,7 @@ export class Game {
       ],
       right: [
         { text: mine ? `YOUR LINE ${e.line} VS ${e.front}` : `YOUR FRONT ${e.front} VS ${e.line}`, color: C.white },
-        { text: good >= 5 ? 'YOU WIN UP FRONT' : good >= 2 ? 'SMALL EDGE UP FRONT' : good > -2 ? 'EVEN UP FRONT' : good > -5 ? 'THEY HAVE A SMALL EDGE' : 'THEY WIN UP FRONT', color: good >= 2 ? C.green : good > -2 ? C.grey : C.orange },
+        { text: good >= 5 ? 'YOU WIN UP FRONT' : good >= 2 ? 'AN EDGE UP FRONT' : good > -2 ? 'EVEN UP FRONT' : good > -5 ? 'THEY HAVE AN EDGE' : 'THEY WIN UP FRONT', color: good >= 2 ? C.green : good > -2 ? C.grey : C.orange },
       ],
     };
   }
@@ -1004,8 +1011,7 @@ export class Game {
     if (this.rosterView) { this.rosterView.render(ctx, this.view); return; }
     if (this.screen === 'career' && this.careerScreens) { this.careerScreens.render(ctx, this.view); return; }
     if (this.screen === 'title' && this.menu) {
-      drawField(ctx, this, 36, 200, false); // a field behind the title (between the end zones)
-      this.menu.render(ctx, this.view);
+      this.renderTitle(ctx, this.menu);
       return;
     }
     if (this.screen === 'intro' && this.intro) {
@@ -1065,13 +1071,33 @@ export class Game {
     this.filmMs += (performance.now() - t0 - this.filmMs) / 60;
   }
 
+  /** The title: two colleges are playing behind it. */
+  private renderTitle(ctx: CanvasRenderingContext2D, menu: Menu): void {
+    const v = this.view, dt = clamp(this.clock - this.titleAt, 0, 0.05);
+    this.titleAt = this.clock;
+    if (this.showTitleGame && !menu.showSettings) {
+      this.title ??= (() => {
+        const g = exhibitionSetup('college', 120, 0, false, () => undefined), k = g.kits!;
+        const zone = (s: Side) => ({ name: g.schools![s].name, color: zoneColor(k[s]) }), light = (['sunset', 'night', 'day'] as const)[Math.floor(Math.random() * 3)];
+        return new TitleShow({ teams: { off: g.you, def: g.opp }, kits: { off: k.you, def: k.cpu }, theme: makeTheme({ ...g.crowd!, big: true }, light, false), own: zone('you'), goal: zone('cpu') });
+      })();
+      this.title.update(dt);
+      this.film((side, field) => this.title!.draw(side, field, v, this.clock));
+    }
+    ctx.clearRect(0, -v.top, v.w, v.h + v.top + v.below);
+    menu.render(ctx, v, this.showTitleGame ? this.title?.dark ?? 1 : null);
+  }
+
+  /** Both teams' numbers for the stats card. */
+  private boxScore(): BoxScore {
+    const m = this.match, kits = this.careerGame?.kits;
+    return { names: { ...m.names }, chips: { you: kits ? [kits.you.jersey, kits.you.trim] : ['#2f7fe8', '#ffffff'], cpu: kits ? [kits.cpu.jersey, kits.cpu.trim] : ['#e2463f', '#ffd98a'] }, score: m.score, stats: m.stats };
+  }
+
   /** The halftime show: the home band and the cheer squad, then the first half's stats. Tap to go on. */
   private renderHalftime(ctx: CanvasRenderingContext2D): void {
-    const cc = this.careerGame?.crowd, kits = this.careerGame?.kits, m = this.match, home: Side = this.careerGame?.schools && cc?.homeName === this.careerGame.schools.cpu.mascot ? 'cpu' : 'you';
-    this.half ??= new Halftime({
-      band: cc?.homeName ?? 'PIXEL BOWL', colors: cc?.home ?? [C.blue, '#ffffff'], kit: kits?.[home] ?? 'blue', big: !!cc?.big, names: { ...m.names },
-      chips: { you: kits ? [kits.you.jersey, kits.you.trim] : ['#2f7fe8', '#ffffff'], cpu: kits ? [kits.cpu.jersey, kits.cpu.trim] : ['#e2463f', '#ffd98a'] }, score: m.score, stats: m.stats,
-    });
+    const cc = this.careerGame?.crowd, kits = this.careerGame?.kits, home: Side = this.careerGame?.schools && cc?.homeName === this.careerGame.schools.cpu.mascot ? 'cpu' : 'you';
+    this.half ??= new Halftime({ band: cc?.homeName ?? 'PIXEL BOWL', colors: cc?.home ?? [C.blue, '#ffffff'], kit: kits?.[home] ?? 'blue', big: !!cc?.big, ...this.boxScore() });
     const { theme, zones } = this.shot();
     this.half.render(ctx, { view: this.view, theme, left: zones.near, right: zones.far, film: (draw) => this.film(draw) }, this.clock - this.halftimeAt);
   }
@@ -1097,7 +1123,7 @@ export class Game {
     const longest = Math.max(...(['you', 'cpu'] as const).map((q) => textWidth(`${cg.schools![q].name} ${cg.schools![q].mascot}`) + textWidth(this.match.names[q])));
     const { x: x0, y: y0, w } = this.topSpot(Math.max(longest + 34, 160)), mid = x0 + w / 2;
     ctx.globalAlpha = t > 3.8 ? Math.max(0, (4.5 - t) / 0.7) : 1;
-    ctx.fillStyle = 'rgba(17,29,43,0.92)';
+    ctx.fillStyle = 'rgba(17,24,48,0.92)';
     ctx.fillRect(x0, y0, w, h);
     this.cardEnd = y0 + h;
     let y = y0 + 4;
@@ -1151,14 +1177,14 @@ export class Game {
     const v = this.view, tw = textWidth(t.text) + 10, clear = this.screen === 'huddle' ? 0 : this.edge.l + 130; // right of the score
     const card = this.careerGame?.schools && this.cardAt !== null && this.clock - this.cardAt < 4.5; // under the who's-who card
     const mid = Math.max(v.w / 2, clear + tw / 2), y = this.screen === 'huddle' ? 16 : card ? this.cardEnd + 7 : 24;
-    ctx.fillStyle = 'rgba(17,29,43,0.92)';
+    ctx.fillStyle = 'rgba(17,24,48,0.92)';
     ctx.fillRect(Math.round(mid - tw / 2), y - 3, tw, 11);
     drawText(ctx, t.text, mid, y, { align: 'center', color: t.color });
   }
 
   private renderPause(ctx: CanvasRenderingContext2D): void {
     const v = this.view, m = this.match;
-    ctx.fillStyle = 'rgba(17,29,43,0.93)';
+    ctx.fillStyle = 'rgba(17,24,48,0.93)';
     ctx.fillRect(0, 0, v.w, v.h);
     drawText(ctx, 'PAUSED', v.w / 2, v.landscape ? 10 : 60, { scale: 2, color: C.yellow, align: 'center' });
     drawText(ctx, `${m.names.you} ${m.score.you} - ${m.names.cpu} ${m.score.cpu}   ${m.periodText}`, v.w / 2, v.landscape ? 26 : 80, { align: 'center', color: C.grey });
@@ -1178,18 +1204,14 @@ export class Game {
   private hype = 0;
   private hypeClock = 0;
   /** The crowd: the home school's colours, and how loud it is (follows the play: a catch and run, a pick, a touchdown). */
-  crowd(): Crowd {
+  crowd(): { hype: number } {
     const sim = this.sim, done = sim.phase === 'done';
     const target = this.screen === 'intro' ? this.intro?.hype ?? 0 : !(this.screen === 'play' || this.screen === 'banner') ? 0
       : done && sim.touchdown ? 1 : done && sim.result === 'int' ? 0.7 : done && sim.result === 'catch' && howCaught(sim) ? 0.6 : sim.phase === 'run' ? 0.35 : sim.phase === 'air' ? 0.12 : 0;
     const dt = Math.max(0, this.clock - this.hypeClock);
     this.hypeClock = this.clock;
     this.hype += (target - this.hype) * Math.min(1, dt * (target > this.hype ? 6 : 0.8));
-    const cc = this.careerGame?.crowd;
-    return {
-      home: cc?.home ?? ['#29adff', '#1d2b53'], away: cc?.away ?? ['#ff004d', '#7e2553'], homeName: cc?.homeName ?? 'PIXEL BOWL',
-      hype: this.hype, t: this.clock, big: cc?.big,
-    };
+    return { hype: this.hype };
   }
 
   private themeOf: { cg: CareerGameSetup | null; light: Light; t: Theme } | null = null;
@@ -1198,11 +1220,7 @@ export class Game {
     const cg = this.careerGame, c = cg?.crowd, w = cg?.weather;
     const light: Light = w ? (w.night ? 'night' : 'day') : cg && !c?.big ? 'night' : this.light; // high school is Friday night
     if (this.themeOf?.cg === cg && this.themeOf.light === light) return this.themeOf.t;
-    const t: Theme = {
-      light, snow: w?.sky === 'SNOW', big: !!c?.big, logo: c?.abbr ?? (c ? c.homeName.slice(0, 1) : null),
-      home: c?.home ?? ['#2f7fe8', '#24408f'], away: c?.away ?? ['#e2463f', '#8c2230'],
-      signs: c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
-    };
+    const t = makeTheme(c, light, w?.sky === 'SNOW');
     this.themeOf = { cg, light, t };
     return t;
   }
@@ -1212,7 +1230,7 @@ export class Game {
     const kits = this.careerGame?.kits, mine = !this.attackingYours, sim = this.sim; // (whose ball it was at the snap: the match may have moved on)
     const you: TeamColor = kits?.you ?? 'blue', cpu: TeamColor = kits?.cpu ?? 'red', qb = this.cpuQb;
     const zone = (side: Side) => {
-      const k = kits?.[side], color = k ? shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3) : outfit(side === 'you' ? 'blue' : 'red').helmet;
+      const k = kits?.[side], color = k ? zoneColor(k) : outfit(side === 'you' ? 'blue' : 'red').helmet;
       return { name: this.careerGame?.schools?.[side].name ?? this.match.names[side], color };
     };
     const play = this.screen === 'play', to = play && this.drag ? this.target() : null, throwing = !!to && !this.isScramble(to);
@@ -1359,7 +1377,7 @@ export class Game {
       if (call) drawText(ctx, call, mid, ly, { align: 'center', color: C.grey });
       if (b.kind === 'kick') {
         const k = this.kickButtons;
-        ctx.fillStyle = 'rgba(17,29,43,0.9)';
+        ctx.fillStyle = 'rgba(17,24,48,0.9)';
         ctx.fillRect(k.deep.x - 6, k.deep.y - 12, k.onside.x + k.onside.w - k.deep.x + 12, 32);
         drawText(ctx, 'YOUR KICKOFF', fieldMid, k.deep.y - 9, { align: 'center', color: C.grey });
         button(ctx, k.deep, 'KICK DEEP', C.green);
@@ -1369,32 +1387,11 @@ export class Game {
   }
 
   private renderFinal(ctx: CanvasRenderingContext2D): void {
-    const v = this.view;
-    const m = this.match;
-    ctx.fillStyle = 'rgba(17,29,43,0.95)';
+    const v = this.view, m = this.match, d = m.score.you - m.score.cpu;
+    ctx.fillStyle = 'rgba(17,24,48,0.55)';
     ctx.fillRect(0, 0, v.w, v.h);
-    const mid = v.w / 2;
-    let y = v.landscape ? 14 : 70;
-    drawText(ctx, m.ot ? `FINAL - ${m.periodText}` : 'FINAL', mid, y, { scale: 2, color: C.yellow, align: 'center' });
-    y += 18;
-    drawText(ctx, `${m.names.you} ${m.score.you}  -  ${m.names.cpu} ${m.score.cpu}`, mid, y, { scale: 2, align: 'center' });
-    y += 18;
-    const res = m.score.you > m.score.cpu ? ['YOU WIN!', C.green] : m.score.you < m.score.cpu ? [`${m.names.cpu} WINS`, C.red]
-      : [this.careerGame ? 'TIED - OVERTIME' : 'TIE GAME', C.grey];
-    drawText(ctx, res[0], mid, y, { align: 'center', color: res[1] });
-    y += 16;
-    for (const side of ['you', 'cpu'] as const) {
-      const st = m.stats[side];
-      const run = ground(st), tds = st.tds + run.td;
-      const ypp = st.plays ? ((st.yards + run.yds) / st.plays).toFixed(1) : '0.0';
-      const ppt = tds ? (st.plays / tds).toFixed(1) : '-';
-      drawText(ctx, side === 'you' ? 'YOUR OFFENSE' : `${m.names.cpu} OFFENSE`, mid, y, { align: 'center', color: side === 'you' ? C.blue : C.red });
-      drawText(ctx, `${st.cmp}/${st.att}  ${st.yards} YDS  ${st.tds} TD  ${st.int} INT`, mid, y + 8, { align: 'center' });
-      drawText(ctx, `YDS/PLAY ${ypp}  PLAYS/TD ${ppt}  SACKS ${st.sacks}`, mid, y + 16, { align: 'center', color: C.grey });
-      if (run.n) { drawText(ctx, `RUSHING ${run.n} FOR ${run.yds} YDS${run.td ? ` ${run.td} TD` : ''}${st.rush && st.car ? `  (QB ${st.rush} FOR ${st.ryds ?? 0})` : ''}`, mid, y + 24, { align: 'center', color: C.grey }); y += 8; }
-      y += 28;
-    }
-    if (Math.floor(this.clock * 2) % 2 === 0) drawText(ctx, this.inCareer ? 'TAP TO CONTINUE' : 'TAP FOR A NEW GAME', mid, y + 4, { align: 'center', color: C.yellow });
+    const [head, color] = d > 0 ? ['YOU WIN!', C.green] : d < 0 ? [`${this.careerGame?.schools?.cpu.name ?? m.names.cpu} WIN${this.careerGame?.schools ? '' : 'S'}`, C.red] : [this.careerGame ? 'TIED - OVERTIME' : 'TIE GAME', C.grey];
+    statsCard(ctx, v, this.boxScore(), Math.round(v.w / 2 - 94), m.ot ? `FINAL - ${m.periodText}` : 'FINAL', this.inCareer ? 'TAP TO CONTINUE' : 'TAP FOR A NEW GAME', this.clock, { text: head, color });
   }
 }
 
@@ -1403,114 +1400,4 @@ function flipSpot(t: string): string {
   return t.startsWith('OWN') ? t.replace('OWN', 'CPU') : t.startsWith('OPP') ? t.replace('OPP', 'YOUR') : t;
 }
 
-function button(ctx: CanvasRenderingContext2D, b: Rect, label: string, color: string): void {
-  ctx.fillStyle = 'rgba(17,29,43,0.8)';
-  ctx.fillRect(b.x, b.y, b.w, b.h);
-  ctx.fillStyle = color;
-  ctx.fillRect(b.x, b.y, b.w, 1); ctx.fillRect(b.x, b.y + b.h - 1, b.w, 1);
-  ctx.fillRect(b.x, b.y, 1, b.h); ctx.fillRect(b.x + b.w - 1, b.y, 1, b.h);
-  drawText(ctx, label, b.x + b.w / 2, b.y + Math.floor((b.h - 5) / 2), { align: 'center', color });
-}
 
-/**
- * Draws the visible part of a real 100-yard field. ballOn is the line of
- * scrimmage (yards from the offense's goal line), which sits at world y LOS_Y.
- * attackingYours: the CPU has the ball, so the end zone at the top is yours.
- */
-let grassPattern: CanvasPattern | null = null;
-
-function drawField(ctx: CanvasRenderingContext2D, g: Game, ballOn: number, lineToGain: number, attackingYours: boolean, lines = true): void {
-  const v = g.view;
-  const yOf = (yard: number) => Math.round(g.sy(LOS_Y - (yard - ballOn) * YD));
-  const left = Math.round(g.sx(FIELD_LEFT)), right = Math.round(g.sx(FIELD_RIGHT));
-  const fw = right - left;
-  const kits = g.careerGame?.kits; // career games: the end zones in the schools' colours
-  const zone = (k: Kit) => shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.45);
-  const yourZone = kits ? zone(kits.you) : C.navy, cpuZone = kits ? zone(kits.cpu) : '#7e2553';
-  ctx.fillStyle = g.careerGame?.weather?.night ? '#06301c' : '#0a5c36'; // night games: the lights are on the field
-  ctx.fillRect(0, 0, v.w, v.h);
-
-  // 5-yard mowing stripes and end zones
-  for (let yard = -10; yard < 110; yard += 5) {
-    const top = yOf(yard + 5), bottom = yOf(yard);
-    if (bottom < 0 || top > v.h) continue;
-    if (yard < 0) ctx.fillStyle = attackingYours ? cpuZone : yourZone;
-    else if (yard >= 100) ctx.fillStyle = attackingYours ? yourZone : cpuZone;
-    else ctx.fillStyle = Math.floor(yard / 5) % 2 ? '#00873f' : '#00954a';
-    ctx.fillRect(left, top, fw, bottom - top);
-  }
-  // HD grass: a fine texture over the stripes, anchored to the field so it scrolls with it
-  grassPattern ??= ctx.createPattern(grassTile(), 'repeat');
-  if (grassPattern) {
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const t = grassTile();
-    grassPattern.setTransform(new DOMMatrix([1, 0, 0, 1, 0, ((yOf(0) * HD) % t.height + t.height) % t.height]));
-    ctx.fillStyle = grassPattern;
-    ctx.fillRect(0, 0, v.w * HD, v.h * HD);
-    ctx.restore();
-  }
-  // the stadium: stands behind each end line, the wall pads along the sidelines (portrait)
-  const crowd = g.crowd();
-  const far = yOf(110), near = yOf(-10);
-  if (far > 0) drawEndStands(ctx, crowd, far, -1, v.w, v.h, v.s);
-  if (near < v.h) drawEndStands(ctx, crowd, near, 1, v.w, v.h, v.s);
-  if (!v.landscape) {
-    const top = Math.max(0, far - Math.round(4 * YD)), bot = Math.min(v.h, near + Math.round(4 * YD));
-    ctx.fillStyle = '#1d2b53'; // the low wall along each sideline, with a stripe in the home colour
-    ctx.fillRect(0, top, 2, bot - top);
-    ctx.fillRect(v.w - 2, top, 2, bot - top);
-    ctx.fillStyle = padColor(crowd);
-    ctx.fillRect(2 - 1 / HD, top, 1 / HD, bot - top);
-    ctx.fillRect(v.w - 2, top, 1 / HD, bot - top);
-  }
-  const ez = yOf(105);
-  if (ez > -10 && ez < v.h + 10) {
-    const full = g.careerGame?.schools?.[attackingYours ? 'you' : 'cpu'].name; // career games: the school's name, like a real end zone
-    const label = full ?? (attackingYours ? g.match.names.you : g.match.names.cpu);
-    const sc = textWidth(label, 2) <= fw - 8 ? 2 : 1;
-    drawText(ctx, label, g.sx(W / 2), ez - (sc === 2 ? 5 : 2), { scale: sc, color: full ? C.white : attackingYours ? C.blue : C.pink, align: 'center' });
-  }
-
-  // yard lines, numbers, hash marks
-  ctx.fillStyle = C.white;
-  for (let yard = 0; yard <= 100; yard += 5) {
-    const y = yOf(yard);
-    if (y < -8 || y > v.h + 8) continue;
-    ctx.fillRect(left, y, fw, yard % 50 === 0 ? 2 : 1); // goal lines and midfield are thicker
-    if (yard % 10 === 0 && yard > 0 && yard < 100) {
-      const label = String(yard <= 50 ? yard : 100 - yard);
-      const tw = textWidth(label);
-      for (const x of [left + Math.round(12 * v.s), right - Math.round(12 * v.s) - tw]) {
-        ctx.fillStyle = Math.floor(yard / 5) % 2 ? '#00873f' : '#00954a';
-        ctx.fillRect(x - 1, y - 3, tw + 2, 7); // gap in the line behind the number
-        drawText(ctx, label, x, y - 2, { color: C.white });
-      }
-      ctx.fillStyle = C.white;
-    }
-  }
-  const hashL = Math.round(g.sx(fx(-HASH_YD))) - 1, hashR = Math.round(g.sx(fx(HASH_YD)));
-  for (let yard = 1; yard < 100; yard++) {
-    if (yard % 5 === 0) continue;
-    const y = yOf(yard);
-    if (y < 0 || y > v.h) continue;
-    ctx.fillRect(hashL, y, 2, 1);
-    ctx.fillRect(hashR, y, 2, 1);
-    ctx.fillRect(left, y, 1, 1);
-    ctx.fillRect(right - 1, y, 1, 1);
-  }
-  { // sidelines, end line to end line
-    const top = Math.max(0, yOf(110)), bot = Math.min(v.h, yOf(-10) + 1);
-    if (bot > top) { ctx.fillRect(left - 1, top, 1, bot - top); ctx.fillRect(right, top, 1, bot - top); }
-  }
-
-  // line of scrimmage (blue) and line to gain (yellow)
-  ctx.fillStyle = C.blue;
-  if (lines) ctx.fillRect(left, yOf(ballOn), fw, 1);
-  if (lines && lineToGain < 100) {
-    ctx.fillStyle = C.yellow;
-    ctx.fillRect(left, yOf(lineToGain), fw, 1);
-  }
-  // goalposts on the end lines
-  for (const y of [yOf(110), yOf(-10)]) if (y > -40 && y < v.h + 10) drawGoalpost(ctx, g.sx(CX), y, v.s);
-}

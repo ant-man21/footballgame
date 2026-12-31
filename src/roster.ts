@@ -3,24 +3,15 @@
 import { C } from './config';
 import { drawText } from './font';
 import { type Player, type Pos, type RatingKey, type Roster, teamOvr } from './ratings';
+import { button, hit, screenBg, tab } from './ui/kit';
 import type { Vec } from './util';
 import type { View } from './view';
-
-type Rect = { x: number; y: number; w: number; h: number };
-const hit = (r: Rect, p: Vec) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 
 const KEY_RATINGS: Record<Pos, RatingKey[]> = {
   QB: ['acc', 'arm', 'dec'], WR: ['spd', 'hnd', 'rte'], TE: ['hnd', 'blk', 'rte'], RB: ['spd', 'elu', 'hnd'],
   OL: ['blk'], DL: ['rsh', 'tkl', 'spd'], LB: ['tkl', 'cov', 'spd'], CB: ['cov', 'spd', 'bsk'], S: ['cov', 'tkl', 'bsk'], NB: ['cov', 'spd', 'bsk'],
 };
 const OFFENSE_POS: Pos[] = ['QB', 'WR', 'TE', 'RB', 'OL'];
-
-function box(ctx: CanvasRenderingContext2D, r: Rect, fill: string, border: string): void {
-  ctx.fillStyle = border;
-  ctx.fillRect(r.x, r.y, r.w, r.h);
-  ctx.fillStyle = fill;
-  ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-}
 
 const ovrColor = (v: number) => (v >= 85 ? C.green : v >= 78 ? C.yellow : v >= 70 ? C.white : C.grey);
 
@@ -54,19 +45,14 @@ export class RosterView {
   }
 
   render(ctx: CanvasRenderingContext2D, v: View): void {
-    ctx.fillStyle = 'rgba(17,29,43,0.97)';
-    ctx.fillRect(0, 0, v.w, v.h);
+    screenBg(ctx, v);
     drawText(ctx, 'YOUR TEAM', v.w / 2, v.landscape ? 2 : 8, { scale: 2, color: C.blue, shadow: C.navy, align: 'center' });
     const sub = `OVR ${teamOvr(this.team)}` + (this.opponent ? `   VS ${this.opponent.name.length <= 10 ? this.opponent.name : 'OPP'} ${teamOvr(this.opponent)}` : '');
     if (v.landscape) drawText(ctx, sub, v.w - 6, 5, { align: 'right', color: C.grey }); // beside the title
     else drawText(ctx, sub, v.w / 2, 24, { align: 'center', color: C.grey });
 
     const { tabs, back, fresh, listY } = this.layout(v);
-    for (const t of tabs) {
-      const on = t.id === this.tab;
-      box(ctx, t.r, on ? C.yellow : C.ink, on ? C.yellow : C.grey);
-      drawText(ctx, t.id.toUpperCase(), t.r.x + t.r.w / 2, t.r.y + 4, { align: 'center', color: on ? C.ink : C.grey });
-    }
+    for (const t of tabs) tab(ctx, t.r, t.id.toUpperCase(), t.id === this.tab);
 
     const players = this.team.players.filter((p) => OFFENSE_POS.includes(p.pos) === (this.tab === 'offense'));
     const rowH = v.landscape ? 9 : 11;
@@ -74,12 +60,8 @@ export class RosterView {
     players.forEach((p, i) => this.row(ctx, p, x0, listY + i * rowH));
     drawText(ctx, 'OVR', x0 + 60, listY - 8, { color: C.darkGrey });
 
-    box(ctx, back, C.ink, C.white);
-    drawText(ctx, 'BACK', back.x + back.w / 2, back.y + 5, { align: 'center' });
-    if (this.canReroll) {
-      box(ctx, fresh, C.ink, this.confirmNew ? C.orange : C.grey);
-      drawText(ctx, this.confirmNew ? 'SURE?' : 'NEW TEAM', fresh.x + fresh.w / 2, fresh.y + 5, { align: 'center', color: this.confirmNew ? C.orange : C.grey });
-    }
+    button(ctx, back, 'BACK');
+    if (this.canReroll) button(ctx, fresh, this.confirmNew ? 'SURE?' : 'NEW TEAM', this.confirmNew ? C.orange : C.grey);
   }
 
   private row(ctx: CanvasRenderingContext2D, p: Player, x: number, y: number): void {

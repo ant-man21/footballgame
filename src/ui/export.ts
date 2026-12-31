@@ -27,7 +27,7 @@ export async function copyText(text: string): Promise<boolean> {
 
 function showBox(text: string): void {
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'position:fixed;inset:0;background:rgba(17,29,43,0.96);display:flex;flex-direction:column;'
+  wrap.style.cssText = 'position:fixed;inset:0;background:rgba(20,26,53,0.97);display:flex;flex-direction:column;'
     + 'padding:16px;gap:10px;z-index:10;font:14px monospace;color:#fff1e8';
   const msg = document.createElement('div');
   msg.textContent = 'Select all of this text, copy it, and paste it in your chat.';
@@ -37,7 +37,7 @@ function showBox(text: string): void {
   ta.style.cssText = 'flex:1;width:100%;font:11px monospace;background:#1d2b53;color:#fff1e8;border:1px solid #c2c3c7';
   const done = document.createElement('button');
   done.textContent = 'DONE';
-  done.style.cssText = 'padding:10px;font:16px monospace;background:#111d2b;color:#00e436;border:1px solid #00e436';
+  done.style.cssText = 'padding:10px;font:16px monospace;background:#4fd672;color:#141a35;border:0';
   done.onclick = () => wrap.remove();
   wrap.append(msg, ta, done);
   document.body.append(wrap);
