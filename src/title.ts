@@ -3,7 +3,7 @@
 import type { Theme } from './arena';
 import type { PlayLine } from './career/quicksim';
 import { C } from './config';
-import { type Acting, Clip, type Teams } from './highlights';
+import { type Acting, Clip, PACE, type Teams } from './highlights';
 import type { Shot } from './stage';
 import type { Sideline, Zone } from './sideline';
 import type { TeamColor } from './sprites';
@@ -65,7 +65,7 @@ export class TitleShow {
     side.closer = v.landscape ? 1 : 1.25;
     if (this.fresh) { this.fresh = false; side.cut(a.sim); }
     const { line } = a, shot: Shot = {
-      clock, still: false, sim: a.sim, players: true, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, offKit: kits.off, defKit: kits.def, theme,
+      clock: clock * PACE, still: false, sim: a.sim, players: true, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, offKit: kits.off, defKit: kits.def, theme,
       zones: { far: goal, near: own }, hype: a.done ? (line.td ? 0.8 : 0.45) : a.secs > 0.8 ? 0.35 : 0.12, windup: !!a.qb?.windup, aim: null, eyes: null, party: false,
     };
     side.draw(field, shot);

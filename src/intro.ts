@@ -1,4 +1,4 @@
-// The pregame show (about 11 seconds, tap to skip), from beside the field: the camera flies in over the stadium and
+// The pregame show (about 14 seconds, tap to skip), from beside the field: the camera flies in over the stadium and
 // down to the sideline with the matchup up; the home team bursts through its banner and runs right at you (smoke,
 // flames, fireworks, the band and the cheer squad); then the coin toss at midfield, and who gets the ball.
 import type { Theme } from './arena';
@@ -36,9 +36,9 @@ export interface IntroHost {
   film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void): void;
 }
 
-const FLY_END = 3.5, RUN_END = 7.7, TOSS_END = 11.6, WIPE = 0.26; // the timeline (seconds)
+const FLY_END = 4.6, RUN_END = 10, TOSS_END = 14.4, WIPE = 0.26; // the timeline (seconds)
 export const INTRO_LENGTH = TOSS_END;
-const MID = 50, ARCH_F = SIDE + 4.6, BANNER_F = SIDE - 2.5, SPEED = 11, RUNNERS = 13; // yards along the field, away from the middle; yards a second
+const MID = 50, ARCH_F = SIDE + 4.6, BANNER_F = SIDE - 2.5, SPEED = 7.5, RUNNERS = 13; // yards along the field, away from the middle; yards a second
 
 const REF: Outfit = { jersey: '#fbf8ef', trim: '#fbf8ef', helmet: '#fbf8ef', stripe: '#fbf8ef', pants: '#2a2a3c', sock: '#2a2a3c', num: '#23233a', shoe: '#23233a' };
 const plain = (l: Look): Look => ({ ...l, num: null, gloves: null, sleeve: 0, big: false });
@@ -60,7 +60,8 @@ interface Bit { x: number; f: number; z: number; vx: number; vf: number; vz: num
 /** Cameras going off in the stands. */
 export function flashes(g: Px, v: Sideline, n: number): void {
   const wall = v.spotAt(50, SIDE + 6.6, 1.5).y, u = Math.max(2, v.ink * 2);
-  for (let i = 0; i < n; i++) if (Math.random() < 0.5) { const x = Math.round(Math.random() * g.w), y = Math.round(Math.random() * wall) - 6; g.rect(x - u, y, u * 3, u, pack('#ffffff')); g.rect(x, y - u, u, u * 3, pack('#ffffff')); }
+  const now = Math.floor(v.time * 13), dice = (k: number) => { const s = Math.sin(now * 12.9898 + k * 78.233) * 43758.5453; return s - Math.floor(s); }; // (each one stays for a moment, however fast the screen is)
+  for (let i = 0; i < n; i++) if (dice(i) < 0.5) { const x = Math.round(dice(i + 20) * g.w), y = Math.round(dice(i + 40) * wall) - 6; g.rect(x - u, y, u * 3, u, pack('#ffffff')); g.rect(x, y - u, u, u * 3, pack('#ffffff')); }
 }
 
 export class Intro {
@@ -96,7 +97,7 @@ export class Intro {
       const x = MID + (Math.random() < 0.5 ? -1 : 1) * (7 + Math.random() * 13), z = 5 + Math.random() * 2.5, c = [own[0], own[1], '#fff1e8', '#ffd83d'].map((q) => pack(shade(q, 0.25)));
       for (let i = 0; i < 40; i++) { const a = (i / 40) * Math.PI * 2, v = (i & 1 ? 8 : 5.4) + Math.random() * 1.6; this.bits.push({ x, f: SIDE + 8, z, vx: Math.cos(a) * v, vf: 0, vz: Math.sin(a) * v + 1.5, life: 1, color: c[i % 4], size: 0.34, fire: true }); }
     }
-    if (t > this.nextPuff && t < FLY_END + 2.4) { // smoke out of the tunnel
+    if (t > this.nextPuff && t < FLY_END + 3) { // smoke out of the tunnel
       this.nextPuff = t + 0.06;
       const side = Math.random() < 0.5 ? -1 : 1;
       this.puffs.push({ x: MID + side * (2 + Math.random() * 2.4), f: ARCH_F - 1 - Math.random(), z: 0.4, r: 0.45, life: 1 });
@@ -107,7 +108,7 @@ export class Intro {
       this.torn = t;
       for (let i = 0; i < 46; i++) this.bits.push({ x: MID + (Math.random() - 0.5) * 8, f: BANNER_F - 0.4, z: 0.6 + Math.random() * 3.4, vx: (Math.random() - 0.5) * 11, vf: -2 - Math.random() * 6, vz: 1 + Math.random() * 5, life: 1.5, color: pack(i % 3 ? own[0] : i % 2 ? own[1] : '#fbf8ef'), size: 0.3 + Math.random() * 0.25 });
     }
-    for (const b of this.bits) { b.x += b.vx * dt; b.f += b.vf * dt; b.z = Math.max(0, b.z + b.vz * dt); b.vz -= (b.fire ? 5 : 9) * dt; const k = b.fire ? 0.965 : 0.94; b.vx *= k; b.vf *= k; if (b.fire) b.vz *= 0.97; b.life -= dt * (b.fire ? 0.85 : 0.6); }
+    for (const b of this.bits) { b.x += b.vx * dt; b.f += b.vf * dt; b.z = Math.max(0, b.z + b.vz * dt); b.vz -= (b.fire ? 5 : 9) * dt; const k = (b.fire ? 0.965 : 0.94) ** (dt * 60); b.vx *= k; b.vf *= k; if (b.fire) b.vz *= 0.97 ** (dt * 60); b.life -= dt * (b.fire ? 0.85 : 0.6); }
     this.bits = this.bits.filter((b) => b.life > 0);
   }
 
@@ -125,7 +126,7 @@ export class Intro {
     ctx.clearRect(0, 0, v.w, v.h);
     host.film((side, field) => (t < FLY_END ? this.fly(side, field, host) : t < RUN_END ? this.runOut(side, field, host) : this.toss(side, field, host)));
     if (t < FLY_END) this.matchup(ctx, v);
-    else if (t < RUN_END) { if (t > FLY_END + 1.3) lowerThird(ctx, v, `HERE COME THE ${this.info.mascots[home]}`, '', colors[home][0], C.white, t - FLY_END - 1.3); }
+    else if (t < RUN_END) { if (t > FLY_END + 1.6) lowerThird(ctx, v, `HERE COME THE ${this.info.mascots[home]}`, '', colors[home][0], C.white, t - FLY_END - 1.6); }
     else this.tossResult(ctx, v);
     for (const [cut, color] of [[FLY_END, colors[home][0]], [RUN_END, colors[home][0]]] as const) {
       if (t > cut - WIPE && t < cut) wipe(ctx, v, color, (t - cut + WIPE) / WIPE, false);
@@ -141,7 +142,7 @@ export class Intro {
     const k = clamp(this.t / (FLY_END - 0.35), 0, 1), e = k * k * (3 - 2 * k), { home } = this.info, away: Side = home === 'you' ? 'cpu' : 'you', people: Extra[] = [];
     for (let i = 0; i < 16; i++) { // the home team on the right half, the visitors on the left; every third man jogs across
       const own = i >= 8, n = i % 8, jog = n % 3 === 2, dir = n & 1 ? 1 : -1, x0 = (own ? 57 : 24) + (n % 4) * 5.4, f = -7 + (n >> 2) * 11 + (n % 3) * 2;
-      people.push({ look: this.squad(own ? home : away, i), x: x0 + (jog ? dir * this.t * 4.2 : 0), f, yaw: jog ? (dir * Math.PI) / 2 : Math.PI + (n % 4 - 1.5) * 0.7, pose: jog ? 'run' : (['idle', 'hips', 'split', 'ready'] as const)[(n + i) % 4] });
+      people.push({ look: this.squad(own ? home : away, i), x: x0 + (jog ? dir * this.t * 3.4 : 0), f, speed: 3.4, yaw: jog ? (dir * Math.PI) / 2 : Math.PI + (n % 4 - 1.5) * 0.7, pose: jog ? 'run' : (['idle', 'hips', 'split', 'ready'] as const)[(n + i) % 4] });
     }
     side.scene(field, { ...this.set(host), shot: 1, cam: { x: lerp(62, MID, e), f: lerp(6, -5, e), zoom: lerp(1, 1.08, e), up: 1.3 * (1 - e) }, people, over: (g, v) => flashes(g, v, 3) });
   }
@@ -163,9 +164,9 @@ export class Intro {
       const s = i & 1 ? 1 : -1, n = i >> 1, step = Math.floor(this.t * 4 + i * 0) & 1;
       people.push({ look: this.crew(100 + i, () => bandsman(i, kit, own)), x: MID + s * (8.6 + (n % 5) * 2.5 + (n >= 5 ? 1.2 : 0)), f: SIDE + (n >= 5 ? 4.6 : 2.4), z: step === (n & 1) ? 0.12 : 0, yaw: Math.PI - s * 0.15, pose: 'horn' });
     }
-    const e = swoosh(since / 3.4);
+    const e = swoosh(since / 4.6);
     side.scene(field, {
-      ...this.set(host), shot: 2, cam: { x: MID, f: lerp(21, 2, e), zoom: lerp(1.6, 1.1, e) }, people,
+      ...this.set(host), shot: 2, cam: { x: MID, f: lerp(17, 2, e), zoom: lerp(1.3, 1.08, e) }, people,
       props: [[ARCH_F + 0.5, (g, v) => this.arch(g, v)], [BANNER_F, (g, v) => this.banner(g, v)], [ARCH_F - 0.6, (g, v) => this.flames(g, v)]],
       over: (g, v) => this.sparks(g, v),
     });
@@ -204,7 +205,7 @@ export class Intro {
       const q = v.spotAt(p.x, p.f, p.z), r = p.r * q.k, h = Math.round(r * 0.8), c = pack('#e8ecf4');
       for (let j = -h; j <= h; j++) { const w = Math.round(r * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); g.mix(Math.round(q.x) - w, Math.round(q.y) + j, w * 2, 1, c, 0.24 * p.life); }
     }
-    const t = this.t - FLY_END; if (t < 0.25 || t > 2.6) return;
+    const t = this.t - FLY_END; if (t < 0.25 || t > 3.3) return;
     for (const s of [-1, 1]) for (const [k, x] of [[0, 6.6], [1, 12.6]] as const) {
       const on = clamp(Math.sin((t - 0.25 - k * 0.3) * 4.4) * 3, 0, 1); if (on <= 0) continue;
       for (const [c, w, h] of [['#ff7a2e', 0.62, 5.4], ['#ffb52e', 0.42, 4.2], ['#fff1b8', 0.22, 2.6]] as const) {
@@ -234,7 +235,7 @@ export class Intro {
     });
     const look = clamp(up / 0.4, 0, 1) * (1 - clamp((f - 0.7) / 0.3, 0, 1));
     side.scene(field, {
-      ...this.set(host), shot: 3, cam: { x: MID + Math.sin(t * 0.5) * 0.5, f: lerp(3, 2.6, swoosh(t / 3)) + look * 1.2, zoom: lerp(1.75, 1.95, swoosh(t / 3)) }, people,
+      ...this.set(host), shot: 3, cam: { x: MID + Math.sin(t * 0.5) * 0.5, f: lerp(3, 2.6, swoosh(t / 3)) + look * 1.2, zoom: lerp(1.5, 1.66, swoosh(t / 3)) }, people,
       over: (g, v) => {
         if (up <= 0) return;
         const z = f < 1 ? 1.4 * (1 - f) + Math.sin(f * Math.PI) * 3.4 : 0.05, p = v.spotAt(MID, 0.2, z), flip = f < 1 ? Math.abs(Math.cos(up * 21)) : 0.4, r = 0.3 * p.k, h = Math.max(1, r * flip), gold = Math.cos(up * 21) > 0 || f >= 1 ? ['#ffd83d', '#fff1b8'] : ['#d99a1e', '#ffd83d'];

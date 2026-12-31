@@ -18,6 +18,7 @@ import type { Light, Theme } from './arena';
 import { INK, outfit } from './body';
 import { PlayLog } from './playlog';
 import { copyText } from './ui/export';
+import { PACE } from './highlights';
 import { DriveShow } from './driveshow';
 import { TitleShow } from './title';
 import { type BoxScore, Halftime, statsCard } from './halftime';
@@ -1056,7 +1057,7 @@ export class Game {
       side.way = -1; // (your end zone is the one on the left)
       if (sim && this.driveSim !== sim) { this.driveSim = sim; side.cut(sim); }
       side.draw(field, {
-        ...base, sim: sim ?? this.sim, players: !!sim, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, still: this.paused, windup: !!a?.qb?.windup, aim: null, eyes: null, party: false,
+        ...base, clock: this.clock * PACE, sim: sim ?? this.sim, players: !!sim, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, still: this.paused, windup: !!a?.qb?.windup, aim: null, eyes: null, party: false,
         hype: a?.done ? (line.td ? 0.75 : 0.5) : a && a.secs > 0.8 ? 0.35 : 0.12,
       });
     }, sim !== this.driveSim);

@@ -132,7 +132,7 @@ export class Stage {
     if (w === this.W && h === this.H && this.f) return;
     this.W = w; this.H = h;
     const long = Math.max(w, h * 0.72); // (an upright picture: closer, and taller)
-    this.f = (long / this.lens.wide) * this.lens.back;
+    this.f = long * this.focal;
     this.fine = long / 640;
     this.img = new ImageData(w, h);
     this.scr = new Px(w, h, new Uint32Array(this.img.data.buffer));
@@ -140,6 +140,8 @@ export class Stage {
   }
 
   // ---------- the camera ----------
+  /** How much the lens magnifies: always from where the camera normally stands, wherever it is right now. */
+  protected get focal(): number { return this.lens.back / this.lens.wide; }
   // seen from behind, right on the picture is right on the field and away is downfield; the sideline camera (sideline.ts) turns that round
   protected right(u: number, _d: number): number { return u; }
   protected away(_u: number, d: number): number { return d; }

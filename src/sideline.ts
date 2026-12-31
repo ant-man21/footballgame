@@ -2,7 +2,7 @@
 // (docs/concept). It's for watching, not for playing: the opposition's drive, the pregame show, halftime and the
 // title. The players, their moves, the ball and the stadium are the stage's own; only the way you look at them changes.
 import { AIR, SIDE, SIDE_F, SIDE_X0, type SideField, type Theme, paintSide } from './arena';
-import { type Bones, type Hold, type Look, POSES, type PoseName, drawBody, lookOf, running } from './body';
+import { type Bones, type Hold, type Look, POSES, type PoseName, drawBody, effort, lookOf, running, turnOver } from './body';
 import { YD } from './config';
 import { Px, pack, shade } from './px';
 import type { Sim } from './sim';
@@ -11,10 +11,12 @@ import { type Shot, Stage } from './stage';
 import { clamp, lerp } from './util';
 
 const TALL = 2.9 / 80, WALL = SIDE + 6.6, NEAR = -SIDE - 5, INK = pack('#23233a'), WHITE = pack('#fbf8ef');
-const R = Math.round;
+const R = Math.round, MARCH = 0.25; // how high a marching band lifts its feet
+/** How far a marching band gets while its step turns so many radians (yards). */
+export const marched = (phase: number): number => phase / turnOver(MARCH, TALL);
 export interface Zone { name: string; color: string }
 
-/** Somebody in a scene (not a play): where he stands (x yards along the field from the left goal line, f yards away from the middle), and what he does (march: the phase of a slow step, the same for everybody). */
+/** Somebody in a scene (not a play): where he stands (x yards along the field from the left goal line, f yards away from the middle), and what he does (speed: yards a second, so his feet don't slide; march: the phase of a slow step, the same for everybody). */
 export interface Extra { look: Look; x: number; f: number; z?: number; yaw: number; pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; ball?: Hold; speed?: number; big?: number; march?: number }
 /** A picture that isn't a play. */
 export interface Scene {
@@ -45,13 +47,14 @@ export class Sideline extends Stage {
   private grassKey = '';
   private shotAt = -1;
   private x0 = 0; // the yard (from the left goal line) where the line of scrimmage is
-  private who2 = new Map<string, { b: Bones; run: number; c: Px; k: number; yaw: number; age: number; look: string }>();
+  private who2 = new Map<string, { b: Bones; c: Px; k: number; yaw: number; age: number; look: string }>();
 
   constructor(private main: Stage) {
     super();
     this.lens = { ...BESIDE };
   }
 
+  protected get focal(): number { return BESIDE.back / BESIDE.wide; } // (it may be high over the stadium when the phone is turned)
   protected right(_u: number, d: number): number { return this.way * d; }
   protected away(u: number, _d: number): number { return -this.way * u; }
   protected place(r: number, f: number): [number, number] { return [-this.way * f, this.way * r]; }
@@ -114,6 +117,7 @@ export class Sideline extends Stage {
     }
   }
 
+  get time(): number { return this.clock; }
   /** How wide the ink line is, in dots. */
   get ink(): number { return this.o(1); }
 
@@ -145,9 +149,8 @@ export class Sideline extends Stage {
     const at = this.spotAt(p.x, p.f), k = Math.min(3, at.k * TALL * (p.big ?? 1));
     if (at.x < -60 * this.fine || at.x > this.W + 60 * this.fine) return;
     let m = this.who2.get(id);
-    if (!m) this.who2.set(id, (m = { b: p.pose === 'run' ? running(0, 0.8, p.arms ?? '', 0) : [...POSES[p.pose]], run: id.length * 1.3 + (parseInt(id.slice(1), 10) || 0) * 1.7, c: Object.assign(new Px(248, 220), { ox: 124, oy: 170 }), k: 0, yaw: 0, age: this.who2.size % 5, look: '' }));
-    m.run += (p.speed ?? 0) / 60;
-    const seed = (parseInt(id.slice(1), 10) || 0) * 1.9, goal = p.pose === 'run' ? running(p.march ?? this.clock * 9.5 + seed, p.march === undefined ? 0.9 : 0.15, p.arms ?? '', 0) : POSES[p.pose];
+    if (!m) this.who2.set(id, (m = { b: p.pose === 'run' ? running(0, 0.8, p.arms ?? '', 0) : [...POSES[p.pose]], c: Object.assign(new Px(248, 220), { ox: 124, oy: 170 }), k: 0, yaw: 0, age: this.who2.size % 5, look: '' }));
+    const seed = (parseInt(id.slice(1), 10) || 0) * 1.9, hard = p.march === undefined ? effort(p.speed ?? 8) : MARCH, goal = p.pose === 'run' ? running(p.march ?? this.clock * (p.speed ?? 8) * turnOver(hard, TALL) + seed, hard, p.arms ?? '', 0) : POSES[p.pose];
     const live = p.pose !== 'run';
     for (let n = 0; n < 20; n++) m.b[n] = n === 14 || n === 15 ? goal[n] : lerp(m.b[n], goal[n] + (live && !n ? Math.sin(this.clock * 3.2 + seed) * 0.8 : 0) + (p.pose === 'cheer' && (n === 4 || n === 6) ? Math.sin(this.clock * 9 + seed) * 2 : 0), 0.4);
     if (k > 1.5 && m.c.w < 400) { m.c = Object.assign(new Px(500, 440), { ox: 250, oy: 340 }); m.k = 0; } // (a close-up)

@@ -16,7 +16,9 @@ export interface Teams { off: Roster; def: Roster }
 /** A play that can be run again and again and always goes the same way. */
 interface Take { seed: number; play: Play; mirror: boolean; ballX: number; script: NonNullable<Sim['script']> | null; off: number }
 
-const FRAME = 1 / 60, LONGEST = 9; // seconds a play may take
+/** Plays you watch go at the speed of real football: from beside the field, up close, the game's own pace is a blur. */
+export const PACE = 1 / TIME_SCALE;
+const FRAME = 1 / 60, LONGEST = 12; // seconds a play may take
 const real = Math.random;
 /** Runs f with the dice loaded: every random number in it comes from rng. */
 function loaded<T>(rng: Rng, f: () => T): T { Math.random = () => rng.next(); try { return f(); } finally { Math.random = real; } }
@@ -42,7 +44,7 @@ export class Acting {
   /** It's about to be caught (or not), on a play that's worth a closer look. */
   get slow(): boolean { const b = this.sim.ball; return this.sim.phase === 'air' && !!b && (b.dur - b.t) / TIME_SCALE < 0.4 && (this.line.td || this.line.kind === 'int' || this.line.yards >= 20); }
   step(): void {
-    const { sim } = this, dt = this.slow ? FRAME / 2 : FRAME;
+    const { sim } = this, dt = this.slow ? (FRAME * PACE) / 2 : FRAME * PACE;
     this.secs += FRAME;
     const c = sim.carrier, far = this.take.script?.yards ?? 0;
     if (far >= 14 && c && sim.phase === 'run') {

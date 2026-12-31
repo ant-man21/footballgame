@@ -14,7 +14,7 @@ const { chromium } = require('playwright');
         const c = new H.Clip(line, teams, 0), t0 = performance.now(); while (!c.ready) c.work(50);
         const ms = performance.now() - t0; shown++; const key = line.kind + (line.td ? ' TD' : line.yards >= 20 ? ' 20+' : ''); const r = (R[key] ??= { n: 0, ms: [], tries: [], off: [], none: 0, same: 0, secs: [] }); r.n++; r.ms.push(ms); r.tries.push(c.tries);
         if (!c.take) { r.none++; bad.push(`${line.kind} ${line.yards.toFixed(1)} td ${line.td} from ${line.ballOn}`); continue; }
-        r.off.push(c.take.off); const a = c.play(); a.snap(); while (!a.done && a.secs < 12) a.step(); r.secs.push(a.secs);
+        r.off.push(c.take.off); const a = c.play(); a.snap(); while (!a.done && a.secs < 16) a.step(); r.secs.push(a.secs);
         if (a.sim.result === line.kind && a.sim.touchdown === line.td && (line.kind === 'inc' || line.td || Math.abs(a.yards - line.yards) <= c.take.off + 0.81)) r.same++;
       }
     }

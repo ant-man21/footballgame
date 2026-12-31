@@ -48,13 +48,25 @@ function keepUp(work: number): void {
 
 /** The picture is turned a quarter: a game on a phone held upright. */
 let turned = false;
+/** The screen as it was measured last, and until when the picture is dark because the phone is being turned. */
+let iw = 0, ih = 0, dark = 0;
+
+/**
+ * How big the screen is. (Safari zooms the page out for a moment when something is wider than the screen, as when the
+ * phone is turned, and then says the screen is that big: count it at the page's real size.)
+ */
+function measure(): { w: number; h: number } {
+  const v = window.visualViewport, z = v?.scale ?? 1;
+  return v && Math.abs(z - 1) > 0.01 ? { w: Math.round(v.width * z), h: Math.round(v.height * z) } : { w: window.innerWidth, h: window.innerHeight };
+}
 
 /**
  * Menus and the career follow the phone, upright or sideways. A game is always sideways: on a phone held
  * upright the picture is turned, so turning the phone fills the screen even with its rotation locked.
  */
 function fit(): void {
-  const iw = window.innerWidth, ih = window.innerHeight;
+  ({ w: iw, h: ih } = measure());
+  if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
   turned = game.sideways && ih > iw && navigator.maxTouchPoints > 0;
   const w = turned ? ih : iw, h = turned ? iw : ih, pad = getComputedStyle(safe), px = (s: string) => parseFloat(s) || 0;
   const inset = turned // the top of the phone is at the left of the picture
@@ -62,7 +74,7 @@ function fit(): void {
     : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h };
   const v = game.sideways || w > h ? landscapeView(w / h, inset) : portraitView(w / h);
   const all = v.h + v.top + v.below, scale = Math.min(w / v.w, h / all), cw = Math.floor(v.w * scale), ch = Math.floor(all * scale);
-  game.setView(v);
+  if (JSON.stringify(v) !== JSON.stringify(game.view)) game.setView(v); // (only a real change lets go of a finger that's down)
   if (canvas.width !== v.w * HD || canvas.height !== all * HD) {
     canvas.width = v.w * HD; // HD: a finer pixel grid; everything draws in logical pixels
     canvas.height = all * HD;
@@ -70,6 +82,8 @@ function fit(): void {
   box.style.width = canvas.style.width = `${cw}px`;
   box.style.height = canvas.style.height = `${ch}px`;
   box.style.transform = turned ? 'rotate(90deg)' : '';
+  box.style.left = `${Math.round((iw - cw) / 2)}px`; // (the middle of the screen, turned or not)
+  box.style.top = `${Math.round((ih - ch) / 2)}px`;
   ctx.imageSmoothingEnabled = false;
   const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((Math.max(cw, ch) * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
   const fw = Math.ceil((cw * dpr) / dot), fh = Math.ceil((ch * dpr) / dot);
@@ -80,8 +94,21 @@ function fit(): void {
 }
 fit();
 game.onTurn = fit;
-window.addEventListener('resize', fit);
-window.addEventListener('orientationchange', () => setTimeout(fit, 100));
+/**
+ * The phone was turned, or the window changed. An iPhone tells about it before it knows the new size and the new notch,
+ * so it's measured again a few times (and `frame` keeps an eye on it). During a game the picture was already sideways
+ * and the phone now spins it once more: it stays dark, and the game waits, until that's over.
+ */
+const TURN = 380; // ms
+function resized(): void {
+  const { w, h } = measure();
+  if (game.sideways && iw > ih !== w > h) { dark = performance.now() + TURN; box.style.transition = 'none'; box.style.opacity = '0'; }
+  fit();
+}
+function again(): void { resized(); for (const ms of [100, 300, 700, 1500]) setTimeout(resized, ms); }
+window.addEventListener('resize', again);
+window.addEventListener('orientationchange', again);
+window.visualViewport?.addEventListener('resize', resized);
 
 function toLogical(e: PointerEvent) {
   const r = canvas.getBoundingClientRect(), v = game.view;
@@ -121,6 +148,14 @@ let last = performance.now();
 function frame(now: number) {
   const gap = now - last, dt = Math.min(0.05, gap / 1000), start = performance.now();
   last = now;
+  const m = measure();
+  if (m.w !== iw || m.h !== ih) resized();
+  if (dark) {
+    if (performance.now() < dark) { requestAnimationFrame(frame); return; }
+    dark = 0;
+    box.style.transition = 'opacity 0.18s';
+    box.style.opacity = '1';
+  }
   const steps = Math.ceil(dt / 0.018); // (a phone at 30 frames a second takes two steps a frame: the play goes the same as at 60)
   for (let i = 0; i < steps; i++) game.update(dt / steps);
   ctx.setTransform(HD, 0, 0, HD, 0, game.view.top * HD);

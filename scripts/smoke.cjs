@@ -92,14 +92,14 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
       drive(); if (g.screen !== 'drive') continue;
       out.shows++; const seen = new Set(); let n = 0;
       while (g.screen === 'drive' && n++ < 3600) {
-        const a = g.drive.acting; if (a && a.done && !seen.has(a)) { seen.add(a); out.plays++; if (a.sim.result !== a.line.kind || a.sim.touchdown !== a.line.td || (a.line.kind !== 'inc' && !a.line.td && Math.abs(a.yards - a.line.yards) > 5)) out.wrong.push(`${a.line.kind} ${a.line.yards.toFixed(1)}: ${a.sim.result} ${a.yards.toFixed(1)}`); }
+        const a = g.drive.acting; if (a && a.done && !seen.has(a)) { seen.add(a); out.plays++; if (a.sim.t > a.secs * 1.05) out.wrong.push(`too fast: ${a.sim.t.toFixed(1)} s of football in ${a.secs.toFixed(1)}`); if (a.sim.result !== a.line.kind || a.sim.touchdown !== a.line.td || (a.line.kind !== 'inc' && !a.line.td && Math.abs(a.yards - a.line.yards) > 5)) out.wrong.push(`${a.line.kind} ${a.line.yards.toFixed(1)}: ${a.sim.result} ${a.yards.toFixed(1)}`); }
         step();
       }
       out.secs.push(Math.round(n / 60)); if (g.screen === 'banner' && / DRIVE$/.test(g.banner.headline)) out.ends++;
     }
     const f = [out.frames, out.puts, out.pics];
     for (let i = 0; i < 9 && g.screen !== 'drive'; i++) drive();
-    for (let i = 0; i < 100 && g.drive.part !== 'play'; i++) step(); // a tap: on to the next play; SKIP: to the result
+    for (let i = 0; i < 300 && g.drive.part !== 'play'; i++) step(); // (the card is up for 1.5 s, longer while the play is still looked for) a tap: on to the next play; SKIP: to the result
     if (g.drive) { const at = g.drive.acting; g.drive.tap({ x: 200, y: 120 }, g.view); step(); out.tap = !g.drive || g.drive.part === 'between' || g.drive.over || g.drive.acting !== at; }
     for (let i = 0; i < 9 && g.screen !== 'drive'; i++) drive();
     const k = g.drive.skipButton(g.view); g.drive.tap({ x: k.x + 5, y: k.y + 5 }, g.view); step(); out.skip = g.screen;
@@ -114,14 +114,33 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(await G(() => window.__game.screen === 'huddle' && window.__game.match.clockText === '3:00' && !window.__game.careerGame), 'PRO starts the classic game with 3:00 quarters');
   // the pregame show (off by default under automation): it plays, the crowd is up, a tap skips to the huddle
   check(await G(() => { const g = window.__game; g.introEnabled = true; g.newGame(); return g.screen === 'intro' && !!g.intro; }), 'a new game opens with the pregame show');
-  await page.waitForTimeout(3500);
-  check(await G(() => window.__game.screen === 'intro' && window.__game.intro.t > 2.5 && window.__game.crowd().hype > 0.3), 'pregame: the team runs out, the crowd is on its feet');
+  // the phone is turned while the camera flies in, and like an iPhone it tells its new size late and without saying so:
+  // the picture ends up straight, all over the screen and as close as before, and the show waits while it's dark
+  const look = () => G(() => { const g = window.__game, el = document.getElementById('screen'), r = el.getBoundingClientRect(), d = document.documentElement; return { yard: g.sideline.f / g.sideline.W, dark: el.style.opacity === '0', turned: !!el.style.transform, fits: Math.abs(r.width - d.clientWidth) < 3 && Math.abs(r.height - d.clientHeight) < 3 && Math.abs(r.x) < 3 && Math.abs(r.y) < 3, t: g.intro.t }; });
+  await page.waitForFunction(() => window.__game.intro.t > 0.4);
+  const upright = page.viewportSize(), held = await look();
+  await G(() => { const d = document.documentElement, was = [innerWidth, innerHeight]; window.__late = true; window.__own = ['innerWidth', 'innerHeight'].map((k) => Object.getOwnPropertyDescriptor(window, k)); ['innerWidth', 'innerHeight'].forEach((k, i) => Object.defineProperty(window, k, { configurable: true, get: () => (window.__late ? was[i] : i ? d.clientHeight : d.clientWidth) })); });
+  await page.setViewportSize({ width: upright.height, height: upright.width });
+  await page.waitForTimeout(200);
+  await G(() => { window.__late = false; });
+  await page.waitForFunction(() => document.getElementById('screen').style.opacity === '0', null, { timeout: 2000 });
+  const mid1 = await look(); await page.waitForTimeout(120); const mid2 = await look();
+  await page.waitForFunction(() => document.getElementById('screen').style.opacity === '1', null, { timeout: 3000 });
+  await page.waitForTimeout(100);
+  const level = await look();
+  await G(() => ['innerWidth', 'innerHeight'].forEach((k, i) => Object.defineProperty(window, k, window.__own[i])));
+  await page.setViewportSize(upright);
+  await page.waitForTimeout(800);
+  const back = await look();
+  check(held.turned && !level.turned && level.fits && back.turned && back.fits && !back.dark && mid2.t === mid1.t && [level, back].every((q) => Math.abs(q.yard / held.yard - 1) < 0.02), `turning the phone in the pregame show: straight, full screen, no closer than before (${(held.yard * 100).toFixed(0)} / ${(level.yard * 100).toFixed(0)} / ${(back.yard * 100).toFixed(0)}), and it waits meanwhile`);
+  await page.waitForFunction(() => window.__game.intro.t > 5.2, null, { timeout: 15000 });
+  check(await G(() => window.__game.screen === 'intro' && window.__game.crowd().hype > 0.3), 'pregame: the team runs out, the crowd is on its feet');
   await page.screenshot({ path: `${OUT}/smoke-intro.png` });
   // wherever the sideline camera goes, the grass stays grass (nothing from behind the camera flips over the picture)
   const lawn = await G(() => {
     const g = window.__game, h = document.getElementById('game').getContext('2d'), it = g.intro, { theme, zones } = g.shot(), was = it.t;
     const green = () => { const s = g.sideline.scr, d = s.d; let n = 0, m = 0; for (let y = Math.floor(s.h / 2); y < s.h; y += 9) for (let x = 0; x < s.w; x += 9) { const c = d[y * s.w + x], r = c & 255, q = (c >> 8) & 255; m++; if (q > r + 10 && q > ((c >> 16) & 255) + 10) n++; } return n / m; };
-    let show = 1, any = 1; for (let t = 0.1; t < 11; t += 0.4) { it.t = t; g.filmMs = 0; g.render(h); show = Math.min(show, green()); }
+    let show = 1, any = 1; for (let t = 0.1; t < 14.3; t += 0.45) { it.t = t; g.filmMs = 0; g.render(h); show = Math.min(show, green()); }
     for (let f = -20; f <= 20; f += 4) for (const x of [2, 50, 98]) { g.sideline.scene(g.fieldCtx, { clock: 1, theme, left: zones.near, right: zones.far, hype: 0, cam: { x, f, zoom: 1.3 }, shot: 9, people: [] }); any = Math.min(any, green()); }
     it.t = was; return { show, any };
   });

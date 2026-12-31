@@ -7,7 +7,7 @@ import { type TeamStats, ground } from './drive';
 import { drawText, textWidth } from './font';
 import { bandsman, cheerer, flashes } from './intro';
 import type { Side } from './match';
-import type { Extra, Sideline, Zone } from './sideline';
+import { type Extra, type Sideline, type Zone, marched } from './sideline';
 import type { TeamColor } from './sprites';
 import { badge, lowerThird, plate, swoosh, wipe } from './ui/tv';
 import { clamp, lerp } from './util';
@@ -27,7 +27,7 @@ export interface HalftimeHost {
   film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void): void;
 }
 
-const ON = 4, STATS = 5.6; // seconds: until they stand, until the stats come
+const ON = 5.5, STATS = 7.4, BEAT = 2.1 * Math.PI; // seconds: until they stand, until the stats come; two steps a second
 const ROWS: [string, (s: TeamStats) => string, (s: TeamStats) => number][] = [
   ['TOTAL YARDS', (s) => `${s.yards + ground(s).yds}`, (s) => s.yards + ground(s).yds],
   ['PASSING', (s) => `${s.cmp}/${s.att} ${s.yards}`, (s) => s.yards],
@@ -48,18 +48,18 @@ export class Halftime {
   }
 
   render(ctx: CanvasRenderingContext2D, host: HalftimeHost, t: number): void {
-    const v = host.view, { info } = this, beat = t * 2.1 * Math.PI, side = swoosh((t - STATS) / 1.4);
+    const v = host.view, { info } = this, beat = t * BEAT, side = swoosh((t - STATS) / 2);
     ctx.clearRect(0, 0, v.w, v.h);
     host.film((cam, field) => {
-      const people: Extra[] = [], to = clamp(t / ON, 0, 1), turn = clamp((t - ON) / 0.3, 0, 1), play = t - ON;
+      const people: Extra[] = [], to = clamp(t / ON, 0, 1), turn = clamp((t - ON) / 0.5, 0, 1), play = t - ON;
       this.band.forEach((b, i) => {
-        const away = b.from * (1 - to) * 26, sway = play > 0.6 ? Math.sin(beat / 2 + (b.from > 0 ? Math.PI : 0)) : 0, step = (Math.floor(beat / Math.PI) + i) & 1;
+        const away = b.from * (1 - to) * marched(ON * BEAT), sway = play > 0.6 ? Math.sin(beat / 2 + (b.from > 0 ? Math.PI : 0)) : 0, step = (Math.floor(beat / Math.PI) + i) & 1;
         people.push({ look: b.look, x: b.x + away + sway * 0.45, f: b.f, yaw: lerp((-b.from * Math.PI) / 2 + (b.from > 0 ? Math.PI * 2 : 0), Math.PI, turn) + sway * 0.3, z: play > 0 && step ? 0.12 : 0, pose: to < 1 ? 'run' : 'horn', march: beat, arms: 'horn' });
       });
       this.squad.forEach((look, i) => { const up = Math.sin(beat / 2 + i * 0.5); people.push({ look, x: 50 + (i - 2.5) * 3.6, f: -7.5, z: Math.max(0, up) * 0.45, yaw: Math.PI + up * 0.5, pose: up > 0.2 ? 'cheer' : up < -0.4 ? 'hips' : 'spread' }); });
       cam.scene(field, {
         clock: t, theme: host.theme, left: host.left, right: host.right, hype: 0.35, shot: 20, people,
-        cam: { x: lerp(lerp(46, 50, swoosh(t / 5)), 61, side), f: lerp(5, 3, swoosh(t / 5)), zoom: lerp(1.05, 1.28, swoosh(t / 5)) }, over: (g, s) => flashes(g, s, 2),
+        cam: { x: lerp(lerp(46, 50, swoosh(t / 7)), 61, side), f: lerp(5, 3, swoosh(t / 7)), zoom: lerp(1, 1.2, swoosh(t / 7)) }, over: (g, s) => flashes(g, s, 2),
       });
     });
     if (t < 0.28) wipe(ctx, v, info.colors[0], t / 0.28, true);

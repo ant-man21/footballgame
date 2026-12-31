@@ -10,10 +10,10 @@
     <title>Football Game</title>
     <style>
       html, body { margin: 0; height: 100%; background: #141a35; overflow: hidden; }
-      body { display: flex; align-items: center; justify-content: center;
+      body { position: fixed; left: 0; top: 0; width: 100%;
              touch-action: none; user-select: none; -webkit-user-select: none;
              -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-      #screen { position: relative; flex: none; overflow: hidden; } /* sized (and turned sideways for a game) in main.ts */
+      #screen { position: absolute; overflow: hidden; } /* sized, placed (and turned sideways for a game) in main.ts */
       canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; }
       #safe { position: fixed; visibility: hidden; pointer-events: none; /* measures the notch and the home bar */
               padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }

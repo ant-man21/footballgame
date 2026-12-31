@@ -11,7 +11,7 @@ import { BLUE, INK, PLATE, lowerThird, smallButton, wipe } from './ui/tv';
 import { type Vec, clamp, lerp } from './util';
 import type { View } from './view';
 
-const SET = 0.6, HOLD = 1.35, CARD = 1.15; // seconds: lined up, the caption, the card before the first play
+const SET = 0.9, HOLD = 1.9, CARD = 1.5; // seconds: lined up, the caption, the card before the first play
 
 export interface DriveInfo {
   log: PlayLine[];
@@ -65,8 +65,8 @@ export class DriveShow {
     if (this.part === 'card') { if (this.t >= CARD) this.begin(); return; }
     if (this.part === 'between') {
       const n = this.plays.indexOf(this.clips[this.at + 1].line);
-      if (this.t > 0.25) this.seen = Math.min(n, this.seen + dt * 5); // the bar goes through the plays in between
-      if (this.t > 0.55 && this.seen >= n) this.begin();
+      if (this.t > 0.25) this.seen = Math.min(n, this.seen + dt * 3.5); // the bar goes through the plays in between
+      if (this.t > 1.1 && this.seen >= n) this.begin();
       return;
     }
     const a = this.acting;
