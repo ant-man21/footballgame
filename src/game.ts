@@ -20,10 +20,10 @@ import { INK, outfit } from './body';
 import { PlayLog } from './playlog';
 import { copyText } from './ui/export';
 import { DriveShow } from './driveshow';
+import { Halftime } from './halftime';
 import { Sideline } from './sideline';
 import { type Shot, Stage } from './stage';
 import { type Crowd, drawEndStands, drawGoalpost, padColor } from './stadium';
-import { drawBlimp } from './blimp';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
@@ -88,8 +88,7 @@ export interface Screens {
   render(ctx: CanvasRenderingContext2D, v: View): void;
 }
 
-const SHOW_SECS = 6; // college halftime: the band on the field from the blimp before the stats
-const HALFTIME_SECS = 25; // then the stats wait this long for a tap
+const HALFTIME_SECS = 30; // the halftime show waits this long for a tap
 
 /** What to call a catch (or a pick) that wasn't an ordinary one. */
 function howCaught(sim: Sim): string | null {
@@ -152,6 +151,7 @@ export class Game {
   private bannerAt = 0;
   private halftimeAt = 0; // the halftime show started (school games)
   private halfShown = false; // this game's halftime show has played
+  private half: Halftime | null = null;
   toast: { text: string; color: string; until: number } | null = null;
   drag: { start: Vec; cur: Vec } | null = null; // offense: throw gesture (screen coordinates)
   stick: { origin: Vec; cur: Vec } | null = null; // the joystick: your linebacker, or your man with the ball (screen coordinates)
@@ -345,6 +345,7 @@ export class Game {
       return;
     }
     this.careerGame = null;
+    this.halfShown = false;
     this.match = new Match('you', Number(this.settings.quarter) * 60);
     this.light = LIGHTS[Math.floor(Math.random() * 3)];
     this.hookMatch();
@@ -358,7 +359,7 @@ export class Game {
     this.pauseOpen = false;
     this.startIntro({
       home: 'you', top: 'EXHIBITION', big: false, names: { you: 'YOU', cpu: 'CPU' }, mascots: { you: 'HOME TEAM', cpu: 'VISITORS' },
-      abbrs: { you: 'YOU', cpu: 'CPU' }, colors: { you: ['#29adff', '#1d2b53'], cpu: ['#ff004d', '#7e2553'] },
+      abbrs: { you: 'YOU', cpu: 'CPU' }, colors: { you: ['#2f7fe8', '#ffffff'], cpu: ['#e2463f', '#ffd98a'] },
     }, () => this.startHuddle());
   }
 
@@ -849,7 +850,8 @@ export class Game {
   private afterBanner(): void {
     const m = this.match, cg = this.careerGame;
     if (m.over) { this.screen = 'final'; this.banner = null; return; }
-    if (cg?.crowd && !cg.endAtHalf && !this.halfShown && m.quarter >= 3 && !m.ot) { // school games: the halftime show
+    if ((cg ? cg.crowd && !cg.endAtHalf : this.introEnabled) && !this.halfShown && m.quarter >= 3 && !m.ot) { // the halftime show
+      this.half = null;
       this.halfShown = true;
       this.screen = 'halftime';
       this.banner = null;
@@ -1063,59 +1065,17 @@ export class Game {
     this.filmMs += (performance.now() - t0 - this.filmMs) / 60;
   }
 
-  /**
-   * The halftime show (school games): college cuts to the blimp, the home band marches on and spells the
-   * school's letters, then the first-half stats; high school shows the stats over the field. Tap to go on.
-   */
+  /** The halftime show: the home band and the cheer squad, then the first half's stats. Tap to go on. */
   private renderHalftime(ctx: CanvasRenderingContext2D): void {
-    const v = this.view, cg = this.careerGame!, cc = cg.crowd!, m = this.match, t = this.clock - this.halftimeAt;
-    const mid = v.w / 2, big = !!cc.big;
-    if (big) drawBlimp(ctx, v, { ...this.crowd(), stunt: false }, cc.abbr ?? cc.homeName.slice(0, 3), t, { band: true });
-    else {
-      this.camY = 0;
-      drawField(ctx, this, 50, 200, true, false);
-      ctx.fillStyle = 'rgba(17,29,43,0.45)'; ctx.fillRect(0, 0, v.w, v.h);
-    }
-    const score = `${m.names.you} ${m.score.you} - ${m.names.cpu} ${m.score.cpu}`;
-    if (big && t < SHOW_SECS) { // the band's on: a TV lower third
-      const y = v.h - (v.landscape ? 34 : 52);
-      ctx.fillStyle = 'rgba(17,29,43,0.88)'; ctx.fillRect(0, y, v.w, 26);
-      ctx.fillStyle = cc.home[0]; ctx.fillRect(0, y, v.w, 2);
-      drawText(ctx, 'HALFTIME', 6, y + 5, { scale: 2, color: C.yellow, shadow: '#000' });
-      drawText(ctx, score, v.w - 6, y + 5, { align: 'right', color: C.white });
-      drawText(ctx, `THE ${cc.homeName} BAND TAKES THE FIELD`, v.w - 6, y + 15, { align: 'right', color: C.grey });
-      return;
-    }
-    // the first-half stats
-    const st = m.stats, w = Math.min(168, v.w - 16), x = Math.round(mid - w / 2);
-    const rows: [string, (s: TeamStats) => string][] = [
-      ['PASSING', (s) => `${s.cmp}/${s.att} ${s.yards}`],
-      ['RUSHING', (s) => `${ground(s).n}-${ground(s).yds}`],
-      ['TOTAL YARDS', (s) => `${s.yards + ground(s).yds}`],
-      ['TOUCHDOWNS', (s) => `${s.tds + ground(s).td}`],
-      ['TURNOVERS', (s) => `${s.int}`],
-      ['SACKED', (s) => `${s.sacks}`],
-    ];
-    const rh = v.landscape ? 10 : 12, h = 52 + rows.length * rh;
-    const y = Math.round((v.h - h) / 2) - (v.landscape ? 0 : 10);
-    ctx.fillStyle = 'rgba(17,29,43,0.93)'; ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = cc.home[0]; ctx.fillRect(x, y, w, 2);
-    drawText(ctx, 'HALFTIME', mid, y + 7, { scale: 2, align: 'center', color: C.yellow, shadow: '#000' });
-    const cy = y + 25, cx1 = x + w - 62, cx2 = x + w - 26;
-    if (cg.kits) { this.teamChip(ctx, 'you', cx1 - 12, cy); this.teamChip(ctx, 'cpu', cx2 - 12, cy); }
-    drawText(ctx, 'SCORE', x + 6, cy + 2, { color: C.grey });
-    drawText(ctx, `${m.score.you}`, cx1, cy + 14, { align: 'center', color: C.white, scale: 2 });
-    drawText(ctx, `${m.score.cpu}`, cx2, cy + 14, { align: 'center', color: C.white, scale: 2 });
-    rows.forEach(([label, f], i) => {
-      const ry = cy + 30 + i * rh;
-      drawText(ctx, label, x + 6, ry, { color: C.grey });
-      drawText(ctx, f(st.you), cx1, ry, { align: 'center', color: C.white });
-      drawText(ctx, f(st.cpu), cx2, ry, { align: 'center', color: C.white });
+    const cc = this.careerGame?.crowd, kits = this.careerGame?.kits, m = this.match, home: Side = this.careerGame?.schools && cc?.homeName === this.careerGame.schools.cpu.mascot ? 'cpu' : 'you';
+    this.half ??= new Halftime({
+      band: cc?.homeName ?? 'PIXEL BOWL', colors: cc?.home ?? [C.blue, '#ffffff'], kit: kits?.[home] ?? 'blue', big: !!cc?.big, names: { ...m.names },
+      chips: { you: kits ? [kits.you.jersey, kits.you.trim] : ['#2f7fe8', '#ffffff'], cpu: kits ? [kits.cpu.jersey, kits.cpu.trim] : ['#e2463f', '#ffd98a'] }, score: m.score, stats: m.stats,
     });
-    if (t > 1 && Math.floor(this.clock * 2) % 2 === 0) drawText(ctx, 'TAP FOR THE SECOND HALF', mid, y + h + 6, { align: 'center', color: C.yellow, shadow: '#000' });
+    const { theme, zones } = this.shot();
+    this.half.render(ctx, { view: this.view, theme, left: zones.near, right: zones.far, film: (draw) => this.film(draw) }, this.clock - this.halftimeAt);
   }
 
-  /** A team's abbreviation on its jersey colour (career games); yours outlined in yellow. */
   private teamChip(ctx: CanvasRenderingContext2D, side: Side, x: number, y: number): number {
     const k = this.careerGame!.kits![side], ab = this.match.names[side], w = textWidth(ab) + 6;
     if (side === 'you') { ctx.fillStyle = C.yellow; ctx.fillRect(x - 1, y - 1, w + 2, 11); }

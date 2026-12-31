@@ -1,0 +1,88 @@
+// The halftime show, from beside the field: the home band marches on from both sides and plays, the cheer squad out
+// front; then the first half's stats on a TV plate next to it. A tap starts the second half.
+import type { Theme } from './arena';
+import type { Look } from './body';
+import { C } from './config';
+import { type TeamStats, ground } from './drive';
+import { drawText } from './font';
+import { bandsman, cheerer, flashes } from './intro';
+import type { Side } from './match';
+import type { Extra, Sideline, Zone } from './sideline';
+import type { TeamColor } from './sprites';
+import { badge, lowerThird, plate, swoosh, wipe } from './ui/tv';
+import { clamp, lerp } from './util';
+import type { View } from './view';
+
+export interface HalftimeInfo {
+  band: string; // whose band: the mascot
+  colors: [string, string]; kit: TeamColor;
+  big: boolean; // a college band
+  names: Record<Side, string>; chips: Record<Side, [string, string]>; // the short names, and the colours behind them
+  score: Record<Side, number>; stats: Record<Side, TeamStats>;
+}
+export interface HalftimeHost {
+  view: View; theme: Theme; left: Zone; right: Zone;
+  film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void): void;
+}
+
+const ON = 4, STATS = 5.6; // seconds: until they stand, until the stats come
+const ROWS: [string, (s: TeamStats) => string, (s: TeamStats) => number][] = [
+  ['TOTAL YARDS', (s) => `${s.yards + ground(s).yds}`, (s) => s.yards + ground(s).yds],
+  ['PASSING', (s) => `${s.cmp}/${s.att} ${s.yards}`, (s) => s.yards],
+  ['RUSHING', (s) => `${ground(s).n}-${ground(s).yds}`, (s) => ground(s).yds],
+  ['TOUCHDOWNS', (s) => `${s.tds + ground(s).td}`, (s) => s.tds + ground(s).td],
+  ['TURNOVERS', (s) => `${s.int}`, (s) => -s.int],
+  ['SACKED', (s) => `${s.sacks}`, (s) => -s.sacks],
+];
+
+export class Halftime {
+  private band: { look: Look; x: number; f: number; from: number }[] = [];
+  private squad: Look[] = [];
+
+  constructor(readonly info: HalftimeInfo) {
+    const rows = info.big ? 4 : 3, cols = info.big ? 10 : 7;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) this.band.push({ look: bandsman(r * cols + c, info.kit, info.colors), x: 50 + (c - (cols - 1) / 2) * 3.1 + (r & 1 ? 1.5 : 0), f: 13 - r * 4.6, from: r & 1 ? 1 : -1 });
+    for (let i = 0; i < 6; i++) this.squad.push(cheerer(i, info.colors));
+  }
+
+  render(ctx: CanvasRenderingContext2D, host: HalftimeHost, t: number): void {
+    const v = host.view, { info } = this, beat = t * 2.1 * Math.PI, side = swoosh((t - STATS) / 1.4);
+    ctx.clearRect(0, 0, v.w, v.h);
+    host.film((cam, field) => {
+      const people: Extra[] = [], to = clamp(t / ON, 0, 1), turn = clamp((t - ON) / 0.3, 0, 1), play = t - ON;
+      this.band.forEach((b, i) => {
+        const away = b.from * (1 - to) * 26, sway = play > 0.6 ? Math.sin(beat / 2 + (b.from > 0 ? Math.PI : 0)) : 0, step = (Math.floor(beat / Math.PI) + i) & 1;
+        people.push({ look: b.look, x: b.x + away + sway * 0.45, f: b.f, yaw: lerp((-b.from * Math.PI) / 2 + (b.from > 0 ? Math.PI * 2 : 0), Math.PI, turn) + sway * 0.3, z: play > 0 && step ? 0.12 : 0, pose: to < 1 ? 'run' : 'horn', march: beat, arms: 'horn' });
+      });
+      this.squad.forEach((look, i) => { const up = Math.sin(beat / 2 + i * 0.5); people.push({ look, x: 50 + (i - 2.5) * 3.6, f: -7.5, z: Math.max(0, up) * 0.45, yaw: Math.PI + up * 0.5, pose: up > 0.2 ? 'cheer' : up < -0.4 ? 'hips' : 'spread' }); });
+      cam.scene(field, {
+        clock: t, theme: host.theme, left: host.left, right: host.right, hype: 0.35, shot: 20, people,
+        cam: { x: lerp(lerp(46, 50, swoosh(t / 5)), 61, side), f: lerp(5, 3, swoosh(t / 5)), zoom: lerp(1.05, 1.28, swoosh(t / 5)) }, over: (g, s) => flashes(g, s, 2),
+      });
+    });
+    if (t < 0.28) wipe(ctx, v, info.colors[0], t / 0.28, true);
+    if (t < STATS) lowerThird(ctx, v, 'HALFTIME', `THE ${info.band} BAND TAKES THE FIELD`, info.colors[0], C.yellow, t - 0.3);
+    else this.stats(ctx, v, side, t);
+  }
+
+  private stats(ctx: CanvasRenderingContext2D, v: View, k: number, t: number): void {
+    const { info } = this, w = 188, h = 142, x = Math.round(lerp(v.w + 6, v.w - v.right - 8 - w, k)), y = Math.round((v.h - h) / 2) + 2, mid = x + w / 2;
+    plate(ctx, { x, y, w, h });
+    ctx.fillStyle = '#23233a'; ctx.fillRect(mid - 33, y - 7, 66, 13);
+    ctx.fillStyle = '#ffd83d'; ctx.fillRect(mid - 32, y - 6, 64, 11);
+    drawText(ctx, 'HALFTIME', mid, y - 3, { align: 'center', color: '#23233a' });
+    badge(ctx, { x: x + 7, y: y + 11, w: 48, h: 19 }, info.names.you, info.chips.you, 2);
+    badge(ctx, { x: x + w - 55, y: y + 11, w: 48, h: 19 }, info.names.cpu, info.chips.cpu, 2);
+    const ahead = info.score.you - info.score.cpu;
+    drawText(ctx, `${info.score.you}`, mid - 19, y + 13, { scale: 3, align: 'center', color: ahead >= 0 ? C.white : C.grey });
+    drawText(ctx, `${info.score.cpu}`, mid + 19, y + 13, { scale: 3, align: 'center', color: ahead <= 0 ? C.white : C.grey });
+    ROWS.forEach(([label, text, worth], i) => {
+      const ry = y + 38 + i * 14, a = worth(info.stats.you), b = worth(info.stats.cpu);
+      if (!(i & 1)) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(x, ry, w, 14); }
+      drawText(ctx, label, mid, ry + 5, { align: 'center', color: C.grey });
+      drawText(ctx, text(info.stats.you), x + 31, ry + 5, { align: 'center', color: a > b ? C.yellow : C.white });
+      drawText(ctx, text(info.stats.cpu), x + w - 31, ry + 5, { align: 'center', color: b > a ? C.yellow : C.white });
+    });
+    if (Math.floor(t * 2) % 2 === 0) drawText(ctx, 'TAP FOR THE SECOND HALF', mid, y + h - 12, { align: 'center', color: C.yellow });
+  }
+}

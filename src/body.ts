@@ -113,7 +113,7 @@ export const POSES: Record<PoseName, Bones> = {
   swat: B(36, 0.12, -0.35, [12, 25], [6, -10], [-11, 2], [10, 0], [2, -11], 0, [1, 3]),
 };
 
-export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL' | 'truck' | 'stiffL' | 'stiffR' | 'wrap' | 'pocket';
+export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL' | 'truck' | 'stiffL' | 'stiffR' | 'wrap' | 'pocket' | 'horn';
 
 // The stride. The planted foot moves back under him exactly as fast as he moves over the grass, so it
 // never slides; the faster he goes the longer the step, the shorter the foot is down and the higher he kicks.
