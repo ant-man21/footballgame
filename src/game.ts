@@ -38,14 +38,14 @@ const DEF_PRESNAP = 1.7; // seconds after you call your defense before the CPU s
 const STICK_RANGE = 22; // joystick: drag this far (screen px) for full speed
 const FLICK_SECS = 0.26, FLICK = 9; // a touch this short is a move, not steering; this far (screen px) and it has a direction
 const BEAT = { juke: 'JUKED HIM!', spin: 'SPIN MOVE!', truck: 'RAN HIM OVER!', stiff: 'STIFF ARM!', hurdle: 'HURDLED HIM!', pancake: 'PANCAKE BLOCK!', broke: 'BROKE A TACKLE!' };
-const BETWEEN_RATE = 2.5; // game seconds that run off per real second between plays (clock running)
+const BETWEEN_RATE = 1.5; // game seconds that run off per real second between plays (clock running)
 const USER_DEFENDER = 'MIKE';
 /**
  * Simulated defense (career): how your defense fares on the other team's simulated drives
  * (bonus: rating points for your defense; runoff: seconds between their plays; formSd: how hot
  * or cold an opponent's offense runs from game to game). See scripts/balance/simdefense.cjs.
  */
-export const SIM_DEF = { bonus: 4, runoff: 14, formSd: 4 };
+export const SIM_DEF = { bonus: 4, runoff: 8, formSd: 4 };
 type Rect = { x: number; y: number; w: number; h: number };
 /** A standard normal random number. */
 const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random() * 0.999)) * Math.cos(Math.random() * Math.PI * 2);

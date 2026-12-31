@@ -34,9 +34,17 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    the backs have their own stats (`rungame.ts`; `runs.cjs` and `pa.cjs`
    measure it).
 
+6. The owner's play log of the run game (100 plays, Dec 31): 3.6 a carry, inside
+   runs worse than outside ones, the bubble ~19 a catch and the tunnel ~3, a
+   running clock that ate the half. Fixed with double teams, pullers who move a
+   man, blocks that open the hole, rebalanced screens, eleven new plays (OUTSIDE
+   ZONE, TRAP, ISO, SWEEP, SWING SCREEN, TE SCREEN, COMEBACKS, WHIP, SLOT FADE,
+   PA FLAT, PA WHEEL; a new HEAVY formation) and a slower clock between plays.
+   The owner doesn't want the run game overpowered: measure with `runs.cjs`.
+
 **Ideas that came up while building it** (not asked for yet): option runs (the
 QB reads the end), jet sweeps, under-center and I-formation looks, a second
-back, a lead-blocking tight end on more plays, career abilities for backs.
+back, career abilities for backs.
 
 ---
 

@@ -515,8 +515,8 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
 
   // 12. Clock: it runs between plays when it's running, and stops at the two-minute warning.
   const clk = await G(() => {
-    const g = window.__game; g.match.quarter = 2; g.match.clock = 126; g.match.clockRunning = true; g.runoff = 0; g.startHuddle();
-    for (let i = 0; i < 90; i++) g.update(1 / 30); // 3 real seconds in the huddle (clock runs 2.5x)
+    const g = window.__game; g.match.quarter = 2; g.match.clock = 123; g.match.clockRunning = true; g.runoff = 0; g.startHuddle();
+    for (let i = 0; i < 90; i++) g.update(1 / 30); // 3 real seconds in the huddle (the clock runs 1.5x)
     return { clock: g.match.clock, running: g.match.clockRunning, toast: g.toast && g.toast.text };
   });
   check(clk.clock === 120 && !clk.running && clk.toast === 'TWO-MINUTE WARNING', `clock ran in the huddle and stopped at the two-minute warning (${clk.clock}s, "${clk.toast}")`);
@@ -696,14 +696,15 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
       if (sim.carrier?.kind === 'rb' && sim.handed && g.stick && !g.drag) got.push(p.id);
       g.pointerUp(spot);
     }
-    out.got = got.length === 6 ? 'all' : got.join(' ');
+    out.got = got.length === P.filter((q) => q.run === 'hand').length && got.length >= 10 ? 'all' : got.join(' ');
     // steering: the same run dragged left and right ends up apart
     const steer = (side) => { let x = 0; for (let k = 0; k < 12; k++) { set('hb-draw'); g.pointerDown(spot); for (let i = 0; i < 90 && sim.phase === 'live'; i++) g.update(1 / 60); g.pointerMove({ x: spot.x + side * 60, y: spot.y }); for (let i = 0; i < 24 && sim.phase === 'run'; i++) g.update(1 / 60); x += sim.actors.find((a) => a.kind === 'rb').x / 12; g.pointerUp(spot); } return x; };
     out.apart = steer(1) - steer(-1);
     // he runs like a man: nobody on the field ever jumps, and left alone he doesn't zigzag
     let worst = 0, back = 0, n = 0;
-    for (let k = 0; k < 48; k++) {
-      set(P.filter((q) => q.run === 'hand')[k % 6].id); sim.snap(); let dir = 0; n++;
+    const hands = P.filter((q) => q.run === 'hand');
+    for (let k = 0; k < 60; k++) {
+      set(hands[k % hands.length].id); sim.snap(); let dir = 0; n++;
       for (let i = 0; i < 400 && sim.phase !== 'done'; i++) {
         const was = sim.actors.map((a) => [a.x, a.y]), t = sim.t, c = sim.carrier, x = c && c.x; sim.update(1 / 60); const dt = sim.t - t; if (sim.phase === 'done' || !dt) continue;
         sim.actors.forEach((a, j) => { worst = Math.max(worst, Math.hypot(a.x - was[j][0], a.y - was[j][1]) / 3.15 / dt); });
@@ -711,6 +712,14 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
       }
     }
     out.worst = worst; out.zig = back / n;
+    // blocks move people: a man who is double-teamed goes back further than one who isn't, and the guard who pulls hits somebody
+    const push = { two: 0, one: 0, n2: 0, n1: 0, hits: 0 };
+    for (let k = 0; k < 40; k++) {
+      sim.forceCall = 'c3'; set('counter'); sim.snap(); const dl = sim.defense.filter((d) => d.kind === 'dl'), y0 = dl.map((d) => d.y), two = new Set(); let hit = false;
+      for (let i = 0; i < 130 && sim.phase !== 'done'; i++) { sim.update(1 / 60); for (const q of sim.hand.blocks) { if (q.two) two.add(q.d); if (q.hit && (q.on || q.jolt > 0)) hit = true; } }
+      dl.forEach((d, i) => { const v = (y0[i] - d.y) / 3.15; if (two.has(d)) { push.two += v; push.n2++; } else { push.one += v; push.n1++; } }); if (hit) push.hits++;
+    }
+    sim.forceCall = null; out.push = { two: push.two / Math.max(1, push.n2), one: push.one / Math.max(1, push.n1), n: push.n2, hits: push.hits };
     // his yards are his, not the QB's
     set('power'); const st = g.match.stats.you, was = { ...st }, qb = [st.rush, st.ryds, st.att, st.yards].join();
     sim.snap(); for (let i = 0; i < 900 && g.screen === 'play'; i++) g.update(1 / 60);
@@ -728,9 +737,10 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     const m = window.__quicksim.simGame({ off: 0, def: 0 }, { off: 0, def: 0 }, 150).stats.you; out.quick = m.car > 2 && m.cyds !== 0;
     return out;
   });
-  check(rg.got === 'all' && rg.ids, `handoffs: the back gets the ball on all six runs, and the finger that snapped it steers him (${rg.got})`);
+  check(rg.got === 'all' && rg.ids, `handoffs: the back gets the ball on every run, and the finger that snapped it steers him (${rg.got})`);
   check(rg.apart > 6, `...dragging left or right takes him there (${rg.apart.toFixed(1)} px apart)`);
   check(rg.worst < 11.5 && rg.zig < 1.5, `...nobody jumps (fastest anybody moved: ${rg.worst.toFixed(1)} yards a second), and on his own he doesn't zigzag (${rg.zig.toFixed(1)} changes of direction a run)`);
+  check(rg.push.n >= 20 && rg.push.two > rg.push.one + 0.2 && rg.push.hits >= 12, `blocking moves people: a double-teamed lineman ends up ${rg.push.two.toFixed(1)} yds off the ball (others ${rg.push.one.toFixed(1)}), and the pulling guard hits somebody on ${rg.push.hits} of 40 COUNTERs`);
   check(rg.stats, `...and the yards are the back's, not the QB's (${rg.said})`);
   check(rg.bite > 0.5 && rg.waits, `play action: linebackers step up (${rg.bite.toFixed(1)} yds closer), and the throw waits for the fake`);
   check(rg.first > 0.27 && rg.first < 0.5 && rg.ahead > rg.first && rg.none === 0, `the coach runs it: ${Math.round(rg.first * 100)}% on 1st and 10, ${Math.round(rg.ahead * 100)}% protecting a lead, never on 3rd and 15`);

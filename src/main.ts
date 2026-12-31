@@ -105,7 +105,8 @@ let last = performance.now();
 function frame(now: number) {
   const gap = now - last, dt = Math.min(0.05, gap / 1000), start = performance.now();
   last = now;
-  game.update(dt);
+  const steps = Math.ceil(dt / 0.018); // (a phone at 30 frames a second takes two steps a frame: the play goes the same as at 60)
+  for (let i = 0; i < steps; i++) game.update(dt / steps);
   ctx.setTransform(HD, 0, 0, HD, 0, 0);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);

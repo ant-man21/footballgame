@@ -71,6 +71,9 @@ const CUT = 0.55, REGAIN = 2.2; // a receiver's cut: how much speed a full turn 
 // Line play
 const ENGAGE_DIST = 7.5;
 const SACK_DIST = 6;
+const BURST: Record<string, number> = { in: 1.14, stretch: 1.08, toss: 1.02, draw: 1 }, BURST_SECS = 0.9; // a back who comes through the line clean (it's worth most between the tackles)
+const ASSIST = 0.6; // how much of the way the back takes the hole he sees when you're steering him close to it
+const SCREENS = new Set<string>(['screenRB', 'bubble', 'tunnel', 'swingOut', 'slip']); // the routes a screen goes to
 const SHOVE = 9 * YD; // px a second: how fast two men in each other's way get pushed apart
 const BODY = 5; // players closer than this get pushed apart
 
@@ -253,6 +256,7 @@ export class Sim {
   private released = false; // screen linemen have released
   hand: RunGame | null = null; // a handoff, or the fake of one (from the snap on)
   handed = false; // the back has it
+  clean: number | null = null; // when the back came through the line with nobody on him (-1: somebody was)
   private laneAt = 0; // when he looks for the best way next, and the one he's on
   private laneWas: Vec = { x: 0, y: -1 };
   private lean = 0; // how much the defense expects a run (Tendency)
@@ -337,6 +341,9 @@ export class Sim {
     const td = opts.tendency;
     this.hand = null;
     this.handed = false;
+    this.landed = this.miss = this.how = null; // (nothing left over from the last play)
+    this.mossed = false;
+    this.clean = null;
     this.laneAt = 0;
     this.lean = td?.run ?? 0;
     this.known = recognition;
@@ -375,7 +382,7 @@ export class Sim {
         p.job = 'route';
         p.end = route.end;
         p.delay = route.delay ?? 0;
-        if (pr.route === 'screenRB' || pr.route === 'bubble' || pr.route === 'tunnel') this.screenTarget = p;
+        if (SCREENS.has(pr.route)) this.screenTarget = p;
         p.color = ROUTE_COLORS[colorIdx++ % ROUTE_COLORS.length];
         const depth = rand(0.93, 1.07); // a little variety in how deep he runs it
         // routes break toward his own side of the formation, even if the hash put him across the middle
@@ -644,7 +651,7 @@ export class Sim {
       const r = b.engaged;
       if (r && r.engagedBy === b) {
         r.heldBy = b;
-        r.heldUntil = this.t + rand(1.1, 1.8) * (this.play.run === 'draw' ? 1.3 : 1) * clamp(1 + this.rd(b, 'blk') * 0.012, 0.7, 1.3);
+        r.heldUntil = this.t + rand(1.1, 1.8) * (this.play.run === 'draw' ? 1.1 : 1) * clamp(1 + this.rd(b, 'blk') * 0.012, 0.7, 1.3);
         b.blockTarget = r;
         b.job = 'lead';
         b.leadReadyAt = this.t;
@@ -655,7 +662,7 @@ export class Sim {
     const draw = this.play.run === 'draw';
     for (const d of this.defense) {
       d.react = d.job === 'rush' ? (d.heldBy ? rand(0.3, 0.5) : rand(0.2, 0.35)) // (a blocked rusher has to get off the block and turn)
-        : (draw ? rand(0.55, 0.9) : rand(0.35, 0.6)) + (d.zone?.deep ? 0.2 : 0);
+        : (draw ? rand(0.42, 0.7) : rand(0.35, 0.6)) + (d.zone?.deep ? 0.2 : 0);
     }
     this.phase = 'run';
   }
@@ -919,24 +926,35 @@ export class Sim {
     const focus = this.carrier ?? this.screenTarget;
     const taken = new Set<Actor>();
     for (const b of leads) if (b.blockTarget) taken.add(b.blockTarget);
+    // the man closest to the ball matters most, and whoever is nearest to him takes him
+    const mine = new Map<Actor, Actor>();
+    if (focus) {
+      const free = leads.filter((b) => !(b.blockTarget?.heldBy === b && this.t < b.blockTarget.heldUntil) && this.t >= b.leadReadyAt);
+      for (const d of this.defense.filter((x) => (x.job !== 'rush' || this.handed) && !x.heldBy && this.t >= x.stunUntil && !taken.has(x) && dist(x, focus) < 60).sort((p, q) => dist(p, focus) - dist(q, focus))) {
+        if (!free.length) break;
+        const b = free.reduce((p, q) => (dist(q, d) / q.speed < dist(p, d) / p.speed ? q : p));
+        free.splice(free.indexOf(b), 1); mine.set(b, d);
+      }
+    }
     for (const b of leads) {
       const t = b.blockTarget;
       if (t && t.heldBy === b && this.t < t.heldUntil) { // stay on him, between him and the ball
         this.stayOn(b, t, focus ?? b, dt);
         continue;
       }
-      if (t && t.heldBy === b) t.heldBy = null; // he shed it
+      if (t && t.heldBy === b) { t.heldBy = null; b.leadReadyAt = this.t + 0.55; } // he shed it: the blocker is beaten for a moment
       if (t) taken.delete(t);
       b.blockTarget = null;
       if (this.t < b.leadReadyAt) continue;
       const ref = focus ?? b;
-      const d = this.defense
+      const d = mine.get(b) ?? this.defense
         .filter((x) => (x.job !== 'rush' || this.handed) && !x.heldBy && this.t >= x.stunUntil && !taken.has(x) && dist(x, ref) < 60)
         .sort((p, q) => dist(p, ref) - dist(q, ref))[0];
       if (!d) { if (focus) this.run(b, { x: focus.x, y: focus.y - 8 }, b.speed * 0.6, dt); continue; }
       taken.add(d);
-      this.run(b, { x: lerp(d.x, ref.x, 0.3), y: lerp(d.y, ref.y, 0.3) }, b.speed, dt);
-      if (dist(b, d) < 6) this.lockUp(b, d, b.kind === 'ol' ? 0.8 : this.hand && !this.hand.fake ? 0.75 : 0.35); // (receivers' stalk blocks are brief, unless it's a run)
+      const off = Math.min(0.3, (1.3 * YD) / (dist(d, ref) || 1)); // right in front of him
+      this.run(b, { x: lerp(d.x, ref.x, off), y: lerp(d.y, ref.y, off) }, b.speed, dt);
+      if (dist(b, d) < 6) this.lockUp(b, d, b.kind === 'ol' ? (this.handed ? 0.6 : 0.65) : this.hand && !this.hand.fake ? 0.6 : this.screenTarget ? (this.play.screen ? 0.78 : 0.9) : 0.35); // (receivers' stalk blocks are brief, unless it's a run or a screen)
     }
   }
 
@@ -1377,9 +1395,14 @@ export class Sim {
     if (seen && !steer) { const d = dist(seen.to, c) || 1; want.x = (seen.to.x - c.x) / d; want.y = (seen.to.y - c.y) / d; }
     if (steer) { want.x = this.userMove.x; want.y = this.handed && this.runT < 0.6 ? Math.min(this.userMove.y, 0.1) : this.userMove.y; } // (a pull back, as if to throw, doesn't send the back the wrong way)
     else if (!seen) want.y = Math.min(want.y, -0.35); // always keep going forward
+    if (steer && this.handed) { // he helps you hit it: near enough to where you're pointing, he takes the hole he sees
+      const n = Math.hypot(want.x, want.y) || 1, thumb = { x: want.x / n, y: want.y / n }, to = seen ? unit(c, seen.to) : this.lane(c, active, Math.atan2(thumb.x, -thumb.y)), near = thumb.x * to.x + thumb.y * to.y;
+      const w = ASSIST * clamp((near - 0.6) / 0.25, 0, 1);
+      want.x = lerp(thumb.x, to.x, w) * n; want.y = lerp(thumb.y, to.y, w) * n;
+    }
     const wl = Math.hypot(want.x, want.y);
     const tr = this.trick && this.t < this.trick.until ? this.trick : null, mv = tr && MOVES[tr.kind];
-    const speed = c.speed * (c.kind === 'qb' ? 1 : this.handed ? 0.97 : 0.93) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1) * (seen && !steer ? seen.pace : 1) * (this.handed ? this.hand!.bump(c, dt) : 1); // gathers himself after the catch, or after a hit
+    const speed = c.speed * (c.kind === 'qb' ? 1 : this.handed ? (steer ? 1 : 0.93) * this.burst(c, active) : 0.93) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1) * (seen && !steer ? seen.pace : 1) * (this.handed ? this.hand!.bump(c, dt) : 1); // gathers himself after the catch, or after a hit
     // he has to push off to change direction, like everybody else: a hard cut costs him a step
     const ax = (want.x / wl) * speed - c.vel.x, ay = (want.y / wl) * speed - c.vel.y, need = Math.hypot(ax, ay), push = Math.min(1, ((steer ? CUT_YOU : CUT_OWN) * dt) / (need || 1));
     c.vel = { x: c.vel.x + ax * push, y: c.vel.y + ay * push };
@@ -1474,6 +1497,9 @@ export class Sim {
   }
 
   /** He's rid of a man. */
+  /** Put on his back by a block. */
+  pancake(b: Actor, d: Actor): void { this.shake(d, 'pancake'); b.leadReadyAt = this.t + 0.4; }
+
   private shake(d: Actor, how: Move | 'pancake' | 'broke'): void {
     d.stunUntil = this.t + (how === 'juke' || how === 'spin' ? rand(0.55, 0.8) : how === 'truck' || how === 'pancake' ? 1.2 : STUN_TIME);
     d.down = how === 'truck' || how === 'pancake' ? 'flat' : how === 'juke' || how === 'spin' ? 'stumble' : 'dive';
@@ -1535,6 +1561,12 @@ export class Sim {
     return kind;
   }
 
+  /** Through the line clean, nobody on him: he hits it, and for a moment he's faster than anybody chasing him. */
+  private burst(c: Actor, active: Actor[]): number {
+    if (this.clean === null && c.y < LOS_Y - 0.5 * YD) this.clean = active.some((d) => !this.held(d) && d.y < c.y + YD && dist(d, c) < 2.4 * YD) ? -1 : this.t;
+    return this.clean !== null && this.clean >= 0 && this.t - this.clean < BURST_SECS ? BURST[this.hand!.h.scheme] ?? BURST.in : 1;
+  }
+
   /** Nobody is telling him what to do: now and then he makes a move of his own on the man coming at him. */
   private ownMove(c: Actor, active: Actor[]): void {
     if (this.t < this.trickAgain || this.sneakStop !== null || this.wrap || this.runT < 0.08) return;
@@ -1548,7 +1580,7 @@ export class Sim {
   /** A block downfield: he gets his hands on him, or puts him on his back. */
   private lockUp(b: Actor, d: Actor, long: number): void {
     const edge = clamp(1 + this.rd(b, 'blk') * 0.012, 0.7, 1.3) / clamp(1 + this.rd(d, 'tkl') * 0.008, 0.8, 1.2);
-    if (!d.user && Math.random() < (b.kind === 'ol' ? (d.kind === 'db' ? 0.2 : 0.12) : 0.09) * edge * edge) { this.shake(d, 'pancake'); b.leadReadyAt = this.t + 0.4; return; }
+    if (!d.user && Math.random() < (b.kind === 'ol' ? (d.kind === 'db' ? 0.2 : 0.12) : 0.09) * edge * edge) { this.pancake(b, d); return; }
     d.heldBy = b;
     d.heldUntil = this.t + rand(1.2, 2.4) * long * edge;
     b.blockTarget = d;
@@ -1564,12 +1596,12 @@ export class Sim {
    * (straight up to wide), the one with the most room from the defenders who
    * can still get to him (blocked ones count far less), leaning upfield.
    */
-  private lane(c: Actor, active: Actor[]): Vec {
+  private lane(c: Actor, active: Actor[], thumb?: number): Vec {
     if (this.t < this.laneAt) return this.laneWas;
     let best = { x: 0, y: -1 }, bestScore = -Infinity;
     const going = Math.hypot(c.vel.x, c.vel.y) > YD ? Math.atan2(c.vel.x, -c.vel.y) : 0;
-    for (const deg of [-75, -60, -45, -32, -20, -10, 0, 10, 20, 32, 45, 60, 75]) {
-      const a = (deg * Math.PI) / 180, dir = { x: Math.sin(a), y: -Math.cos(a) };
+    for (const deg of thumb === undefined ? [-75, -60, -45, -32, -20, -10, 0, 10, 20, 32, 45, 60, 75] : [-34, -22, -11, 0, 11, 22, 34]) { // (with your thumb on the stick: only close to where you point)
+      const a = (thumb ?? 0) + (deg * Math.PI) / 180, dir = { x: Math.sin(a), y: -Math.cos(a) };
       let room = 12 * YD;
       for (const d of active) {
         const rx = d.x - c.x, ry = d.y - c.y, along = rx * dir.x + ry * dir.y;
@@ -1578,7 +1610,7 @@ export class Sim {
         room = Math.min(room, off * (this.held(d) ? 2.5 : 1));
       }
       if (c.x + dir.x * 8 * YD < FIELD_LEFT + 3 || c.x + dir.x * 8 * YD > FIELD_RIGHT - 3) room -= 6; // don't run out of room
-      const score = Math.min(room, 3.5 * YD) + Math.cos(a) * 2.5 * YD - Math.min(Math.abs(a - going), 1.4) * 1.3 * YD; // a hole big enough is enough: then the most upfield one, and the one he's already running to
+      const score = Math.min(room, 3.5 * YD) + Math.cos(a) * 2.5 * YD - Math.min(Math.abs(a - (thumb ?? going)), 1.4) * 1.3 * YD; // a hole big enough is enough: then the most upfield one, and the one he's already running to
       if (score > bestScore) { bestScore = score; best = dir; }
     }
     this.laneAt = this.t + 0.09; // (he looks up ten times a second, not every instant)

@@ -40,6 +40,16 @@ export const FORMATIONS = {
       { id: 'RB', type: 'rb', x: -2.5, d: -5 },
     ],
   },
+  heavy: { // two tight ends' worth of blockers: H lines up behind the tackle and leads the way
+    name: 'HEAVY',
+    skill: [
+      { id: 'X', type: 'wr', x: -20, d: 0 },
+      { id: 'Y', type: 'te', x: -7.2, d: OL_DEPTH },
+      { id: 'H', type: 'te', x: -4.2, d: -3.1 },
+      { id: 'Z', type: 'wr', x: 20, d: 0 },
+      { id: 'RB', type: 'rb', x: -2.5, d: -5 },
+    ],
+  },
 } satisfies Record<string, Formation>;
 
 export type FormationKey = keyof typeof FORMATIONS;

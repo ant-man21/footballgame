@@ -169,7 +169,7 @@ function callRun(toGo: number, down: number, room: number, goal: boolean): Play 
   const short = toGo <= 2 || room <= 4;
   const weight = (p: Play): number => p.run === 'sneak' ? (toGo <= 1 ? (down >= 3 ? 2.6 : 1) : 0)
     : p.run === 'draw' ? (toGo >= 7 && !goal ? 0.35 : 0.1)
-    : ({ zone: short ? 1.6 : 1.5, power: short ? 2.2 : 1, stretch: short ? 0.5 : 1, counter: short ? 0.5 : 0.9, toss: short ? 0.5 : 0.8, draw: short ? 0 : toGo >= 7 ? 1 : 0.4 })[p.hand!.scheme];
+    : ({ zone: short ? 1.6 : 1.5, power: short ? 2.2 : 1, stretch: short ? 0.5 : 1, counter: short ? 0.5 : 0.9, toss: short ? 0.5 : 0.8, draw: short ? 0 : toGo >= 7 ? 1 : 0.4, trap: short ? 1.2 : 0.7 })[p.hand!.scheme] / Math.sqrt(PLAYS.filter((q) => q.run === 'hand' && q.hand!.scheme === p.hand!.scheme).length); // (two of a kind: not twice as often)
   const pool = PLAYS.filter((p) => p.run).map((p) => ({ p, w: weight(p) }));
   let x = Math.random() * pool.reduce((t, e) => t + e.w, 0);
   for (const e of pool) { x -= e.w; if (x <= 0) return e.p; }

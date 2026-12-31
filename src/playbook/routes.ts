@@ -41,8 +41,13 @@ export const ROUTES = {
   bomb:      { name: 'BOMB',      end: 'continue', pts: [{ o: 0, d: 10 }, { o: -10, d: 45 }] },
   // screens
   screenRB:  { name: 'SCREEN',    end: 'stop',     delay: 0.4, pts: [{ o: 4.5, d: 1 }, { o: 6, d: 1.5 }] },
-  bubble:    { name: 'BUBBLE',    end: 'stop',     pts: [{ o: 2, d: -2.5 }, { o: 5, d: -2.5 }] },
+  bubble:    { name: 'BUBBLE',    end: 'stop',     pts: [{ o: 1.5, d: -1.4 }, { o: 7.5, d: -1.8 }] },
   tunnel:    { name: 'TUNNEL',    end: 'stop',     pts: [{ o: 0, d: 1 }, { o: -5, d: -1.5 }] },
+  swingOut:  { name: 'SWING',     end: 'stop',     pts: [{ o: 4, d: -0.4 }, { o: 10, d: 0.8 }] },
+  slip:      { name: 'SCREEN',    end: 'stop',     delay: 0.45, pts: [{ o: 0.5, d: -1.4 }, { o: 3.5, d: -1.2 }] },
+  comeback:  { name: 'COMEBACK',  end: 'stop',     pts: [{ o: 0, d: 14 }, { o: 3, d: 11.5 }] },
+  fade:      { name: 'FADE',      end: 'continue', pts: [{ o: 0, d: 3 }, { o: 4, d: 9 }, { o: 5.5, d: 40 }] },
+  whip:      { name: 'WHIP',      end: 'continue', pts: [{ o: 0, d: 2 }, { o: -3, d: 4.5 }, { o: 7, d: 5 }] },
   angle:     { name: 'ANGLE',     end: 'continue', pts: [{ o: 3, d: 0 }, { o: 2, d: 2.5 }, { o: -8, d: 7 }] },
   cornerPost:{ name: 'CORNER POST', end: 'continue', pts: [{ o: 0, d: 9 }, { o: 3, d: 13 }, { o: -3, d: 26 }] },
 } satisfies Record<string, RouteDef>;

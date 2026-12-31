@@ -9,12 +9,19 @@ import type { Actor, Sim } from './sim';
 import { type Vec, clamp, dist, lerp, moveToward, rand } from './util';
 
 /** One man blocking another at the line. up / out: how fast (yards a second) he moves him downfield and away from the hole. */
-interface Block { b: Actor; d: Actor; up: number; out: number; way: number; on: boolean; at: number; via: Vec | null }
+interface Block {
+  b: Actor; d: Actor; up: number; out: number; way: number; on: boolean; at: number; via: Vec | null;
+  jolt: number; // a puller (or a lead blocker) gets there at a run: how hard he hits him (yards a second, wearing off)
+  hit: boolean; // he gets there on the run (a puller, a lead blocker)
+  two: boolean; // somebody is helping him right now: a double team
+}
+/** A double team: b helps on another man's block until it's time, then goes up to his own man (or looks for one). */
+interface Combo { b: Actor; on: Block; until: number; then: Block | null; side: number }
 
 /** When the back gets it, sim seconds after the snap. */
-const MESH: Record<Handoff['scheme'], number> = { zone: 0.52, stretch: 0.52, power: 0.56, counter: 0.8, toss: 0.72, draw: 1.05 };
+const MESH: Record<Handoff['scheme'], number> = { zone: 0.52, stretch: 0.52, power: 0.56, counter: 0.8, toss: 0.72, draw: 1.05, trap: 0.5 };
 /** How much longer the linebackers need to see it (seconds): misdirection, or it looks like a pass. */
-const HIDES: Record<Handoff['scheme'], number> = { zone: 0, stretch: -0.03, power: 0, counter: 0.3, toss: -0.05, draw: 0 };
+const HIDES: Record<Handoff['scheme'], number> = { zone: -0.04, stretch: -0.03, power: -0.03, counter: 0.1, toss: -0.1, draw: 0, trap: 0 };
 export const PITCH = 0.34; // a toss leaves the QB's hands
 const HANDS_ON = 6; // px: close enough to block him
 const ARM = 4; // px: a blocked man this close to the runner can still get an arm on him
@@ -27,6 +34,7 @@ export class RunGame {
   readonly mesh: Vec; // where the back takes it (or fakes it)
   readonly at: number;
   private blocks: Block[] = [];
+  private combos: Combo[] = [];
   private want: number; // the hole he's running to (px across)
   private lookAt = 0;
   private cuts = 0; // how often he's changed his mind
@@ -64,7 +72,8 @@ export class RunGame {
   /** Who blocks whom: the men closest to the hole matter most; the last man on the back side is left alone. */
   private assign(): void {
     const { sim, side, gap, h } = this, mid = fx(sim.ballX);
-    const free = sim.offense.filter((a) => a.job === 'block' && a !== this.back), pulls = (h.pull ?? []).map((i) => free.find((a) => a.id === `OL${this.mirror ? 4 - i : i}`)).filter((a): a is Actor => !!a);
+    const free = sim.offense.filter((a) => a.job === 'block' && a !== this.back), pulls = (h.pull ?? []).map((i) => free.find((a) => a.id === `OL${this.mirror ? 4 - i : i}`)).filter((a): a is Actor => !!a), lead = free.find((a) => a.id === h.lead);
+    if (lead) pulls.push(lead);
     for (const b of free) { b.job = 'drive'; b.assigned = null; }
     const line = free.filter((b) => !pulls.includes(b));
     const near = (p: Actor, q: Actor) => Math.abs(p.x - gap) - Math.abs(q.x - gap);
@@ -76,21 +85,33 @@ export class RunGame {
       const b = line.filter((x) => !this.blocks.some((k) => k.b === x)).sort((p, q) => cost(p, d) - cost(q, d))[0];
       if (b && cost(b, d) < reach * YD) this.blocks.push(this.block(b, d));
     };
+    // a trap: the man over the hole is let through on purpose
+    const bait = h.scheme === 'trap' ? front.filter((d) => d.kind === 'dl').sort((p, q) => Math.abs(p.x - gap - side * YD) - Math.abs(q.x - gap - side * YD))[0] : null;
+    if (bait && pulls[0]) this.blocks.push({ ...this.block(pulls[0], bait), via: { x: gap - side * 1.4 * YD, y: fy(-1.7) } });
     for (const d of front) {
+      if (d === bait) continue;
       const backside = (d.x - mid) * side < -4 * YD;
-      if (backside && h.scheme === 'zone' && !line.some((b) => b.kind === 'te' && (b.x - mid) * side < 0)) continue; // nobody for him: the QB's fake has to hold him
+      if (backside && (h.scheme === 'zone' || h.scheme === 'counter' || h.scheme === 'trap') && !line.some((b) => b.kind === 'te' && (b.x - mid) * side < 0)) continue; // nobody for him: the QB's fake has to hold him
       give(d, 7);
     }
     for (const d of second) give(d, 7);
     for (const p of pulls) { // around the corner and up through the hole, on the first man there
+      if (this.blocks.some((k) => k.b === p)) continue;
       const d = [...second, ...front].find((x) => !this.blocks.some((k) => k.d === x) && (x.x - mid) * side > -3 * YD);
-      if (d) this.blocks.push({ ...this.block(p, d), via: { x: gap - side * YD, y: fy(-1.4) } });
+      if (d) this.blocks.push({ ...this.block(p, d), via: { x: gap - side * (p === lead ? 0 : YD), y: fy(p === lead ? -0.8 : -1.4) } });
     }
-    for (const b of line) { // nobody left for him: help out next door
-      if (this.blocks.some((k) => k.b === b)) continue;
-      const k = this.blocks.filter((x) => x.d.kind === 'dl').sort((p, q) => dist(p.d, b) - dist(q.d, b))[0];
-      if (k) { k.up += 0.7; k.out += 0.2; }
-      b.job = 'lead'; b.leadReadyAt = 0.5; // then he goes to find somebody
+    // double teams: a lineman on his way up to a linebacker (or with nobody to block) first helps move the man next door
+    const wide = h.scheme === 'stretch' || h.scheme === 'toss';
+    const helps = (b: Actor, then: Block | null) => {
+      const on = this.blocks.filter((k) => k.d.kind === 'dl' && k.b !== b && !k.via && !this.combos.some((c) => c.on === k) && Math.abs(k.d.x - b.x) < 3.6 * YD).sort((p, q) => near(p.d, q.d))[0];
+      if (!on) return false;
+      this.combos.push({ b, on, then, until: !then ? rand(0.85, 1.15) : b.kind === 'te' ? rand(0.36, 0.52) : rand(0.5, 0.74), side: Math.sign(b.x - on.b.x) || 1 });
+      return true;
+    };
+    for (const k of [...this.blocks].sort((p, q) => near(p.d, q.d))) if (!wide && second.includes(k.d) && line.includes(k.b)) helps(k.b, k);
+    for (const b of line) { // nobody left for him: help out next door, then find somebody
+      if (this.blocks.some((k) => k.b === b) || (b.kind === 'ol' && helps(b, null))) continue;
+      b.job = 'lead'; b.leadReadyAt = 0.4;
     }
     for (const p of pulls) if (!this.blocks.some((k) => k.b === p)) { p.job = 'lead'; p.leadReadyAt = 0.3; }
   }
@@ -99,8 +120,9 @@ export class RunGame {
   private block(b: Actor, d: Actor): Block {
     const { sim } = this, edge = sim.rd(b, 'blk') - (d.kind === 'dl' ? sim.rd(d, 'rsh') * 0.5 + sim.rd(d, 'tkl') * 0.5 : sim.rd(d, 'tkl'));
     const wrong = (d.x - this.gap) * (b.x - d.x) > 0, q = gauss() * 0.8 + edge * 0.05 + (d.kind === 'dl' ? 0.1 : 0.2) - (wrong ? 0.45 : 0);
-    const way = Math.sign(d.x - this.gap) || Math.sign(d.x - b.x) || 1, gapRun = this.h.scheme === 'power' || this.h.scheme === 'counter'; // (down blocks and double teams: more push)
-    return { b, d, up: clamp((gapRun ? 1.35 : 0.85) + q * 1.1, -1.6, 3.1), out: clamp(0.55 + q * 0.55, -0.5, 1.9), way, on: false, at: 0, via: null };
+    const way = Math.sign(d.x - this.gap) || Math.sign(d.x - b.x) || 1, gapRun = this.h.scheme === 'power' || this.h.scheme === 'counter' || this.h.scheme === 'trap'; // (down blocks: more push)
+    const here = d.kind === 'dl' && Math.abs(d.x - this.gap) < 3.2 * YD ? 0.4 : d.kind !== 'dl' && d.job !== 'rush' ? 0.6 : 0; // (a linebacker gets turned out of the hole) at the point of attack: this is the block that opens it
+    return { b, d, up: clamp((this.h.scheme === 'power' ? 1.35 : gapRun ? 1 : 0.75) + q * 1.1, -1.6, 3.1), out: clamp(0.55 + here + q * 0.6, -0.5, 2.3), way, on: false, at: 0, via: null, jolt: 0, hit: b.id === this.h.lead || !!this.h.pull?.some((i) => b.id === `OL${this.mirror ? 4 - i : i}`), two: false };
   }
 
   /** The fake is still on: the QB has his back half turned and can't throw yet. */
@@ -134,35 +156,60 @@ export class RunGame {
       for (const b of sim.blockers) {
         const r = b.engaged;
         if (!r || r.engagedBy !== b) continue;
-        r.heldBy = b; r.heldUntil = sim.t + rand(1.1, 2) * clamp(1 + sim.rd(b, 'blk') * 0.012, 0.7, 1.3);
-        b.blockTarget = r; b.job = 'lead'; b.leadReadyAt = sim.t;
+        // he wants the QB: let him go where he's going, and turn him away from the middle
+        const k = { ...this.block(b, r), on: true, at: sim.t };
+        k.up = Math.min(k.up, 0.1); k.out -= 0.15;
+        r.heldBy = b; r.heldUntil = sim.t + rand(1.2, 2.1) * clamp(1 + sim.rd(b, 'blk') * 0.012, 0.7, 1.3);
+        b.blockTarget = r; b.job = 'drive'; this.blocks.push(k);
       }
+      for (const b of sim.blockers) if (b !== back && b.kind !== 'qb' && !b.blockTarget) { b.job = 'lead'; b.leadReadyAt = sim.t; } // nobody on him: up to a linebacker
       for (const a of sim.actors) { a.engaged = null; a.engagedBy = null; }
       back.mv = { x: 0, y: -4 * YD };
     }
     for (const d of sim.defense) { // who sees it when (seconds from now)
       const lb = this.reads.get(d);
       d.react = d.job === 'rush' ? (sim.held(d) ? 0 : (d.x - this.gap) * this.side < -4 * YD ? rand(0.3, 0.6) : rand(0.05, 0.2)) // (the man on the back side has to respect the QB)
-        : h.scheme === 'draw' ? rand(0.45, 0.8) + (d.zone?.deep ? 0.25 : 0)
+        : h.scheme === 'draw' ? rand(0.15, 0.4) + (d.zone?.deep ? 0.1 : 0)
         : lb !== undefined ? Math.max(0, lb - sim.t)
-        : (d.zone?.deep ? rand(0.55, 0.95) : d.job === 'man' ? rand(0.6, 0.95) : rand(0.35, 0.65)) * (h.scheme === 'toss' ? 0.75 : 1); // (a toss is there for everybody to see)
+        : (d.zone?.deep ? rand(0.55, 0.95) : d.job === 'man' ? rand(0.6, 0.95) : rand(0.35, 0.65)) * (h.scheme === 'toss' ? 0.4 : h.scheme === 'stretch' ? 0.72 : 1); // (a toss is there for everybody to see)
       if (d.job === 'rush' && h.scheme === 'draw' && !sim.held(d)) d.react = rand(0.25, 0.4); // rushed right past him
     }
     sim.take(back);
   }
 
+  /** A puller (or a lead blocker) takes the first man to show in the hole, whoever he is. */
+  private inTheHole(k: Block): Actor {
+    const { sim } = this, spot = { x: this.gap, y: fy(2) };
+    const free = (d: Actor) => !sim.held(d) && sim.t >= d.stunUntil && d.y < k.b.y + YD && !this.blocks.some((o) => o !== k && o.d === d && (o.on || o.hit || !this.combos.some((m) => m.then === o)));
+    const best = sim.defense.filter((d) => free(d) && dist(d, spot) < 9 * YD).sort((p, q) => dist(p, spot) - dist(q, spot))[0];
+    return best && (!free(k.d) || dist(best, spot) < dist(k.d, spot) - YD) ? best : k.d;
+  }
+
   /** The blocks at the line and up to the linebackers. */
   line(dt: number): void {
     const { sim } = this, c = sim.carrier;
-    if (this.fake || this.h.scheme === 'draw') return;
+    if (this.fake || (this.h.scheme === 'draw' && !sim.handed)) return;
+    for (const k of this.blocks) k.two = false;
+    for (const m of [...this.combos]) { // shoulder to shoulder on one man
+      const { b, on } = m, d = on.d;
+      if (sim.t > m.until || !this.blocks.includes(on) || sim.t < d.stunUntil || (m.then && dist(b, m.then.d) < 3.1 * YD)) { // time to go up
+        this.combos.splice(this.combos.indexOf(m), 1);
+        if (!m.then) { b.job = 'lead'; b.leadReadyAt = sim.t; }
+        continue;
+      }
+      sim.run(b, { x: d.x + m.side * 3.4, y: d.y + 4.4 }, b.speed, dt);
+      on.two = on.on && dist(b, d) < HANDS_ON + 1.5;
+    }
     for (const k of [...this.blocks]) {
+      if (this.combos.some((m) => m.then === k)) continue; // still helping next door
+      if (k.hit && !k.on && this.h.scheme !== 'trap') k.d = this.inTheHole(k);
       const { b, d } = k, drop = () => { this.blocks.splice(this.blocks.indexOf(k), 1); if (d.heldBy === b) d.heldBy = null; b.blockTarget = null; b.job = 'lead'; b.leadReadyAt = sim.t + 0.35; };
       if (sim.t < d.stunUntil) { drop(); continue; }
       if (!k.on) {
         if (d.heldBy && d.heldBy !== b) { drop(); continue; }
         if (c && c.y < b.y - 4 * YD && dist(b, d) > 3 * YD) { drop(); continue; } // it's past him
         if (k.via) {
-          sim.run(b, k.via, b.speed * 1.2, dt);
+          sim.run(b, k.via, b.speed * 1.5, dt);
           if (dist(b, k.via) < 1.5 * YD || dist(b, d) < 2.6 * YD) k.via = null;
           if (dist(b, d) > HANDS_ON) continue;
         } else {
@@ -173,15 +220,22 @@ export class RunGame {
         const second = d.kind !== 'dl' && d.job !== 'rush', r = Math.random() + clamp((sim.rd(b, 'blk') - sim.rd(d, 'tkl')) * 0.01, -0.2, 0.2);
         if (second && r < 0.16) { d.react = 0; drop(); continue; } // he slips it
         k.on = true; k.at = sim.t; k.way = Math.sign(d.x - this.gap) || k.way;
+        if (k.hit) { // he's been running: he moves him, or puts him on his back
+          k.jolt = clamp(4.6 + (r - 0.5) * 3 + k.up * 0.5, 2, 7.5);
+          if (!d.user && r > 0.84) { sim.pancake(b, d); drop(); continue; }
+        }
         d.heldBy = b; b.blockTarget = d;
         d.heldUntil = sim.t + (second && r < 0.4 ? rand(0.35, 0.7) : clamp(1.95 + k.up * 0.4 + rand(-0.6, 0.8), 0.4, 3.6)) * (d.user && sim.userControl ? 0.6 : 1);
         continue;
       }
       if (!sim.held(d)) { drop(); continue; } // he got off it
       const tire = clamp(1.15 - (sim.t - k.at) * 0.45, 0.25, 1), rush = d.kind === 'dl' || d.job === 'rush';
-      d.x += k.way * Math.max(k.out, -0.3) * YD * tire * dt;
-      d.y -= (k.up * tire - (rush ? 0 : 0.2)) * YD * dt;
-      d.mv = { x: k.way * k.out * YD * tire, y: -k.up * YD * tire };
+      if (k.two) d.heldUntil = Math.max(d.heldUntil, sim.t + 0.35); // (nobody gets off a double team)
+      const up = k.up * tire + (k.two ? 1.5 : 0) + k.jolt * 0.45 - (rush ? 0 : 0.2), out = Math.max(k.out, -0.3) * tire + (k.two ? 0.7 : 0) + k.jolt * 0.9;
+      k.jolt *= Math.exp(-dt / 0.2);
+      d.x += k.way * out * YD * dt;
+      d.y -= up * YD * dt;
+      d.mv = { x: k.way * out * YD, y: -up * YD };
       moveToward(b, { x: d.x - k.way * 3, y: d.y + 5 }, b.speed * 1.1 * dt); // between him and the hole
     }
     for (const d of sim.defense) { // nobody on him yet: he comes off the ball
@@ -199,7 +253,7 @@ export class RunGame {
       if (!this.reading(d) || sim.held(d) || sim.t < d.stunUntil || sim.steering(d)) continue;
       if (this.fake) { if (sim.t > 0.14 && d.kind === 'db') sim.run(d, { x: d.x, y: d.y + 3 * YD }, 2.4 * YD, dt); else if (sim.t > 0.14) sim.run(d, { x: lerp(d.x, this.gap, 0.3), y: fy(1.8) }, d.speed * 0.78, dt); }
       else if (sim.t < at) sim.run(d, { x: d.x + this.side * (this.h.scheme === 'counter' ? -1.4 : 0.4) * 2 * YD, y: d.y + 2 * YD }, (this.h.scheme === 'counter' ? 2.8 : 1.6) * YD, dt); // (a counter gets him leaning the wrong way)
-      else sim.run(d, this.fit(d, this.gap), d.speed * 0.74, dt);
+      else sim.run(d, this.fit(d, this.gap), d.speed * 0.82, dt);
     }
   }
 
@@ -261,6 +315,7 @@ export class RunGame {
   reachesFor(c: Actor, d: Actor): boolean {
     if (this.tried.has(d) || dist(c, d) > ARM || d.heldBy?.kind === 'wr') return false;
     this.tried.add(d);
-    return Math.random() < 0.34 * clamp(1 + this.sim.rd(d, 'tkl') * 0.015, 0.6, 1.5);
+    const walled = d.heldBy && dist(d.heldBy, c) < dist(d, c); // his blocker is between them
+    return Math.random() < (walled ? 0.17 : 0.34) * clamp(1 + this.sim.rd(d, 'tkl') * 0.015, 0.6, 1.5);
   }
 }

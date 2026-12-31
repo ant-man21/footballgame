@@ -18,7 +18,7 @@ A full game against the CPU: **4 quarters of 3 minutes**, passing only, no kicks
 
 ### Between plays
 - **The huddle:** before every snap you call your play (offense) or your defense. **SAME PLAY / SAME CALL** repeats the last one; on defense **AUTO** lets the coordinator call it; on 4th down the offensive huddle offers **PUNT** (pick a play to go for it).
-- **Clock:** after a catch in bounds or a sack the clock keeps running while you huddle (2.5 game seconds per real second, up to a 25-second play clock shown on the scoreboard), so hurrying up saves time. Incompletions, out of bounds, scores and turnovers stop it. **Two-minute warning** in Q2 and Q4.
+- **Clock:** after a catch in bounds or a sack the clock keeps running while you huddle (1.5 game seconds per real second, up to a 25-second play clock shown on the scoreboard), so hurrying up saves time. Incompletions, out of bounds, scores and turnovers stop it. **Two-minute warning** in Q2 and Q4.
 - **Timeouts:** 3 per team per half (pips under the score). Call yours from the pause menu; the CPU uses its own late when it's behind.
 - **Pause** (top right): resume, timeout, settings, restart game.
 

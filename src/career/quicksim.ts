@@ -15,7 +15,7 @@ export interface SimOptions {
   runoff?: number;
 }
 /** What a person playing tends to burn between plays (coach-called plays, no huddle screen). */
-export const HUMAN_RUNOFF = 11;
+export const HUMAN_RUNOFF = 8;
 
 const EDGE_MAX = 15;
 

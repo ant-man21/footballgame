@@ -105,6 +105,8 @@ export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number
     ctx.fillRect(Math.round(px(rb.x)) - 1, Math.round(py(rb.d)) - 1, 3, 3);
     ctx.fillStyle = C.white;
     for (const i of h.pull ?? []) { const x = OL_SPOTS[i], to = h.gap - side; pixelLine(ctx, px(x), py(-1.4), px(x), py(-2.4)); pixelLine(ctx, px(x), py(-2.4), px(to), py(-2.4)); pixelLine(ctx, px(to), py(-2.4), px(to), py(1.5)); }
+    const lead = FORMATIONS[play.formation].skill.find((q) => q.id === h.lead);
+    if (lead && !fake) { pixelLine(ctx, px(lead.x), py(lead.d), px(h.gap), py(-0.5)); pixelLine(ctx, px(h.gap), py(-0.5), px(h.gap), py(2.5)); pixelLine(ctx, px(h.gap) - 2, py(2.5), px(h.gap) + 2, py(2.5)); }
     ctx.fillStyle = C.yellow;
   } else if (play.run) { // the QB's run: straight ahead (a sneak), or a step back and up the middle (a draw)
     const top = Math.round(py(play.run === 'sneak' ? 3 : 8));

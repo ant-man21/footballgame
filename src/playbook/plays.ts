@@ -42,9 +42,10 @@ export interface Play {
  * A run by the back. gap: where at the line it's aimed (yards across from the ball). pull: these linemen (0-4, left
  * to right) loop around and lead through the hole. zone = inside, read it and cut back; stretch = outside, bounce it
  * or cut it up; power = double teams and a puller; counter = a false step first; toss = a pitch to the edge;
- * draw = looks like a pass.
+ * draw = looks like a pass; trap = a lineman is let through on purpose, and the puller hits him from the side. lead: this
+ * man (an H-back) goes through the hole ahead of the back.
  */
-export interface Handoff { scheme: 'zone' | 'stretch' | 'power' | 'counter' | 'toss' | 'draw'; gap: number; pull?: number[] }
+export interface Handoff { scheme: 'zone' | 'stretch' | 'power' | 'counter' | 'toss' | 'draw' | 'trap'; gap: number; pull?: number[]; lead?: string }
 
 /** The back's way on a handoff (yards across from the ball, yards downfield), for the play card and the grass before the snap. */
 export function runPath(play: Play): [number, number][] {
@@ -282,10 +283,27 @@ export const PLAYS: Play[] = [
   },
   {
     id: 'tunnel', name: 'TUNNEL', category: 'screen', formation: 'spread', vs: 'VS MAN',
-    screen: { release: [3, 4], at: 0.45 },
+    screen: { release: [3, 4], at: 0.6 },
     routes: [
       { who: 'X', route: 'go' }, { who: 'H', route: 'seam' },
       { who: 'Y', route: 'stalk' }, { who: 'Z', route: 'tunnel' },
+      { who: 'RB', route: 'block' },
+    ],
+  },
+  {
+    id: 'swing', name: 'SWING SCREEN', category: 'screen', formation: 'spread', vs: 'VS BLITZ',
+    routes: [
+      { who: 'X', route: 'slant' }, { who: 'H', route: 'seam' },
+      { who: 'Y', route: 'stalk' }, { who: 'Z', route: 'stalk' },
+      { who: 'RB', route: 'swingOut' },
+    ],
+  },
+  {
+    id: 'te-screen', name: 'TE SCREEN', category: 'screen', formation: 'ace', vs: 'VS ZONE',
+    screen: { release: [0, 1], at: 0.55 },
+    routes: [
+      { who: 'X', route: 'go' }, { who: 'Y', route: 'slip' },
+      { who: 'H', route: 'drag' }, { who: 'Z', route: 'go' },
       { who: 'RB', route: 'block' },
     ],
   },
@@ -330,6 +348,30 @@ export const PLAYS: Play[] = [
     ],
   },
   {
+    id: 'comebacks', name: 'COMEBACKS', category: 'core', formation: 'spread', vs: 'VS COVER 2',
+    routes: [
+      { who: 'X', route: 'comeback' }, { who: 'H', route: 'seam' },
+      { who: 'Y', route: 'flat' }, { who: 'Z', route: 'comeback' },
+      { who: 'RB', route: 'checkdown' },
+    ],
+  },
+  {
+    id: 'whip', name: 'WHIP', category: 'quick', formation: 'trips', vs: 'VS BLITZ',
+    routes: [
+      { who: 'X', route: 'slant' }, { who: 'Y', route: 'whip' },
+      { who: 'H', route: 'seam' }, { who: 'Z', route: 'curl' },
+      { who: 'RB', route: 'block' },
+    ],
+  },
+  {
+    id: 'slot-fade', name: 'SLOT FADE', category: 'shots', formation: 'spread', vs: 'VS COVER 1',
+    routes: [
+      { who: 'X', route: 'hitch' }, { who: 'H', route: 'fade' },
+      { who: 'Y', route: 'snag' }, { who: 'Z', route: 'post' },
+      { who: 'RB', route: 'block' },
+    ],
+  },
+  {
     id: 'inside-zone', name: 'INSIDE ZONE', category: 'run', formation: 'spread', vs: 'VS MAN', run: 'hand', hand: { scheme: 'zone', gap: -3 },
     routes: [
       { who: 'X', route: 'stalk' }, { who: 'H', route: 'stalk' },
@@ -371,6 +413,34 @@ export const PLAYS: Play[] = [
       { who: 'Y', route: 'stalk' }, { who: 'Z', route: 'stalk' },
     ],
   },
+  {
+    id: 'outside-zone', name: 'OUTSIDE ZONE', category: 'run', formation: 'spread', vs: 'VS ZONE', run: 'hand', hand: { scheme: 'stretch', gap: -7.4 },
+    routes: [
+      { who: 'X', route: 'stalk' }, { who: 'H', route: 'stalk' },
+      { who: 'Y', route: 'stalk' }, { who: 'Z', route: 'stalk' },
+    ],
+  },
+  {
+    id: 'trap', name: 'TRAP', category: 'run', formation: 'spread', vs: 'VS MAN', run: 'hand', hand: { scheme: 'trap', gap: -0.4, pull: [3] },
+    routes: [
+      { who: 'X', route: 'stalk' }, { who: 'H', route: 'stalk' },
+      { who: 'Y', route: 'stalk' }, { who: 'Z', route: 'stalk' },
+    ],
+  },
+  {
+    id: 'iso', name: 'ISO', category: 'run', formation: 'heavy', vs: 'SHORT YARDAGE', run: 'hand', hand: { scheme: 'power', gap: -3, lead: 'H' },
+    routes: [
+      { who: 'X', route: 'stalk' }, { who: 'Y', route: 'block' },
+      { who: 'H', route: 'block' }, { who: 'Z', route: 'stalk' },
+    ],
+  },
+  {
+    id: 'sweep', name: 'SWEEP', category: 'run', formation: 'heavy', vs: 'VS COVER 4', run: 'hand', hand: { scheme: 'toss', gap: -11, pull: [1] },
+    routes: [
+      { who: 'X', route: 'stalk' }, { who: 'Y', route: 'block' },
+      { who: 'H', route: 'block' }, { who: 'Z', route: 'stalk' },
+    ],
+  },
   // play action: a run is faked first, so the linebackers step up; the ball can't go out until the fake is done
   {
     id: 'pa-cross', name: 'PA CROSS', category: 'action', formation: 'ace', vs: 'VS ZONE', hand: { scheme: 'zone', gap: -3 },
@@ -401,6 +471,22 @@ export const PLAYS: Play[] = [
     routes: [
       { who: 'X', route: 'post' }, { who: 'Y', route: 'block' },
       { who: 'H', route: 'sail' }, { who: 'Z', route: 'deepDig' },
+      { who: 'RB', route: 'block' },
+    ],
+  },
+  {
+    id: 'pa-flat', name: 'PA FLAT', category: 'action', formation: 'heavy', vs: 'SHORT YARDAGE', hand: { scheme: 'power', gap: -3 },
+    routes: [
+      { who: 'X', route: 'post' }, { who: 'Y', route: 'corner' },
+      { who: 'H', route: 'flat' }, { who: 'Z', route: 'dig' },
+      { who: 'RB', route: 'block' },
+    ],
+  },
+  {
+    id: 'pa-wheel', name: 'PA WHEEL', category: 'action', formation: 'spread', vs: 'VS COVER 2', hand: { scheme: 'zone', gap: -3 },
+    routes: [
+      { who: 'X', route: 'curl' }, { who: 'H', route: 'wheel' },
+      { who: 'Y', route: 'hitch' }, { who: 'Z', route: 'dig' },
       { who: 'RB', route: 'block' },
     ],
   },
