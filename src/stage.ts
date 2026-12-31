@@ -5,9 +5,10 @@
 // Field coordinates: u = yards across (0 = the middle, + = right), d = yards downfield from the
 // line of scrimmage, z = yards off the ground. World pixels (sim.ts) convert with uOf() / dOf().
 import { AIR, FAN_DOTS, FAN_SIZES, Fans, HALF, ROWS, SIDE, type Strip, type Theme, letters, paintEnd, paintField, paintSky, rng } from './arena';
-import { type Bones, type Hold, INK, type Look, POSES, type PoseName, drawBall, drawBody, handOnPicture, lookOf, running, turnTo } from './body';
+import { type Bones, type Hold, INK, type Look, POSES, type PoseName, drawBall, drawBody, effort, handOnPicture, lookOf, running, turnOver, turnTo } from './body';
 import { CX, LOS_Y, TIME_SCALE, YD } from './config';
 import { Px, pack, shade } from './px';
+import { jerseyOf } from './ratings';
 import type { Actor, Ball, Sim } from './sim';
 import type { TeamColor } from './sprites';
 import { type Vec, clamp, dist, lerp } from './util';
@@ -18,8 +19,8 @@ const ease = (t: number) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
 // the camera: tilted down PITCH, BACK yards from the spot it looks at; that spot sits at LOW of the picture's height
 const PITCH = 0.62, SN = Math.sin(PITCH), CS = Math.cos(PITCH), BACK = 35, LOW = 0.715, WIDTH = 43.5;
-const TALL = 3.6 / 80; // yards per life-size dot: players are drawn bigger than life so you can read them
-const HAND = 2.9, CHEST = 2.4, GRASS = 0.18; // yards: how high the ball leaves the QB's hand, is caught, and lies on the grass
+const MAN = 2.9, TALL = MAN / 80; // yards: players are drawn a little bigger than life (2 yards) so you can read them; and yards per life-size dot
+const HAND = MAN * 0.8, CHEST = MAN * 0.665, GRASS = 0.18; // yards: how high the ball leaves the QB's hand, is caught, and lies on the grass
 const FALL = 19; // yards a second, every second: a loose ball drops fast
 
 const GAP = 5; // yards from the end line to the wall
@@ -53,7 +54,10 @@ interface Grip { arms: 'grab' | 'over' | 'snatch' | 'swat'; side: number; yaw: n
 /** One player's body between frames. */
 interface Body {
   cell: number; look: Look; kit: TeamColor; u: number; d: number; vu: number; vd: number; z: number; yaw: number; gaze: number;
-  b: Bones; run: number; pose: string; since: number; ball: Hold; drawn: boolean; grip: Grip | null; over: boolean;
+  au: number; ad: number; // how he's speeding up, slowing down or cutting (yards a second, every second)
+  off: Bones; // what's left of his last pose: it melts away
+  b: Bones; run: number; hard: number; // hard: how long his strides are (effort())
+  pose: string; since: number; ball: Hold; drawn: boolean; grip: Grip | null; over: boolean;
 }
 interface Act { pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; side?: number; yaw: number; gaze?: number; ball?: Hold; hop?: number; rate?: number; stiff?: boolean }
 /** Where something is: on the picture, and how far downfield and off the ground. */
@@ -184,8 +188,8 @@ export class Stage {
     if (!m || m.kit !== kit) {
       const yaw = p.team === 'off' ? 0 : Math.PI, act = this.act(p, null, s);
       m = {
-        cell: i, look: lookOf(p.pl?.name ?? p.id, p.kind, kit), kit, u: uOf(p.x), d: dOf(p.y), vu: 0, vd: 0, z: 0, yaw, gaze: yaw,
-        b: [...POSES[act.pose === 'run' ? 'idle' : act.pose]], run: (i * 1.7) % TAU, pose: '', since: this.clock, ball: null, drawn: false, grip: null, over: false,
+        cell: i, look: lookOf(p.pl?.name ?? p.id, p.kind, kit, jerseyOf(p.pl)), kit, u: uOf(p.x), d: dOf(p.y), vu: 0, vd: 0, z: 0, yaw, gaze: yaw, au: 0, ad: 0, off: new Array(20).fill(0),
+        b: [...POSES[act.pose === 'run' ? 'idle' : act.pose]], run: (i * 1.7) % TAU, hard: 0.1, pose: '', since: this.clock, ball: null, drawn: false, grip: null, over: false,
       };
       this.bodies.set(p, m);
     }
@@ -313,18 +317,27 @@ export class Stage {
         m.vu *= q; m.vd *= q;
       }
       const k = 1 - Math.exp(-14 * dt), jump = Math.hypot(u - m.u, d - m.d) > 6; // (put somewhere else, not run there)
+      const wu = m.vu, wd = m.vd, h = 1 - Math.exp(-9 * dt);
       if (!over) m.vu = jump ? 0 : lerp(m.vu, clamp((u - m.u) / dt, -14, 14), k);
       if (!over) m.vd = jump ? 0 : lerp(m.vd, clamp((d - m.d) / dt, -14, 14), k);
+      m.au = lerp(m.au, jump ? 0 : clamp((m.vu - wu) / dt, -40, 40), h); m.ad = lerp(m.ad, jump ? 0 : clamp((m.vd - wd) / dt, -40, 40), h);
+      const went = jump ? 0 : Math.min(Math.hypot(u - m.u, d - m.d), 16 * dt); // yards since the last frame
       m.u = u; m.d = d;
       const a = this.act(p, m, s), speed = Math.hypot(m.vu, m.vd), name = a.pose + (a.arms ?? '');
-      if (name !== m.pose) { m.pose = name; m.since = this.clock; }
+      const fresh = name !== m.pose;
+      if (fresh) { m.pose = name; m.since = this.clock; }
       const since = this.clock - m.since;
       let goal: Bones;
       if (a.pose === 'run') {
-        // backwards when he's going away from where he's facing
-        const push = a.arms === 'push', dir = push || Math.cos(turnTo(a.yaw, Math.atan2(m.vu, m.vd))) > -0.2 ? 1 : -1;
-        m.run += dt * dir * (push ? 10 : 4.5 + speed * 1.02);
-        goal = running(m.run, push ? 0.32 : clamp(speed / 6.6, 0.4, 1), a.arms);
+        const push = a.arms === 'push', way = push ? 0 : turnTo(m.yaw, Math.atan2(m.vu, m.vd)), sn = Math.sin(m.yaw), cs = Math.cos(m.yaw);
+        m.hard = lerp(m.hard, effort(push ? 2.6 : speed, way), 1 - Math.exp(-(fresh ? 1e3 : 5) * dt));
+        m.run += (push ? Math.max(went, 2.6 * dt) : went) * turnOver(m.hard, TALL); // (exactly as fast as the grass goes by under the foot that's down)
+        goal = running(m.run, m.hard, a.arms, way);
+        if (!push) { // he leans into his cuts, into a sprint, and back when he pulls up
+          goal[16] = clamp((m.au * cs - m.ad * sn) * 0.013, -0.42, 0.42);
+          goal[1] += clamp((m.au * sn + m.ad * cs) * 0.012, -0.3, 0.32);
+          if (speed > 3.5 && Math.abs(goal[16]) > 0.3 && Math.random() < dt * 16) this.puffs.push({ u, d: d - 0.1, a: 0.1, s: 0.8 }); // his cleats dig in
+        }
       } else {
         goal = [...POSES[a.pose]];
         if (a.pose === 'idle' || a.pose === 'ready' || a.pose === 'split' || a.pose === 'gun' || a.pose === 'hips') goal[0] += Math.sin(this.clock * 3.6 + i * 1.3) * 0.9; // breathing
@@ -334,12 +347,16 @@ export class Stage {
         if (a.pose !== 'run' && a.pose !== a.arms && a.arms === 'swat') { const q = POSES[a.arms as PoseName]; for (const n of [3, 4, 5, 6, 11, 12]) goal[n] = q[n]; }
         goal[11] += a.side; goal[12] += a.side;
       }
-      const e = 1 - Math.exp(-(a.rate ?? 18) * dt);
-      for (let n = 0; n < 14; n++) m.b[n] = lerp(m.b[n], goal[n], e);
-      m.b[14] = goal[14]; m.b[15] = goal[15]; // (elbows snap: in between makes no sense)
-      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.85 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : 0;
+      const e = Math.exp(-(a.rate ?? 18) * dt);
+      for (let n = 0; n < 20; n++) {
+        if (n === 14 || n === 15) { m.b[n] = goal[n]; continue; } // (elbows snap: in between makes no sense)
+        if (fresh) m.off[n] = m.b[n] - goal[n]; // from one pose into the next; a stride itself is never slowed down
+        m.off[n] *= e;
+        m.b[n] = goal[n] + m.off[n];
+      }
+      const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.75 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : 0;
       m.z = lerp(m.z, z, 1 - Math.exp(-20 * dt));
-      m.yaw += turnTo(m.yaw, a.yaw) * (1 - Math.exp(-11 * dt));
+      m.yaw += turnTo(m.yaw, a.yaw) * (1 - Math.exp(-13 * dt));
       const watch = a.gaze !== undefined ? turnTo(m.yaw, a.gaze) : a.stiff || sim.phase === 'presnap' || sim.phase === 'done' || p === sim.carrier ? 0 : turnTo(m.yaw, Math.atan2(uOf(eye.x) - u, dOf(eye.y) - d));
       m.gaze += turnTo(m.gaze, m.yaw + clamp(watch, -1.25, 1.25)) * (1 - Math.exp(-9 * dt));
       m.ball = a.ball ?? null;
@@ -699,7 +716,7 @@ export class Stage {
       if (!m) continue;
       const k = this.scale(m.d) * TALL, X = this.px(m.u, m.d), Y = this.py(m.d);
       if (Y < -50 || Y > this.H + 90 || X < -50 || X > this.W + 50) { m.drawn = false; continue; }
-      this.shadow(m.u, m.d, (m.look.big ? 15 : 12) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
+      this.shadow(m.u, m.d, (m.look.big ? 16 : 13) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
       const c = this.cells[m.cell]; // whoever matters is drawn anew every frame, the others every second one
       if (!m.drawn || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, 1), m.yaw, m.gaze, m.ball); }
       jobs.push([m.d, () => {
@@ -741,7 +758,7 @@ export class Stage {
         scr.mix(R(p.x) - (w >> 1), R(p.y) - (w >> 1), w, w, PALE, 0.55 - i * 0.055);
       }
     }
-    drawBall(c, clamp(k * 0.36, 3.4, 8), angle);
+    drawBall(c, clamp(k * 0.31, 3.2, 7), angle);
     scr.stamp(c, R(b.x), R(b.y));
   }
 
@@ -759,7 +776,7 @@ export class Stage {
     const cheer = s.sim.phase === 'done' && s.players && (s.party || s.sim.result === 'int');
     this.bench.forEach((m, i) => {
       const yard = (first + (i >> 1)) * 3.7 + (i % 3) * 0.4, d = yard - s.ballOn, mine = !(i & 1), up = cheer && mine === (s.party || !s.onOffense);
-      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 0.78), c = this.side[i];
+      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 0.7), c = this.side[i];
       if (yard > 108 || X < -30 || X > this.W + 30 || Y < -10 || Y > this.H + 60) return;
       if (Math.abs(k - m.k) > 0.03 || (this.tick + i) % 8 === 0) { // a new drawing now and then
         const goal = POSES[up ? 'cheer' : m.pose], yaw = m.u < 0 ? 1.9 : -1.9;

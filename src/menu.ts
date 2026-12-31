@@ -126,10 +126,11 @@ export class Menu {
   /** PLAY NOW's level picker: HIGH SCHOOL / COLLEGE (random schools) / PRO (the classic game), BACK. */
   levelLayout(v: View) {
     const w = v.landscape ? 150 : 128, x = Math.round((v.w - w) / 2);
-    const y0 = v.landscape ? 52 : 120, h = v.landscape ? 22 : 26, gap = v.landscape ? 5 : 7;
+    const y0 = v.landscape ? 53 : 112, h = v.landscape ? 22 : 26, gap = v.landscape ? 5 : 7;
     const r = (i: number) => ({ x, y: y0 + i * (h + gap), w, h });
-    const back = { x: Math.round(v.w / 2 - 30), y: y0 + 3 * (h + gap) + (v.landscape ? 2 : 6), w: 60, h: 16 };
-    return { hs: r(0), college: r(1), pro: r(2), back };
+    const side = { x, y: y0 + 3 * (h + gap) + (v.landscape ? 1 : 8), w, h: v.landscape ? 15 : 18 }; // both sides of the ball, or offense only
+    const back = { x: Math.round(v.w / 2 - 30), y: side.y + side.h + (v.landscape ? 5 : 10), w: 60, h: v.landscape ? 14 : 16 };
+    return { hs: r(0), college: r(1), pro: r(2), side, back };
   }
 
   /** Settings panel rows: label plus < value > arrows. From the title screen it also has the quarter length. */
@@ -154,6 +155,7 @@ export class Menu {
       if (this.pickLevel) { // PLAY NOW: which level
         const P = this.levelLayout(v);
         if (hit(P.back, p)) { this.pickLevel = false; return null; }
+        if (hit(P.side, p)) { this.o.settings.defense = this.o.settings.defense === 'sim' ? 'play' : 'sim'; return { type: 'settings' }; }
         for (const [k, r] of [['hs', P.hs], ['college', P.college], ['pro', P.pro]] as const) if (hit(r, p)) { this.pickLevel = false; return { type: 'start', level: k }; }
         return null;
       }
@@ -254,7 +256,7 @@ export class Menu {
     drawText(ctx, 'FOOTBALL', mid, ty, { scale: 4, color: C.yellow, shadow: C.red, align: 'center' });
     ctx.fillStyle = C.red;
     ctx.fillRect(Math.round(mid - 70), ty + 26, 140, 1);
-    drawText(ctx, 'PASS-FIRST POCKET GRIDIRON', mid, ty + 31, { align: 'center', color: C.grey });
+    if (!this.pickLevel || !v.landscape) drawText(ctx, 'PASS-FIRST POCKET GRIDIRON', mid, ty + 31, { align: 'center', color: C.grey });
     const L = this.titleLayout(v);
     const btn = (r: Rect, label: string, color: string, scale = 1) => {
       box(ctx, r, C.ink, color);
@@ -266,8 +268,10 @@ export class Menu {
       btn(P.hs, 'HIGH SCHOOL', C.orange, 2);
       btn(P.college, 'COLLEGE', C.yellow, 2);
       btn(P.pro, 'PRO', C.green, 2);
+      const only = this.o.settings.defense === 'sim';
+      btn(P.side, only ? 'YOU PLAY: OFFENSE ONLY' : 'YOU PLAY: OFFENSE + DEFENSE', only ? C.blue : C.white);
       btn(P.back, 'BACK', C.grey);
-      drawText(ctx, 'RANDOM SCHOOLS', mid, P.back.y + P.back.h + 6, { align: 'center', color: C.darkGrey });
+      if (!v.landscape) drawText(ctx, 'TAP TO CHANGE', mid, P.side.y + P.side.h + 3, { align: 'center', color: C.darkGrey });
       return;
     }
     btn(L.play, 'PLAY NOW', C.green, 2);

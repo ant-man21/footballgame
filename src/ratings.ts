@@ -61,6 +61,25 @@ export interface Player { slot: string; pos: Pos; name: string; r: Ratings; ovr:
  */
 export interface Roster { name: string; players: Player[]; tier?: number }
 
+const NUMBERS: Record<Pos, [number, number][]> = { // what each position may wear, the usual range first
+  NB: [[20, 39], [1, 19]], QB: [[1, 19]], WR: [[1, 19], [80, 89]], RB: [[20, 49], [1, 19]], TE: [[80, 89], [40, 49]], OL: [[50, 79]], DL: [[90, 99], [50, 79]], LB: [[40, 59], [1, 39]], CB: [[20, 39], [1, 19]], S: [[20, 49], [1, 19]],
+};
+const jerseys = new WeakMap<Player, number>();
+/** Hands out the jerseys: everybody on a team has his own number, the same one every time (it comes from his name). */
+export function dress(team: Roster): void {
+  if (!team.players[0] || jerseys.has(team.players[0])) return;
+  const taken = new Set<number>();
+  for (const p of team.players) {
+    let h = 2166136261;
+    for (const c of p.name + p.pos) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+    const free = NUMBERS[p.pos].map(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i).filter((n) => !taken.has(n))).find((l) => l.length) ?? [h % 100];
+    const n = free[h % free.length];
+    taken.add(n);
+    jerseys.set(p, n);
+  }
+}
+export const jerseyOf = (p: Player | undefined): number | undefined => p && jerseys.get(p);
+
 /** Slots on the field and their positions. Offense: QB, line, X/H/Y/Z/RB. Defense: the DEF_BASE ids plus a nickel. */
 const OFF_SLOTS: [string, Pos][] = [
   ['QB', 'QB'], ['X', 'WR'], ['Z', 'WR'], ['H', 'WR'], ['Y', 'WR'], ['TE', 'TE'], ['RB', 'RB'],
@@ -111,6 +130,15 @@ export function makeRoster(name: string, strength = 0, tier = 0): Roster {
 /** The norm for a position and rating at a tier. */
 export const normFor = (pos: Pos, k: RatingKey, tier = 0) => (NORMS[pos][k] ?? 55) + tier;
 
+/** How strong a roster's offense and defense are next to an average one of its level (rating points), for the quick-sim. */
+export function rosterUnits(t: Roster): { off: number; def: number } {
+  const mean = (d: boolean) => {
+    const l = t.players.filter((p) => ['DL', 'LB', 'CB', 'S', 'NB'].includes(p.pos) === d);
+    const norm = (pos: Pos) => overall(pos, Object.fromEntries(RATING_KEYS.map((k) => [k, normFor(pos, k, t.tier)])) as unknown as Ratings);
+    return l.reduce((s, p) => s + p.ovr - norm(p.pos), 0) / Math.max(1, l.length);
+  };
+  return { off: mean(false), def: mean(true) };
+}
 export const teamOvr = (t: Roster) => Math.round(t.players.reduce((s, p) => s + p.ovr, 0) / t.players.length);
 
 /** How far a rating is from the norm for this player's position (in rating points). */

@@ -5,7 +5,8 @@ export type Speed = 'slow' | 'normal' | 'fast';
 export type AimPref = 'pull' | 'aim';
 export type QuarterLen = '1' | '1.5' | '2' | '2.5' | '3' | '3.5' | '4'; // minutes
 
-export interface Settings { difficulty: Difficulty; speed: Speed; aim: AimPref; quarter: QuarterLen }
+/** defense: in PLAY NOW games you play both sides, or offense only (the other team's drives are simulated; a career has its own choice). */
+export interface Settings { difficulty: Difficulty; speed: Speed; aim: AimPref; quarter: QuarterLen; defense: 'play' | 'sim' }
 
 export const DIFFICULTIES: { id: Difficulty; name: string }[] = [
   { id: 'rookie', name: 'ROOKIE' }, { id: 'pro', name: 'PRO' }, { id: 'allpro', name: 'ALL-PRO' },
@@ -31,7 +32,7 @@ export const DIFFICULTY_TUNING: Record<Difficulty, { strength: number; speed: nu
 export const SPEED_FACTOR: Record<Speed, number> = { slow: 0.82, normal: 1, fast: 1.15 };
 
 const KEY = 'footballgame.settings';
-const DEFAULTS: Settings = { difficulty: 'pro', speed: 'normal', aim: 'pull', quarter: '2.5' };
+const DEFAULTS: Settings = { difficulty: 'pro', speed: 'normal', aim: 'pull', quarter: '2.5', defense: 'play' };
 
 export function loadSettings(): Settings {
   try {

@@ -1,7 +1,7 @@
 // Ties everything together: a full game (Match), the huddle (calling plays on
 // both sides of the ball), the clock between plays, timeouts, pause, input,
 // aiming, the CPU quarterback when you're on defense, and drawing.
-import { C, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PULL_POWER, RESULT_TIME, TIME_SCALE, W, YD, fx } from './config';
+import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POWER, RESULT_TIME, W, YD, fx } from './config';
 import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { drawText, textWidth } from './font';
@@ -24,7 +24,7 @@ import { drawBlimp } from './blimp';
 import { Intro, type IntroInfo } from './intro';
 import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
-import { type Roster, loadRoster, makeRoster, saveRoster } from './ratings';
+import { type Roster, loadRoster, makeRoster, rosterUnits, saveRoster } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View } from './view';
 import { inkOn } from './ui/kit';
@@ -34,7 +34,7 @@ const SNAP_CATCH = 0.3;
 /** Half of all throws land inside this fraction of the landing oval (the throw error is centre-weighted). */
 const HALF_RING = 0.6; // sim seconds for the QB to catch the shotgun snap
 const AIM_OFFSET = 10; // AIM mode: the landing spot sits this far above your finger (screen px)
-const DEF_PRESNAP = 2.2; // seconds after you call your defense before the CPU snaps
+const DEF_PRESNAP = 1.7; // seconds after you call your defense before the CPU snaps
 const STICK_RANGE = 22; // joystick: drag this far (screen px) for full speed
 const BETWEEN_RATE = 2.5; // game seconds that run off per real second between plays (clock running)
 const USER_DEFENDER = 'MIKE';
@@ -139,6 +139,7 @@ export class Game {
   camY = 0; // scrolls the flat field (the title screen and the pregame show)
   careerGame: CareerGameSetup | null = null; // playing a career game (coach calls the plays), or a high school / college exhibition
   level: Level = 'pro'; // PLAY NOW's level of play
+  private form = 0; // a PRO game with their drives simulated: how hot their offense is today (as in CareerGameSetup)
   intro: Intro | null = null; // the pregame show
   private afterIntro: (() => void) | null = null;
   /** The pregame show plays before a game (automated tests turn it off unless they test it). */
@@ -309,7 +310,7 @@ export class Game {
 
   newGame(): void {
     if (this.level !== 'pro') { // random schools at that level, in their colours and stadium
-      this.playCareerGame(exhibitionSetup(this.level, Number(this.settings.quarter) * 60, DIFFICULTY_TUNING[this.settings.difficulty].strength, () => this.newGame()));
+      this.playCareerGame(exhibitionSetup(this.level, Number(this.settings.quarter) * 60, DIFFICULTY_TUNING[this.settings.difficulty].strength, this.settings.defense === 'sim', () => this.newGame()));
       return;
     }
     this.careerGame = null;
@@ -317,6 +318,7 @@ export class Game {
     this.light = LIGHTS[Math.floor(Math.random() * 3)];
     this.hookMatch();
     this.cpuTeam = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength); // a new opponent each game
+    this.form = gauss() * SIM_DEF.formSd;
     this.history = [];
     this.throws = [];
     this.lastPlayId = null;
@@ -367,6 +369,7 @@ export class Game {
     this.cpuTimeout();
 
     if (cg && !this.autoplay && this.careerHuddle(cg)) return;
+    if (!cg && !this.autoplay && !this.onOffense && this.settings.defense === 'sim') { this.simTheirDrive({ you: rosterUnits(this.team), cpu: rosterUnits(this.cpuTeam) }, this.form); return; } // PRO, offense only
     if (this.onOffense) {
       if (this.autoplay) {
         if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return;
@@ -407,31 +410,33 @@ export class Game {
       this.showToast(`COACH: ${play.name}`, C.white);
       return true;
     }
-    if (cg.simDefense) {
-      const before = m.score.cpu;
-      // a simulated opponent drive: a run-heavy high school offense (the clock keeps running) against your
-      // whole defense, so it scores at a football rate, not the arcade passing rate of a played drive
-      const u = { you: { ...cg.units.you, def: cg.units.you.def + SIM_DEF.bonus }, cpu: { ...cg.units.cpu, off: cg.units.cpu.off + (cg.form ?? 0) } };
-      const r = simDrive(m, u, { runoff: SIM_DEF.runoff });
-      const name = m.names.cpu;
-      const what = { td: 'TOUCHDOWN', safety: 'SAFETY', fg: 'FIELD GOAL', fgmiss: 'MISSED FG', punt: 'PUNT', int: 'INTERCEPTED!', downs: 'STOPPED ON DOWNS', half: 'END OF HALF', end: 'END OF GAME' }[r.end];
-      const good = r.end === 'int' || r.end === 'downs' || r.end === 'fgmiss';
-      this.banner = {
-        headline: `${name} DRIVE`, color: r.end === 'td' || r.end === 'fg' ? C.red : good ? C.green : C.grey,
-        detail: `${what} - ${r.plays} PLAYS ${r.yards} YDS`,
-        note: m.score.cpu > before ? `${name} +${m.score.cpu - before}` : m.over ? 'FINAL' : undefined, kind: 'note',
-      };
-      this.menu = null;
-      this.screen = 'banner';
-      this.bannerAt = this.clock;
-      this.runoff = 0;
-      return true;
-    }
+    if (cg.simDefense) { this.simTheirDrive(cg.units, cg.form ?? 0); return true; }
     if (!cg.coachCalls) return false;
     if (d.down === 4 && this.cpuFourthDown(m.score.cpu - m.score.you)) return true;
     this.defCall = null; // the coordinator's call; you play the MIKE
     this.setupSnap();
     return true;
+  }
+
+  /** The other team's drive, simulated (you only play offense): what came of it goes on the banner. */
+  private simTheirDrive(units: Record<Side, Units>, form: number): void {
+    const m = this.match, before = m.score.cpu;
+    // a simulated opponent drive: a run-heavy high school offense (the clock keeps running) against your
+    // whole defense, so it scores at a football rate, not the arcade passing rate of a played drive
+    const u = { you: { ...units.you, def: units.you.def + SIM_DEF.bonus }, cpu: { ...units.cpu, off: units.cpu.off + form } };
+    const r = simDrive(m, u, { runoff: SIM_DEF.runoff });
+    const name = m.names.cpu;
+    const what = { td: 'TOUCHDOWN', safety: 'SAFETY', fg: 'FIELD GOAL', fgmiss: 'MISSED FG', punt: 'PUNT', int: 'INTERCEPTED!', downs: 'STOPPED ON DOWNS', half: 'END OF HALF', end: 'END OF GAME' }[r.end];
+    const good = r.end === 'int' || r.end === 'downs' || r.end === 'fgmiss';
+    this.banner = {
+      headline: `${name} DRIVE`, color: r.end === 'td' || r.end === 'fg' ? C.red : good ? C.green : C.grey,
+      detail: `${what} - ${r.plays} PLAYS ${r.yards} YDS`,
+      note: m.score.cpu > before ? `${name} +${m.score.cpu - before}` : m.over ? 'FINAL' : undefined, kind: 'note',
+    };
+    this.menu = null;
+    this.screen = 'banner';
+    this.bannerAt = this.clock;
+    this.runoff = 0;
   }
 
   /** Late in a half, a trailing CPU uses its timeouts to save the clock. */
@@ -764,7 +769,8 @@ export class Game {
     // Between plays the clock keeps running (if it's running), up to the play clock.
     const between = this.screen === 'huddle' || this.screen === 'banner' || (this.screen === 'play' && sim.phase === 'presnap');
     if (between && this.match.clockRunning && this.runoff < PLAY_CLOCK) {
-      const step = Math.min(dt * BETWEEN_RATE, PLAY_CLOCK - this.runoff);
+      const quick = this.screen === 'banner' ? RESULT_TIME / this.bannerSecs : 1; // (a short look at the result costs as much of the clock as a long one)
+      const step = Math.min(dt * BETWEEN_RATE * quick, PLAY_CLOCK - this.runoff);
       this.runoff += step;
       const ev = this.match.tickBetween(step);
       if (ev === 'warning') this.showToast('TWO-MINUTE WARNING');
@@ -774,7 +780,7 @@ export class Game {
     if (this.screen === 'halftime') { if (this.clock - this.halftimeAt > HALFTIME_SECS) this.startHuddle(); return; }
     if (this.screen === 'banner') {
       if (this.banner?.kind === 'kick') { if (this.clock - this.bannerAt > RESULT_TIME * 3) this.kick(false); } // waited: kick it deep
-      else if (this.clock - this.bannerAt > RESULT_TIME) this.afterBanner();
+      else if (this.clock - this.bannerAt > this.bannerSecs) this.afterBanner();
       return;
     }
     if (this.screen !== 'play') return;
@@ -811,7 +817,7 @@ export class Game {
       if (this.onOffense && sim.ball && sim.result !== 'run' && sim.result !== 'sack') { // what the defense remembers about your throws
         this.throws = [...this.throws, { who: sim.target?.id ?? null, depth: (LOS_Y - sim.ball.aim.y) / YD }].slice(-8);
       }
-      const b = this.match.afterPlay(rawFromSim(sim), sim.t / TIME_SCALE);
+      const b = this.match.afterPlay(rawFromSim(sim), sim.t / CLOCK_SCALE);
       // next snap: where the play ended (on the hash if it ended outside it); the middle after a change of possession,
       // except an interception or turnover on downs, spotted from the other side's view
       const halftime = q === 2 && this.match.quarter === 3;
@@ -833,6 +839,12 @@ export class Game {
       }
     }
 
+  }
+
+  /** How long the result stays up: an ordinary play gets out of the way. */
+  private get bannerSecs(): number {
+    const b = this.banner, s = this.sim, big = s.touchdown || s.result === 'int' || s.result === 'sack' || !!b?.note || this.match.over || this.match.clock <= 0;
+    return b?.kind === 'play' && !big && b.headline !== 'TURNOVER ON DOWNS' ? PLAY_TIME : RESULT_TIME;
   }
 
   /** Where (across the field) the next snap goes after this play: the hash rule. */

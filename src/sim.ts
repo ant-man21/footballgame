@@ -1,10 +1,10 @@
 // The on-field simulation. No drawing or DOM here, so it can be stepped in tests.
-import { CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, MAX_THROW, QB_DEPTH, ROUTE_COLORS, TIME_SCALE, YD, fx, fy } from './config';
+import { CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, MAX_THROW, QB_DEPTH, ROUTE_COLORS, TIME_SCALE, YD, fx, fy } from './config';
 import { CALLS, type Call, DEF_BASE, type DefId, type DefKind, ZONES, type ZoneDef, type ZoneKey, pickCall } from './defense/calls';
 import { FORMATIONS, OL_DEPTH, OL_SPOTS, type SkillType } from './playbook/formations';
 import type { Play } from './playbook/plays';
 import { ROUTES, type RouteDef, routeYards } from './playbook/routes';
-import { type Player, type RatingKey, type Roster, delta, playerFor } from './ratings';
+import { type Player, type RatingKey, type Roster, delta, dress, playerFor } from './ratings';
 import { type Vec, clamp, dist, lerp, moveToward, rand, unit } from './util';
 
 export type Team = 'off' | 'def';
@@ -45,6 +45,11 @@ const STUN_TIME = 0.7; // a defender who misses a tackle is out of the play this
 const SCREEN_DIST = 6; // a receiver this close to a pursuer slows him down
 const USER_SPEED = 1.15; // your linebacker gets a little extra jump
 
+// Running: nobody is at full speed at once, and nobody turns on a dime
+const DRIVE = 34 * YD; // px a second, every second: how hard a man can push off to speed up or change direction
+const MIRROR = 100 * YD, BREAK = 60 * YD; // a man defender on his toes in front of his receiver; a zone defender breaking on the ball, or anybody closing in on the runner
+const CUT = 0.55, REGAIN = 2.2; // a receiver's cut: how much speed a full turn back costs him, and how much of it he gets back a second
+
 // Line play
 const ENGAGE_DIST = 7.5;
 const SACK_DIST = 6;
@@ -79,6 +84,8 @@ export interface Actor {
   shedAt: number; // sim time when the rusher beats his block
   burstAt: number; // sim time he started running free (ramps up to full speed)
   push: number; // px/s a blocked rusher drives the blocker back
+  pace: number; // receivers: how much of his speed he has right now (a cut costs some)
+  mv: Vec; // how he's moving (run()): px per sim-second
   // run after catch
   vel: Vec;
   stunUntil: number;
@@ -145,7 +152,7 @@ function gauss(): number {
 export function flightFor(from: Vec, to: Vec, zip = 1): { dur: number; peak: number } {
   const d = dist(from, to);
   // deep balls hang in the air, giving defenders time to close
-  return { dur: (0.35 + d / 150) * TIME_SCALE * zip, peak: clamp(d * 0.28, 5, 56) * (0.4 + 0.6 * zip) };
+  return { dur: (0.35 + d / 150) * CLOCK_SCALE * zip, peak: clamp(d * 0.28, 5, 56) * (0.4 + 0.6 * zip) };
 }
 
 function makeActor(id: string, team: Team, kind: Kind, x: number, y: number): Actor {
@@ -155,7 +162,7 @@ function makeActor(id: string, team: Team, kind: Kind, x: number, y: number): Ac
     man: null, zone: null, goal: { x, y }, react: 0,
     assigned: null, engaged: null, beatenBy: [], setSpot: { x, y: y + 1.5 * YD },
     engagedBy: null, shedAt: Infinity, burstAt: 0, push: 0,
-    vel: { x: 0, y: 0 }, stunUntil: 0, read: { x: 0, y: 0 }, user: false, leverage: 1, cushion: 1,
+    pace: 1, mv: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, stunUntil: 0, read: { x: 0, y: 0 }, user: false, leverage: 1, cushion: 1,
     delay: 0, blockTarget: null, leadReadyAt: 0, heldBy: null, heldUntil: 0, keyDelay: 0, pl: undefined,
   };
 }
@@ -317,6 +324,7 @@ export class Sim {
       const kind = id === 'SAM' && wideouts >= 3 ? 'db' : b.kind;
       a.push(makeActor(id, 'def', kind, fx(b.x + bx * (b.kind === 'db' ? 0.3 : 1)), fy(b.d))); // the box shifts with the ball
     }
+    if (teams) { dress(teams.off); dress(teams.def); }
     this.actors = a;
     this.tier = { off: teams?.off.tier ?? 0, def: teams?.def.tier ?? 0 };
     // who's who: ratings from the rosters (speed applies right away; the rest where they matter)
@@ -583,20 +591,49 @@ export class Sim {
     this.target = best;
   }
 
-  /** Where a receiver will be `secs` from now if he keeps running his route. */
+  /** How fast receivers are off the line, `t` into the play: they build up speed. */
+  private release(t: number): number { return clamp(0.35 + t / 0.9, 0.35, 1); }
+
+  /** Where a receiver will be `secs` from now if he keeps running his route (speeding up, slowing down to cut and all). */
   routeAhead(p: Actor, secs: number): Vec {
-    let budget = p.speed * Math.max(0, secs - Math.max(0, p.delay - this.t));
-    const pos = { x: p.x, y: p.y };
-    let dir = p.dir;
-    for (let i = p.leg; i < p.path.length && budget > 0; i++) {
-      const q = p.path[i], d = dist(pos, q);
-      dir = unit(pos, q);
-      if (d >= budget) { pos.x += dir.x * budget; pos.y += dir.y * budget; return pos; }
-      pos.x = q.x; pos.y = q.y; budget -= d;
+    const pos = { x: p.x, y: p.y, leg: p.leg, dir: p.dir, pace: p.pace }, H = 1 / 24;
+    for (let t = Math.max(0, p.delay - this.t); t < secs; t += H) {
+      const h = Math.min(H, secs - t);
+      this.stepRoute(p, pos, p.speed * this.release(this.t + t) * h, h);
+      if (pos.leg >= p.path.length && p.end !== 'continue') break;
     }
-    if (budget > 0 && p.end === 'continue' && dir) { pos.x += dir.x * budget; pos.y = Math.max(this.endLineY + 2, pos.y + dir.y * budget); }
-    pos.x = clamp(pos.x, FIELD_LEFT + 2, FIELD_RIGHT - 2);
-    return pos;
+    return { x: clamp(pos.x, FIELD_LEFT + 2, FIELD_RIGHT - 2), y: pos.y };
+  }
+
+  /** One step along a route: `at` is where he is on it. */
+  private stepRoute(p: Actor, at: { x: number; y: number; leg: number; dir: Vec | null; pace: number }, step: number, dt: number): void {
+    at.pace = Math.min(1, at.pace + REGAIN * dt);
+    step *= at.pace;
+    while (step > 0 && at.leg < p.path.length) {
+      const q = p.path[at.leg], d = dist(at, q);
+      if (d > 1e-6) at.dir = unit(at, q);
+      if (d > step) { at.x += at.dir!.x * step; at.y += at.dir!.y * step; return; }
+      at.x = q.x; at.y = q.y; step -= d;
+      const next = p.path[++at.leg]; // the cut: the sharper it is, the more speed it costs
+      if (next && at.dir && dist(at, next) > 1e-6) {
+        const n = unit(at, next), turn = Math.sqrt(Math.max(0, (1 - n.x * at.dir.x - n.y * at.dir.y) / 2)); // 0 = straight on, 1 = right back
+        at.pace = Math.min(at.pace, 1 - CUT * turn);
+        step *= at.pace;
+      }
+    }
+    if (step > 0 && p.end === 'continue' && at.dir) {
+      at.x = clamp(at.x + at.dir.x * step, FIELD_LEFT + 2, FIELD_RIGHT - 2);
+      at.y = Math.max(this.endLineY + 2, at.y + at.dir.y * step);
+    }
+  }
+
+  /** Runs him toward a spot the way a man runs: he has to push off to get going or to turn (pulling up is quick). */
+  private run(p: Actor, to: Vec, speed: number, dt: number, drive = DRIVE): void {
+    const d = dist(p, to), v = d < 1e-6 || dt <= 0 ? 0 : Math.min(speed, d / dt), wx = d < 1e-6 ? 0 : ((to.x - p.x) / d) * v, wy = d < 1e-6 ? 0 : ((to.y - p.y) / d) * v, had = Math.hypot(p.mv.x, p.mv.y);
+    if (had > v) { p.mv.x *= v / had; p.mv.y *= v / had; }
+    const dx = wx - p.mv.x, dy = wy - p.mv.y, n = Math.hypot(dx, dy), q = n > drive * dt ? (drive * dt) / n : 1;
+    p.mv = { x: p.mv.x + dx * q, y: p.mv.y + dy * q };
+    p.x += p.mv.x * dt; p.y += p.mv.y * dt;
   }
 
   // ---------- simulation ----------
@@ -632,7 +669,7 @@ export class Sim {
 
   private updateReceivers(dt: number): void {
     const landing = this.landing();
-    const release = clamp(0.35 + this.t / 0.9, 0.35, 1); // receivers build up speed off the line
+    const release = this.release(this.t);
     // Once the ball is read, the intended receiver (the one who can get to
     // the spot) runs to it, pacing himself to arrive in stride. That's what
     // makes leading a receiver work.
@@ -644,9 +681,9 @@ export class Sim {
       if (landing && p === this.intended) {
         // on his route the ball is coming to him: keep running it (the out stays an out); otherwise go get it
         const onRoute = remain > 0.15 && dist(this.routeAhead(p, remain), landing) < 2.5 * YD;
-        if (onRoute) this.followRoute(p, step);
+        if (onRoute) this.followRoute(p, step, dt);
         else moveToward(p, landing, clamp(dist(p, landing) / remain, p.speed * 0.9, p.speed) * dt * release);
-      } else this.followRoute(p, step);
+      } else this.followRoute(p, step, dt);
       if (dt > 0) p.vel = { x: (p.x - x0) / dt, y: (p.y - y0) / dt };
     }
   }
@@ -665,15 +702,8 @@ export class Sim {
     return best;
   }
 
-  private followRoute(p: Actor, step: number): void {
-    if (this.t < p.delay) return; // still selling the block
-    if (p.leg < p.path.length) {
-      p.dir = unit(p, p.path[p.leg]);
-      if (moveToward(p, p.path[p.leg], step)) p.leg++;
-    } else if (p.end === 'continue' && p.dir) {
-      p.x = clamp(p.x + p.dir.x * step, FIELD_LEFT + 2, FIELD_RIGHT - 2);
-      p.y = Math.max(this.endLineY + 2, p.y + p.dir.y * step);
-    }
+  private followRoute(p: Actor, step: number, dt: number): void {
+    if (this.t >= p.delay) this.stepRoute(p, p, step, dt); // (until then he's still selling the block)
   }
 
   /** Rollouts: the QB sprints out toward his spot (until he throws). */
@@ -729,9 +759,9 @@ export class Sim {
       const d = this.defense
         .filter((x) => x.job !== 'rush' && !x.heldBy && !taken.has(x) && dist(x, ref) < 60)
         .sort((p, q) => dist(p, ref) - dist(q, ref))[0];
-      if (!d) { if (focus) moveToward(b, { x: focus.x, y: focus.y - 8 }, b.speed * 0.6 * dt); continue; }
+      if (!d) { if (focus) this.run(b, { x: focus.x, y: focus.y - 8 }, b.speed * 0.6, dt); continue; }
       taken.add(d);
-      moveToward(b, { x: lerp(d.x, ref.x, 0.3), y: lerp(d.y, ref.y, 0.3) }, b.speed * dt);
+      this.run(b, { x: lerp(d.x, ref.x, 0.3), y: lerp(d.y, ref.y, 0.3) }, b.speed, dt);
       if (dist(b, d) < 6) {
         d.heldBy = b;
         d.heldUntil = this.t + rand(1.2, 2.4) * (b.kind === 'ol' ? 0.8 : 0.35) // receivers' stalk blocks are brief
@@ -873,7 +903,7 @@ export class Sim {
           const side = (m.x < fx(this.ballX) ? 1 : -1) * d.leverage; // leverage is inside/outside relative to the ball
           // keep his leverage; an off cushion closes as the route develops
           const cush = 0.3 + Math.max(0, d.cushion - 0.3) * Math.max(0, 1 - this.t / 2.2);
-          raw = { x: m.x + d.read.x * 0.15 + side * 0.6 * YD, y: m.y + d.read.y * 0.15 - cush * YD };
+          raw = { x: m.x + d.read.x * 0.19 + side * 0.6 * YD, y: m.y + d.read.y * 0.19 - cush * YD };
           if (onBack) raw.y -= 1.5 * YD; // plays the back from depth (protecting against the deep release)
           if (onBack && this.t < d.keyDelay) raw = { x: d.x, y: d.y }; // still reading the back
           k = 10;
@@ -886,7 +916,7 @@ export class Sim {
       }
       d.goal.y = Math.max(d.goal.y, this.endLineY + 2); // nobody drops out the back of the end zone
       const driving = landing && this.airT >= d.react && d.zone?.deep; // deep help drives on the ball
-      moveToward(d, d.goal, d.speed * dt * (driving ? 1.25 : 1) * this.holdFactor(d));
+      this.run(d, d.goal, d.speed * (driving ? 1.25 : 1) * this.holdFactor(d), dt, d.job === 'man' ? MIRROR : BREAK);
     }
   }
 
@@ -1044,6 +1074,7 @@ export class Sim {
     this.runT = 0;
     if (Math.hypot(c.vel.x, c.vel.y) < 1) { const d = c.dir ?? { x: 0, y: -1 }; c.vel = { x: d.x * c.speed, y: d.y * c.speed }; }
     if (c.y <= this.goalY) { this.touchdown = true; this.finish('catch', c.y); return; }
+    for (const r of this.receivers) r.mv = { ...r.vel };
     // the line play is over: everyone turns and chases
     for (const a of this.actors) { a.engaged = null; a.engagedBy = null; }
     for (const d2 of this.defense) d2.react = rand(0.12, 0.3) + (d2.job === 'rush' ? 0.2 : 0); // read the catch
@@ -1112,22 +1143,22 @@ export class Sim {
     for (const r of this.receivers) {
       if (r === c) continue;
       const target = pursuers.find((d) => !screened.has(d) && dist(d, r) < 45);
-      if (!target) { moveToward(r, { x: r.x, y: c.y - 10 }, r.speed * 0.5 * dt); continue; }
+      if (!target) { this.run(r, { x: r.x, y: c.y - 10 }, r.speed * 0.5, dt); continue; }
       screened.add(target);
-      moveToward(r, { x: lerp(target.x, c.x, 0.3), y: lerp(target.y, c.y, 0.3) }, r.speed * dt);
+      this.run(r, { x: lerp(target.x, c.x, 0.3), y: lerp(target.y, c.y, 0.3) }, r.speed, dt);
     }
 
     // Defenders take a pursuit angle (aim where he's going) and try to tackle.
     for (const d of active) {
       if (!this.steering(d)) { // (unless you're chasing him yourself)
         if (this.runT < d.react) { // hasn't seen it yet: still in his coverage
-          if (c.kind === 'qb' && (d.job === 'zone' || d.job === 'man')) moveToward(d, d.goal, d.speed * dt * this.holdFactor(d));
+          if (c.kind === 'qb' && (d.job === 'zone' || d.job === 'man')) this.run(d, d.goal, d.speed * this.holdFactor(d), dt);
           continue;
         }
         const lead = clamp(dist(d, c) / d.speed, 0, 0.8);
         const aim = { x: c.x + c.vel.x * lead, y: c.y + c.vel.y * lead };
         const blocked = this.receivers.some((r) => r !== c && dist(r, d) < SCREEN_DIST);
-        moveToward(d, aim, d.speed * dt * (this.held(d) ? this.holdFactor(d) : blocked ? 0.55 : 1));
+        this.run(d, aim, d.speed * (this.held(d) ? this.holdFactor(d) : blocked ? 0.55 : 1), dt, BREAK);
       }
       if (this.held(d)) continue; // blocked: can't make the tackle
       if (dist(d, c) < TACKLE_DIST) {

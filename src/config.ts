@@ -17,10 +17,12 @@ export const fx = (xYd: number) => CX + xYd * YD;
 export const fy = (dYd: number) => LOS_Y - dYd * YD;
 
 // Game feel
-export const TIME_SCALE = 1.2; // simulation runs this much faster than real time
+export const TIME_SCALE = 1.34; // simulation runs this much faster than real time
+export const CLOCK_SCALE = 1.2; // sim seconds to a second of the game clock (so a quicker game has as many plays in it)
 export const MAX_THROW = 165; // longest throw, in pixels (~52 yards)
 export const PULL_POWER = 2.2; // pull mode: target offset = drag distance * this
-export const RESULT_TIME = 2.6; // seconds the result banner stays up
+export const RESULT_TIME = 2.6; // seconds a big result stays up (a score, a turnover, a kick)
+export const PLAY_TIME = 1.5; // and the result of an ordinary play
 
 // Colours (PICO-8-ish palette)
 export const C = {

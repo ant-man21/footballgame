@@ -13,7 +13,8 @@ export const SKIN = ['#f0bd94', '#e0a070', '#a86b45', '#8a5636', '#6d4430'];
 
 /** A uniform as the body needs it. */
 export interface Outfit { jersey: string; trim: string; helmet: string; stripe: string; pants: string; sock: string; num: string; shoe: string }
-export interface Look { fit: Outfit; num: number | null; skin: number; big: boolean }
+/** gloves / sleeve: what he wears on his hands and right (1), left (2) or both (3) arms. */
+export interface Look { fit: Outfit; num: number | null; skin: number; big: boolean; gloves: string | null; sleeve: number }
 
 const SHOE = '#33304a';
 const BLUE: Outfit = { jersey: '#2f7fe8', trim: '#ffffff', helmet: '#24408f', stripe: '#ffffff', pants: '#f2f0ea', sock: '#2f7fe8', num: '#ffffff', shoe: SHOE };
@@ -39,18 +40,20 @@ export function outfit(t: TeamColor): Outfit {
 }
 
 /** Who he is on the field: his number and skin tone stay the same all game. */
-export function lookOf(name: string, kind: string, t: TeamColor): Look {
-  const id = identity(name, kind);
-  return { fit: outfit(t), num: id.num, skin: id.skin, big: kind === 'ol' || kind === 'dl' };
+export function lookOf(name: string, kind: string, t: TeamColor, num?: number): Look {
+  const id = identity(name, kind), fit = outfit(t), line = kind === 'ol' || kind === 'dl', q = (id.num * 7 + id.skin * 13 + name.length * 5) % 10;
+  const gloves = kind === 'qb' ? null : line ? '#f2f0ea' : q < 7 ? (q & 1 ? '#f2f0ea' : q === 4 ? '#2a2a3c' : fit.trim) : null;
+  return { fit, num: num ?? id.num, skin: id.skin, big: line, gloves, sleeve: kind === 'qb' ? 0 : [0, 1, 0, 2, 3, 0, 1, 0, 0, 3][q] };
 }
 
 // ---------- poses ----------
 // hip height, lean, head tilt; right hand, left hand (from the shoulder: forward, up); right foot, left foot
 // (from under the hip: forward, up); how far out to the side the hands are (right, left); extra width between
-// the feet; which way the elbows bend (0 down, 1 forward, 2 up, 3 back)
+// the feet; which way the elbows bend (0 down, 1 forward, 2 up, 3 back); then how far he leans to his right,
+// how far his shoulders turn against his hips, and how far to his right each foot is (right, left)
 export type Bones = number[];
-const B = (hip: number, lean: number, head: number, r: [number, number], l: [number, number], rf: [number, number], lf: [number, number], out: [number, number], wide: number, el: [number, number]): Bones =>
-  [hip, lean, head, ...r, ...l, ...rf, ...lf, ...out, wide, ...el];
+const B = (hip: number, lean: number, head: number, r: [number, number], l: [number, number], rf: [number, number], lf: [number, number], out: [number, number], wide: number, el: [number, number], roll = 0, twist = 0): Bones =>
+  [hip, lean, head, ...r, ...l, ...rf, ...lf, ...out, wide, ...el, roll, twist, 0, 0];
 
 export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat';
 export const POSES: Record<PoseName, Bones> = {
@@ -77,21 +80,42 @@ export const POSES: Record<PoseName, Bones> = {
 };
 
 export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat';
-/** The stride at phase a: k = how hard he's running (0..1), arms = what his hands are doing. */
-export function running(a: number, k: number, arms: Arms = ''): Bones {
-  const s = Math.sin(a), c = Math.cos(a);
+
+// The stride. The planted foot moves back under him exactly as fast as he moves over the grass, so it
+// never slides; the faster he goes the longer the step, the shorter the foot is down and the higher he kicks.
+const reach = (k: number) => lerp(8, 17.5, k), planted = (k: number) => lerp(0.52, 0.29, k);
+/** How hard he strides at v yards a second: 0..1 (short steps going backwards). */
+export const effort = (v: number, way = 0): number => clamp((v - 1) / 8.5, 0.08, 1) * (Math.cos(way) < -0.2 ? 0.7 : 1);
+/** How far the stride turns (radians, two steps a turn) while he covers a yard, when a dot of him is `yd` yards. */
+export const turnOver = (k: number, yd: number): number => (Math.PI * planted(k)) / (reach(k) * yd);
+/** One foot, t (0..1) of the way through its cycle: how far ahead of the hip, how high. Down from 0 to planted(k). */
+function foot(t: number, k: number): [number, number] {
+  const a = reach(k), s = planted(k);
+  t -= Math.floor(t);
+  if (t < s) return [a * (1 - (2 * t) / s), 0];
+  const q = (t - s) / (1 - s), m = ((-2 * a) / s) * (1 - s) * 0.32, q2 = q * q, q3 = q2 * q;
+  return [-a * (2 * q3 - 3 * q2 + 1) + m * (q3 - 2 * q2 + q) + a * (3 * q2 - 2 * q3) + m * (q3 - q2), lerp(4, 21, k) * Math.sin(Math.PI * q ** 0.72) ** 1.2];
+}
+/**
+ * The stride at phase a: k = how hard he's running (0..1), arms = what his hands are doing, way = which way
+ * he's going next to where he faces (0 = straight ahead, half a turn = backpedaling, a quarter = to his right).
+ */
+export function running(a: number, k: number, arms: Arms = '', way = 0): Bones {
+  const t = a / TAU, [rf, ru] = foot(t, k), [lf, lu] = foot(t + 0.5, k), cw = Math.cos(way), sw = Math.sin(way);
+  const c = Math.cos(a - planted(k) * 0.6), low = Math.cos(2 * (a - planted(k) * Math.PI)); // the arms go with the other leg; he's lowest over the planted foot
   const p: Bones = [
-    33 + Math.abs(c) * 3.5, 0.16 + 0.24 * k, -0.1 - 0.12 * k,
-    -s * 14, -14 + Math.max(0, -s) * 11, s * 14 + 2, -14 + Math.max(0, s) * 11,
-    s * 19 * k, Math.max(0, c) * 15 * k, -s * 19 * k, Math.max(0, -c) * 15 * k,
-    10, -10, 0, 3, 3,
+    33.6 - 2.2 * k - low * (0.7 + 1.5 * k), 0.12 + 0.27 * k, -0.08 - 0.15 * k,
+    -c * (9 + 7 * k) + 1.5, -16 + Math.max(0, -c) * (6 + 9 * k), c * (9 + 7 * k) + 1.5, -16 + Math.max(0, c) * (6 + 9 * k),
+    rf * cw, ru, lf * cw, lu,
+    10.5 - Math.max(0, -c) * 6 * k, -10.5 + Math.max(0, c) * 6 * k, 0, 3, 3,
+    0, -c * 0.34 * k * (arms ? 0.35 : 1), rf * sw, lf * sw,
   ];
-  if (arms === 'carry') { p[3] = 9; p[4] = -13; p[11] = 5; p[12] = -11; }
-  else if (arms === 'push') { p[3] = 21; p[4] = 3 + s * 2; p[5] = 22; p[6] = 5 - s * 2; p[0] -= 4; p[11] = 6; p[12] = -6; p[13] = 3; p[14] = p[15] = 0; }
+  if (arms === 'carry') { p[3] = 8 - c * 2; p[4] = -13; p[11] = 5; }
+  else if (arms === 'push') { p[3] = 21; p[4] = 3 - c * 2; p[5] = 22; p[6] = 5 + c * 2; p[0] -= 4; p[1] += 0.12; p[11] = 6; p[12] = -6; p[13] = 3; p[14] = p[15] = 0; }
   else if (arms) { // the hands are busy: only the legs run
     const q = POSES[arms];
     for (const i of [3, 4, 5, 6, 11, 12, 14, 15]) p[i] = q[i];
-    if (arms === 'ready') { p[0] = 29 + Math.abs(c) * 2; p[1] = 0.36; p[2] = -0.36; p[13] = 4; } else if (arms === 'hold' || arms === 'cock') { p[1] = q[1]; p[2] = q[2]; } else p[2] = q[2];
+    if (arms === 'ready') { p[0] = 29.5 - low * 0.8; p[1] = 0.34; p[2] = -0.34; p[13] = 3; } else if (arms === 'hold' || arms === 'cock') { p[1] = q[1]; p[2] = q[2]; } else p[2] = q[2];
   }
   return p;
 }
@@ -122,7 +146,7 @@ function ballSpot(b: Bones, big: number, ball: Hold): [number, number, number] {
 }
 /** The same spot in dots from his feet on the picture, drawn at size k and turned to yaw. */
 export function handOnPicture(look: Look, b: Bones, k: number, yaw: number, ball: Hold): [number, number] {
-  const [f, s, u] = ballSpot(b, look.big ? 1 : 0, ball), sn = Math.sin(yaw), cs = Math.cos(yaw);
+  const [f, s0, u] = ballSpot(b, look.big ? 1 : 0, ball), s = s0 + u * b[16], sn = Math.sin(yaw), cs = Math.cos(yaw);
   return [(f * sn + s * cs) * k, -(u * UP + (f * cs - s * sn) * AWAY) * k];
 }
 const BROWN = tone('#a9542f'), LACE = pack('#fff6e9'), MASK = tone('#dfe3ee', 0.5), EDGE = pack(INK);
@@ -136,6 +160,27 @@ function football(g: Px, x: number, y: number): void {
 type P3 = [number, number, number]; // on the picture x, y, and how far from us
 
 /**
+ * Paints a number on the back or the chest, whichever we see, the way print sits on a barrel: as he turns it
+ * slides round his body and goes out of sight, but a digit you can see is never squeezed out of shape.
+ * spot(q): the middle of his body, q of the way from the hips to the shoulders; round: how thick he is there.
+ */
+function number(g: Px, n: number, c: number, k: number, yaw: number, round: number, spot: (q: number) => P3): void {
+  const cs = Math.cos(yaw), R = round * k, off = -Math.sin(yaw) * Math.sign(cs) * R;
+  if (Math.abs(cs) < 0.3) return; // side-on: there is nothing to read
+  const lo = spot(0.2), hi = spot(1), x0 = g.zx(lo[0]), y0 = g.zy(lo[1]), x1 = g.zx(hi[0]), y1 = g.zy(hi[1]), tall = y0 - y1;
+  const s = String(n), small = k < 0.72, F = small ? GLYPHS : FINE, W = small ? 3 : 5, H = small ? 5 : 7, w = s.length * (W + 1) - 1;
+  if (tall < H * 0.9) return; // bent over
+  const top = Math.round(y1 + tall * 0.24 + (tall * 0.62 - H) / 2), slide = Math.round(off - w / 2);
+  for (let j = 0; j < H; j++) {
+    const mid = Math.round(lerp(x1, x0, (top + j + 0.5 - y1) / tall) + 0.01);
+    for (let i = 0; i < w; i++) {
+      const at = i % (W + 1), x = slide + i;
+      if (at < W && Math.abs(x + 0.5) < R && F[s[Math.floor(i / (W + 1))]][j * W + at] === '1') g.over(mid + x, top + j, c);
+    }
+  }
+}
+
+/**
  * Draws one player into g with his feet at (g.ox, g.oy). yaw 0 = his back to us, a quarter turn = facing
  * right, half a turn = facing us; gaze is the same for his head.
  */
@@ -145,7 +190,7 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
   g.clear();
   g.zoom = k;
   /** Forward, to his right, up: where that is on the picture. */
-  const at = (f: number, s: number, u: number): P3 => { const away = f * cs - s * sn; return [X + f * sn + s * cs, Y - u * UP - away * AWAY, away]; };
+  const at = (f: number, s: number, u: number): P3 => { s += u * b[16]; const away = f * cs - s * sn; return [X + f * sn + s * cs, Y - u * UP - away * AWAY, away]; };
   const limb = (p: P3, q: P3, r0: number, r1: number, t: Tone) => g.limb(p[0], p[1], q[0], q[1], r0, r1, t);
   const mid = (p: P3, q: P3, t: number): P3 => [lerp(p[0], q[0], t), lerp(p[1], q[1], t), lerp(p[2], q[2], t)];
   const lit = (c: string, away: number, m = 1) => tone(away > 2.4 ? shade(c, -0.17) : c, m); // the far side is darker
@@ -153,9 +198,10 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
   const hf = -Math.sin(b[1]) * 6, hu = b[0], [sf, su, armZ] = shoulders(b, big), wide = 7.6 + big * 2.6;
 
   const leg = (side: number, fwd: number, up: number) => {
-    const hs = side * (3.6 + big * 1.5), fs = side * (4 + big * 2 + b[13]);
+    const hs = side * (3.6 + big * 1.5), fs = side * (4 + big * 2 + b[13]) + b[side > 0 ? 18 : 19];
     const [kf, ku, ef, eu] = bend(hf, -hu, hf + fwd, -(2.5 + up), 18, 18, 1);
-    const hip = at(hf, hs, hu), knee = at(kf, lerp(hs, fs, 0.5) + side, -ku), foot = at(ef, fs, -eu), toe = at(ef + 5.5, fs + side * 0.8, -eu - 0.8);
+    const hip = at(hf, hs, hu), knee = at(kf, lerp(hs, fs, 0.5) + side, -ku), foot = at(ef, fs, -eu);
+    const tip = ef < kf ? clamp((-eu - 4) / 14, 0, 1) * 1.25 : 0, toe = at(ef + 5.5 * Math.cos(tip), fs + side * 0.8, -eu - 0.8 - 5 * Math.sin(tip)); // kicked up behind him the toes hang down
     const d = (knee[2] + foot[2]) / 2;
     parts.push([d + 40, () => {
       limb(knee, mid(knee, foot, 0.84), 4 + big, 2.9 + big * 0.6, lit(T.sock, d));
@@ -164,14 +210,14 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
     }]);
   };
   const arm = (side: number, fwd: number, up: number, out: number, way: number) => {
-    const z = armZ, sh = at(sf, side * wide, su - 3);
-    const [jf, ju, ef, eu] = bend(sf, -(su - 3), sf + fwd * z, -(su - 3 + up * z), 14 * z, 14 * z, way);
+    const z = armZ, tf = sf + side * wide * Math.sin(b[17]), sh = at(tf, side * wide * Math.cos(b[17]), su - 3);
+    const [jf, ju, ef, eu] = bend(tf, -(su - 3), sf + fwd * z, -(su - 3 + up * z), 14 * z, 14 * z, way);
     const el = at(jf, side * (wide + 3.4) + (out - side * wide) * 0.3, -ju), hand = at(ef, out + side * big * 1.6, -eu);
-    const d = (el[2] + hand[2]) / 2, skin = lit(SKIN[look.skin], d), c0 = mid(sh, el, 0.72), c1 = mid(sh, el, 0.86);
+    const d = (el[2] + hand[2]) / 2, skin = lit(SKIN[look.skin], d), fore = look.sleeve & (side > 0 ? 1 : 2) ? lit(T.trim, d) : skin, glove = look.gloves ? lit(look.gloves, d) : skin, c0 = mid(sh, el, 0.72), c1 = mid(sh, el, 0.86);
     parts.push([d - (up > 8 ? 1 : 0), () => {
-      limb(el, hand, 3 + big * 0.9, 2.4 + big * 0.6, skin);
+      limb(el, hand, 3 + big * 0.9, 2.4 + big * 0.6, fore);
       if (ball && side > 0) { const q = at(...ballSpot(b, big, ball)); football(g, q[0], q[1]); }
-      g.oval(hand[0], hand[1], 2.9 + big * 0.4, 2.9 + big * 0.4, skin);
+      g.oval(hand[0], hand[1], 2.9 + big * 0.4, 2.9 + big * 0.4, glove);
       limb(c0, c1, 3.9 + big, 3.7 + big, tone(T.trim, 0.5));
       limb(sh, c0, 4.5 + big * 1.2, 3.9 + big, lit(T.jersey, d));
     }]);
@@ -187,20 +233,12 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
     limb(at(hf, 2.6 + big * 1.6, hu), at(hf, -2.6 - big * 1.6, hu), 5.9 + big * 1.6, 5.9 + big * 1.6, tone(T.pants, 0.8));
     limb(at(lerp(hf, sf, 0.3), 0, lerp(hu, su, 0.3)), at(sf, 0, su - 3), 6.5 + big * 3, 7.6 + big * 2.4, jer);
     for (const s of [1, -1]) limb(at(lerp(hf, sf, 0.4), s * (1.4 + big), lerp(hu, su, 0.4)), at(sf, s * (wide - 3), su - 4), 5.6 + big * 1.6, 5.6 + big, jer);
-    limb(at(sf, wide - 0.6, su - 1.4), at(sf, -wide + 0.6, su - 1.4), 4.7 + big * 0.8, 4.7 + big * 0.8, jer);
+    const tw = (wide - 0.6) * Math.sin(b[17]), tc = (wide - 0.6) * Math.cos(b[17]);
+    limb(at(sf + tw, tc, su - 1.4), at(sf - tw, -tc, su - 1.4), 4.7 + big * 0.8, 4.7 + big * 0.8, jer);
     limb(at(sf - 4, 0, su - 1.6), at(sf + 4, 0, su - 1.6), 4.8 + big, 4.8 + big, jer);
   }]);
-  // his number, over the arms when he's small so it always reads; left off when he's side-on or lying down
-  if (look.num !== null && b[1] <= 1.1 && Math.abs(cs) > 0.3) {
-    parts.push([k < 0.75 ? -30 : front - 0.01, () => {
-      const n = at(lerp(hf, sf, 0.6) + (Math.abs(cs) < 0.45 ? 1.5 : cs > 0 ? -5 : 5), 0, lerp(hu, su, 0.6));
-      const cx = g.zx(n[0]), cy = g.zy(n[1]), s = String(look.num), small = k < 0.6;
-      if (k < 0.3) return;
-      const F = small ? GLYPHS : FINE, W = small ? 3 : 5, H = small ? 5 : 7, w = s.length * (W + 1) - 1, c = pack(T.num);
-      const x0 = Math.round(cx - w / 2 + 0.01), y0 = Math.round(cy - H / 2);
-      for (let i = 0; i < s.length; i++) for (let q = 0; q < W * H; q++) if (F[s[i]][q] === '1') g.dot(x0 + i * (W + 1) + (q % W), y0 + Math.floor(q / W), c);
-    }]);
-  }
+  // his number lies on the shirt: it turns, leans and narrows with his back (or chest), and his arms go over it
+  if (look.num !== null && b[1] <= 1.1 && k > 0.3) parts.push([front - 0.01, () => number(g, look.num!, pack(T.num), k, yaw - b[17] * 0.6, 9.5 + big * 3, (q) => at(lerp(hf, sf, q), 0, lerp(hu, su, q)))]);
   // the head turns on its own
   parts.push([-6, () => {
     const up = b[1] * 0.45 + b[2], h = at(sf + 2 + Math.sin(up) * 11, 0, su - 0.5 + Math.cos(up) * 11), hx = h[0], hy = h[1], hs = Math.sin(gaze), hc = Math.cos(gaze);

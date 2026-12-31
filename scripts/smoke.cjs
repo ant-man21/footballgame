@@ -65,7 +65,14 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap(mid(lv.hs));
   check(await G(() => { const g = window.__game, cg = g.careerGame; return !!cg && cg.exhibition && !cg.crowd.big && cg.you.tier === -16 && g.screen === 'huddle'; }), 'HIGH SCHOOL: random high schools at high school level');
   await G(() => window.__game.showTitle());
+  // OFFENSE ONLY: the other team's drives are simulated, in every PLAY NOW game
   await tap(mid(tt.play));
+  await tap(mid(lv.side));
+  await tap(mid(lv.pro));
+  const only = await G(() => { const g = window.__game, out = []; for (let i = 0; i < 6; i++) { g.match.offense = 'cpu'; g.match.kickoffBy = null; g.match.tryChoice = false; g.startHuddle(); out.push(g.screen === 'banner' && g.banner.headline); } g.level = 'hs'; g.newGame(); const hs = g.careerGame.simDefense, kept = JSON.parse(localStorage.getItem('footballgame.settings')).defense; g.showTitle(); return { out, hs, kept }; });
+  check(only.out.every((h) => h === 'CPU DRIVE') && only.hs && only.kept === 'sim', `OFFENSE ONLY: their drives are simulated (${only.out.length} in a row), at every level, and it's remembered`);
+  await tap(mid(tt.play));
+  await tap(mid(lv.side));
   await tap(mid(lv.pro));
   check(await G(() => window.__game.screen === 'huddle' && window.__game.match.clockText === '3:00' && !window.__game.careerGame), 'PRO starts the classic game with 3:00 quarters');
   // the pregame show (off by default under automation): it plays, the crowd is up, a tap skips to the huddle
@@ -207,12 +214,31 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
         out.gaps.push(jump);
       }
       if (!away || g.sim.result !== 'inc') continue;
-      let down = 0; for (let i = 0; i < 110; i++) { step(); if (!down && st.loose.z < 0.25) down = i + 1; } // (frames until it hits the grass)
+      let down = 0; for (let i = 0; i < 84; i++) { step(); if (!down && st.loose.z < 0.25) down = i + 1; } // (frames until it hits the grass)
       out.falls.push([down, st.loose.z, Math.hypot(st.loose.vu, st.loose.vd)]);
     }
     C.putImageData = put; C.drawImage = pic; g.sim.forceCall = null; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
     return out;
   });
+  // 3e. Running: the foot that's down stays put on the grass, nobody is at full speed at once, everybody has his own number.
+  const legs = await G(() => {
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), T = 2.9 / 80; let slid = 0, ran = 0, twice = 0; const first = [];
+    for (const id of ['four-verts', 'y-cross', 'dagger', 'slants', 'levels']) {
+      g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id)); g.sim.snap(); const was = new Map(), y0 = new Map(g.sim.receivers.map((r) => [r, r.y]));
+      for (let i = 0; i < 110 && g.sim.phase === 'live'; i++) {
+        const y = new Map(g.sim.receivers.map((r) => [r, { x: r.x, y: r.y }])); g.paused = false; g.update(1 / 60); g.render(h); g.paused = true;
+        if (i === 1 || i === 60) for (const r of g.sim.receivers) if (!r.delay && r.leg === 0) first.push([i, Math.hypot(r.x - y.get(r).x, r.y - y.get(r).y) * 60 / 3.15]);
+        for (const a of g.sim.receivers) { const m = g.stage.bodies.get(a), v = Math.hypot(m.vu, m.vd), key = { u: m.u + (m.b[7] * Math.sin(m.yaw) + m.b[18] * Math.cos(m.yaw)) * T, d: m.d + (m.b[7] * Math.cos(m.yaw) - m.b[18] * Math.sin(m.yaw)) * T, on: m.pose === 'run' && v > 7 && m.b[8] < 0.5 }, o = was.get(a); was.set(a, key); if (o && o.on && key.on) { slid += Math.hypot(key.u - o.u, key.d - o.d); ran += v / 60; } }
+      }
+      for (const t of ['off', 'def']) { const n = g.sim.actors.filter((x) => x.team === t).map((x) => g.stage.bodies.get(x).look.num); if (new Set(n).size < 11) twice++; }
+    }
+    g.paused = false; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'mesh'));
+    const mean = (k) => { const l = first.filter((q) => q[0] === k).map((q) => q[1]); return l.reduce((a, b) => a + b, 0) / l.length; };
+    return { slide: slid / ran, twice, start: mean(1), full: mean(60) };
+  });
+  check(legs.slide < 0.2, `running: the foot that's down stays put (slides ${legs.slide.toFixed(2)} yds a yard run)`);
+  check(legs.start < legs.full * 0.6, `running: receivers build up speed (${legs.start.toFixed(1)} yds/s off the line, ${legs.full.toFixed(1)} a second later)`);
+  check(legs.twice === 0, 'jerseys: no two men of a team on the field wear the same number');
   check(fly.pulls >= 4 && fly.off < 0.01, `a pull throws where your finger points on the screen (off by ${fly.off.toExponential(0)} rad)`);
   check(fly.falls.length === 3 && fly.falls.every(([down, z, v]) => down > 0 && down < 30 && z < 0.2 && v < 0.5), `a ball nobody can reach lands on the grass and comes to rest (${fly.falls.map((f) => f.map((v) => v.toFixed(1)).join('/')).join(' ')})`);
   check(fly.gaps.length >= 4 && fly.gaps.every((v) => v < 1.2), `a catch is made with the hands (the ball moves ${fly.gaps.map((v) => v.toFixed(1)).join(' ')} yds a frame at most)`);

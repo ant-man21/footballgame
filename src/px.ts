@@ -83,6 +83,9 @@ export class Px {
     this.touch(x, y, x, y);
   }
 
+  /** One dot, only where something is drawn already (paint on a shirt stays on the shirt). */
+  over(x: number, y: number, c: number): void { if (x >= 0 && y >= 0 && x < this.w && y < this.h && this.d[y * this.w + x]) this.d[y * this.w + x] = c; }
+
   rect(x: number, y: number, w: number, h: number, c: number): void {
     x = this.zx(x); y = this.zy(y);
     w = Math.max(1, w * this.zoom); h = Math.max(1, h * this.zoom);

@@ -39,7 +39,7 @@ function highSchools(): [School, School] {
 }
 
 /** A random matchup at that level. oppStrength: the difficulty's edge for the other team (rating points). */
-export function exhibitionSetup(level: 'hs' | 'college', quarterSecs: number, oppStrength: number, onDone: () => void): CareerGameSetup {
+export function exhibitionSetup(level: 'hs' | 'college', quarterSecs: number, oppStrength: number, simDefense: boolean, onDone: () => void): CareerGameSetup {
   const college = level === 'college';
   const [you, cpu] = college ? colleges() : highSchools();
   const tier = college ? COLLEGE_TIER : HS_TIER;
@@ -54,7 +54,7 @@ export function exhibitionSetup(level: 'hs' | 'college', quarterSecs: number, op
     you: makeRoster(you.name, you.strength, tier),
     opp: makeRoster(cpu.name, cpu.strength + oppStrength, tier),
     units: { you: { off: you.strength, def: you.strength }, cpu: { off: cpu.strength, def: cpu.strength } },
-    simDefense: false, coachCalls: false, endAtHalf: false,
+    simDefense, coachCalls: false, endAtHalf: false,
     label: '', // the who's-who card says it
     kits: home ? { you: k.home, cpu: k.away } : { you: k.away, cpu: k.home },
     crowd: { home: h.colors, away: a.colors, homeName: h.mascot, big: college, abbr: h.abbr },

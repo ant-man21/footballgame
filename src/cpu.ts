@@ -2,35 +2,17 @@
 // receivers one at a time, like a real progression, and throws to the first
 // one who's open enough. Where it's looking is shown on screen as the "eyes"
 // arrow, so a linebacker can jump the read.
-import { FIELD_LEFT, FIELD_RIGHT } from './config';
 import type { Drive } from './drive';
 import { PLAYS, type Play } from './playbook/plays';
 import { ROUTES, type RouteKey } from './playbook/routes';
 import { type Actor, type Sim, flightFor } from './sim';
 import { type Vec, clamp, dist, rand } from './util';
 
-/** Where a receiver will be after `secs` sim-seconds if he keeps running his route. */
-export function predict(r: Actor, secs: number, endLineY: number): Vec {
-  let pos = { x: r.x, y: r.y }, left = r.speed * secs, leg = r.leg, dir = r.dir;
-  while (left > 0 && leg < r.path.length) {
-    const q = r.path[leg], d = dist(pos, q);
-    if (d > left) { pos = { x: pos.x + ((q.x - pos.x) / d) * left, y: pos.y + ((q.y - pos.y) / d) * left }; left = 0; break; }
-    if (d > 0) dir = { x: (q.x - pos.x) / d, y: (q.y - pos.y) / d };
-    pos = { ...q };
-    left -= d;
-    leg++;
-  }
-  if (left > 0 && r.end === 'continue' && dir) {
-    pos = { x: clamp(pos.x + dir.x * left, FIELD_LEFT + 2, FIELD_RIGHT - 2), y: Math.max(endLineY + 2, pos.y + dir.y * left) };
-  }
-  return pos;
-}
-
 /** Where to lead a receiver, and how open that spot is (px to spare over the closest defender). */
 export function readReceiver(sim: Sim, r: Actor): { to: Vec; margin: number } {
   const from = { x: sim.qb.x, y: sim.qb.y - 3 };
   let to = { x: r.x, y: r.y };
-  for (let i = 0; i < 4; i++) to = predict(r, flightFor(from, to, sim.zip).dur, sim.endLineY);
+  for (let i = 0; i < 4; i++) to = sim.routeAhead(r, flightFor(from, to, sim.zip).dur);
   if (dist(from, to) > sim.maxThrow) return { to, margin: -999 };
   const dur = flightFor(from, to, sim.zip).dur;
   let margin = Infinity;
