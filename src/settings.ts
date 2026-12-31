@@ -6,13 +6,15 @@ export type AimPref = 'pull' | 'aim';
 export type QuarterLen = '1' | '1.5' | '2' | '2.5' | '3' | '3.5' | '4'; // minutes
 
 /** defense: in PLAY NOW games you play both sides, or offense only (the other team's drives are simulated; a career has its own choice). */
-export interface Settings { difficulty: Difficulty; speed: Speed; aim: AimPref; quarter: QuarterLen; defense: 'play' | 'sim' }
+/** drives: how a simulated drive of theirs is shown. */
+export interface Settings { difficulty: Difficulty; speed: Speed; aim: AimPref; quarter: QuarterLen; defense: 'play' | 'sim'; drives: 'show' | 'result' }
 
 export const DIFFICULTIES: { id: Difficulty; name: string }[] = [
   { id: 'rookie', name: 'ROOKIE' }, { id: 'pro', name: 'PRO' }, { id: 'allpro', name: 'ALL-PRO' },
 ];
 export const QUARTERS: { id: QuarterLen; name: string }[] = (['1', '1.5', '2', '2.5', '3', '3.5', '4'] as QuarterLen[])
   .map((id) => { const s = Math.round(Number(id) * 60); return { id, name: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; });
+export const DRIVES: { id: Settings['drives']; name: string }[] = [{ id: 'show', name: 'HIGHLIGHTS' }, { id: 'result', name: 'RESULT ONLY' }];
 export const SPEEDS: { id: Speed; name: string }[] = [
   { id: 'slow', name: 'SLOW' }, { id: 'normal', name: 'NORMAL' }, { id: 'fast', name: 'FAST' },
 ];
@@ -32,7 +34,7 @@ export const DIFFICULTY_TUNING: Record<Difficulty, { strength: number; speed: nu
 export const SPEED_FACTOR: Record<Speed, number> = { slow: 0.82, normal: 1, fast: 1.15 };
 
 const KEY = 'footballgame.settings';
-const DEFAULTS: Settings = { difficulty: 'pro', speed: 'normal', aim: 'pull', quarter: '2.5', defense: 'play' };
+const DEFAULTS: Settings = { difficulty: 'pro', speed: 'normal', aim: 'pull', quarter: '2.5', defense: 'play', drives: 'show' };
 
 export function loadSettings(): Settings {
   try {

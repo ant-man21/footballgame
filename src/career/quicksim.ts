@@ -4,7 +4,9 @@
 // Calibrated against auto-played games (scripts/balance/quicksim.cjs).
 import { fgDistance, fourthDownCall, runShare } from '../cpu';
 import { ground } from '../drive';
+import type { PlayRaw } from '../drive';
 import { type Side, Match } from '../match';
+import type { Result } from '../sim';
 import { clamp, rand } from '../util';
 
 /** A team's strength in rating points vs the norm for its tier (0 = an average team). */
@@ -13,6 +15,15 @@ export interface Units { off: number; def: number }
 export interface SimOptions {
   /** Average game seconds that run off between plays while the clock runs. Auto-play ~6; people huddle longer. */
   runoff?: number;
+  /** Every snap is written down here, so it can be shown (highlights.ts). */
+  log?: PlayLine[];
+}
+/** One simulated snap: the situation, and what came of it. */
+export interface PlayLine {
+  team: Side; quarter: number; clock: number; ot: number; score: Record<Side, number>;
+  ballOn: number; down: number; toGo: number; isTry: boolean;
+  kind: Result | 'punt' | 'fg';
+  yards: number; td: boolean; first: boolean; good: boolean; // first: it moved the chains; good: the kick went through
 }
 /** What a person playing tends to burn between plays (coach-called plays, no huddle screen). */
 export const HUMAN_RUNOFF = 8;
@@ -30,8 +41,8 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   if (d.down === 4) {
     const lead = m.score[off] - m.score[def];
     const call = fourthDownCall(d, lead, m.quarter, m.clock, m.ot);
-    if (call === 'punt') { m.punt(); return !m.over; }
-    if (call === 'fg') { m.fieldGoal(); return !m.over; }
+    if (call === 'punt') { note(m, o, 'punt', 0, false); m.punt(); return !m.over; }
+    if (call === 'fg') { const l = note(m, o, 'fg', 0, false), was = m.score[off]; m.fieldGoal(); if (l) l.good = m.score[off] > was; return !m.over; }
   }
   const e = clamp(u[off].off - u[def].def, -EDGE_MAX, EDGE_MAX);
   const toGoal = 100 - d.ballOn;
@@ -40,29 +51,40 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   const pInt = 0.018 * clamp(1 - e * 0.07, 0.35, 2.2);
   const pCmp = clamp(0.7 + e * 0.011, 0.45, 0.86);
   let secs: number;
+  const play = (p: PlayRaw, took: number) => { note(m, o, p.result, p.result === 'int' ? p.yards : Math.min(p.yards, toGoal), p.touchdown); m.afterPlay(p, took); };
   const lead = m.score[off] - m.score[def];
   if (Math.random() < runShare(d, false, !m.ot && m.quarter === 4 && lead > 0 && m.clock < m.quarterSeconds * 0.6)) { // a handoff
     const k = Math.random();
     let yds = k < 0.05 ? -rand(0.5, 3) : k < 0.3 ? rand(0, 2.5) : k < 0.72 ? rand(2.5, 6) : k < 0.9 ? rand(6, 10) : k < 0.975 ? rand(10, 20) : rand(20, 60);
     if (yds > 0) yds *= 0.95 * clamp(1 + e * 0.022, 0.6, 1.4);
     const td = yds >= toGoal;
-    m.afterPlay({ result: 'run', back: true, yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.06 }, 2 + Math.max(0, Math.min(yds, toGoal)) * 0.1);
+    play({ result: 'run', back: true, yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.06 }, 2 + Math.max(0, Math.min(yds, toGoal)) * 0.1);
   } else if (r < pSack) {
-    m.afterPlay({ result: 'sack', yards: -rand(3, 8), touchdown: false, outOfBounds: false }, rand(3, 4.5));
+    play({ result: 'sack', yards: -rand(3, 8), touchdown: false, outOfBounds: false }, rand(3, 4.5));
   } else if (r < pSack + pInt) {
-    m.afterPlay({ result: 'int', yards: Math.min(toGoal + 5, rand(6, 28)), touchdown: false, outOfBounds: false }, rand(3, 5));
+    play({ result: 'int', yards: Math.min(toGoal + 5, rand(6, 28)), touchdown: false, outOfBounds: false }, rand(3, 5));
   } else if (Math.random() < pCmp) {
     const k = Math.random();
     let yds = k < 0.5 ? rand(2, 10) : k < 0.85 ? rand(8, 19) : k < 0.96 ? rand(17, 34) : rand(30, 70);
     yds *= 1.05 * clamp(1 + e * 0.018, 0.65, 1.35);
     const td = yds >= toGoal;
     secs = 2.6 + Math.min(yds, toGoal) * 0.08;
-    m.afterPlay({ result: 'catch', yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.18 }, secs);
+    play({ result: 'catch', yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.18 }, secs);
   } else {
-    m.afterPlay({ result: 'inc', yards: 0, touchdown: false, outOfBounds: false }, rand(2.2, 3.4));
+    play({ result: 'inc', yards: 0, touchdown: false, outOfBounds: false }, rand(2.2, 3.4));
   }
   if (m.clockRunning && !m.over) m.tickBetween((o.runoff ?? HUMAN_RUNOFF) * rand(0.6, 1.4));
   return !m.over;
+}
+
+function note(m: Match, o: SimOptions, kind: PlayLine['kind'], yards: number, td: boolean): PlayLine | null {
+  if (!o.log) return null;
+  const d = m.drive, line: PlayLine = {
+    team: m.offense, quarter: m.quarter, clock: m.clock, ot: m.ot, score: { ...m.score }, ballOn: d.ballOn, down: d.down, toGo: d.toGo, isTry: d.isTry,
+    kind, yards, td, first: (kind === 'run' || kind === 'catch') && (td || Math.round(yards) >= d.toGo), good: false,
+  };
+  o.log.push(line);
+  return line;
 }
 
 /** Plays on until the game is over. */

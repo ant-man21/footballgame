@@ -78,56 +78,60 @@ export class Stage {
   fine = 1;
   /** The phone is struggling: save work where it shows least. */
   sparing = false;
-  private o(n: number): number { return Math.max(1, R(n * this.fine)); }
+  protected o(n: number): number { return Math.max(1, R(n * this.fine)); }
   cam = { u: 0, d: 0, zoom: 1 };
-  private rest = { u: 0, d: 0, zoom: 1 };
-  private f = 0;
-  private img = new ImageData(1, 1);
-  private scr = new Px(1, 1); // the picture being made (the dots of img)
-  private cells = Array.from({ length: 24 }, () => { const c = new Px(CELL_W, CELL_H); c.ox = FOOT_X; c.oy = FOOT_Y; return c; });
-  private side = Array.from({ length: 16 }, () => { const c = new Px(150, 150); c.ox = 75; c.oy = 128; return c; });
-  private ballPx = Object.assign(new Px(64, 64), { ox: 32, oy: 32 });
-  private bodies = new WeakMap<Actor, Body>();
-  private bench: { u: number; look: Look; b: Bones; pose: PoseName; k: number }[] = [];
-  private benchFor: TeamColor | null = null;
-  private puffs: Puff[] = [];
-  private clock = 0;
-  private tick = 0;
-  private bg: Px | null = null; // the field and the stands alone, kept while the camera is still
-  private bgKey = '';
-  private bgAge = 0;
-  private theme: Theme | null = null;
-  private field: Strip | null = null;
-  private ends = new Map<string, Strip>();
-  private fans: Fans | null = null;
-  private sky: Px | null = null;
-  private vel = { u: 0, d: 0, zoom: 0 }; // the camera's
+  protected rest = { u: 0, d: 0, zoom: 1 };
+  protected f = 0;
+  /** The camera: how far back, how it's tilted (sine and cosine), where the spot it looks at sits in the picture, yards it sees across there. */
+  protected lens = { back: BACK, sn: SN, cs: CS, low: LOW, wide: WIDTH };
+  /** Added to every man's heading: which way the camera looks (0 = downfield). */
+  protected turn = 0;
+  protected img = new ImageData(1, 1);
+  protected scr = new Px(1, 1); // the picture being made (the dots of img)
+  protected cells = Array.from({ length: 24 }, () => { const c = new Px(CELL_W, CELL_H); c.ox = FOOT_X; c.oy = FOOT_Y; return c; });
+  protected side = Array.from({ length: 16 }, () => { const c = new Px(150, 150); c.ox = 75; c.oy = 128; return c; });
+  protected ballPx = Object.assign(new Px(64, 64), { ox: 32, oy: 32 });
+  protected bodies = new WeakMap<Actor, Body>();
+  protected bench: { u: number; look: Look; b: Bones; pose: PoseName; k: number }[] = [];
+  protected benchFor: TeamColor | null = null;
+  protected puffs: Puff[] = [];
+  protected clock = 0;
+  protected tick = 0;
+  protected bg: Px | null = null; // the field and the stands alone, kept while the camera is still
+  protected bgKey = '';
+  protected bgAge = 0;
+  protected theme: Theme | null = null;
+  protected field: Strip | null = null;
+  protected ends = new Map<string, Strip>();
+  fans: Fans | null = null; // (the sideline camera sees the same people)
+  protected sky: Px | null = null;
+  protected vel = { u: 0, d: 0, zoom: 0 }; // the camera's
   // the ball
-  private who: Actor | null = null; // the man it's coming down to, if anybody can get there
-  private rival: Actor | null = null; // the defender closest to it
-  private stretch: Actor | null = null; // it's out of his reach, but he tries
-  private grab = 0; // how sure that is: 1 = into his hands, 0 = down to the grass
-  private flown: Ball | null = null; // the ball in the air: a new one when it pops up off somebody's hands
-  private up = { u: 0, d: 0, z: 0 }; // where that was
-  private hand = { u: 0, d: 0, z: 0 }; // from where the sim lets go of it to the QB's real hand (yards)
-  private meet = { u: 0, d: 0, z: 0 }; // from the spot it's thrown to, to where the hands that are waiting for it will be
-  private last: Spot | null = null; // where the ball was in the last frame of its flight
-  private shown: Spot | null = null; // where it was last drawn, unless somebody has it
-  private had: Actor | null = null; // who caught it, and when
-  private caughtAt = -9;
-  private pitched: Spot | null = null; // a toss on its way to the back
-  private slip = { u: 0, d: 0, z: 0 }; // how far from his hands it was then: it flies the rest
-  private overAt = -9; // when the play ended
-  private popped: Sim['beat'] = null; // the last beaten man we've seen go down
-  private boom = false;
-  private loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; g: number; angle: number; spin: number } | null = null;
+  protected who: Actor | null = null; // the man it's coming down to, if anybody can get there
+  protected rival: Actor | null = null; // the defender closest to it
+  protected stretch: Actor | null = null; // it's out of his reach, but he tries
+  protected grab = 0; // how sure that is: 1 = into his hands, 0 = down to the grass
+  protected flown: Ball | null = null; // the ball in the air: a new one when it pops up off somebody's hands
+  protected up = { u: 0, d: 0, z: 0 }; // where that was
+  protected hand = { u: 0, d: 0, z: 0 }; // from where the sim lets go of it to the QB's real hand (yards)
+  protected meet = { u: 0, d: 0, z: 0 }; // from the spot it's thrown to, to where the hands that are waiting for it will be
+  protected last: Spot | null = null; // where the ball was in the last frame of its flight
+  protected shown: Spot | null = null; // where it was last drawn, unless somebody has it
+  protected had: Actor | null = null; // who caught it, and when
+  protected caughtAt = -9;
+  protected pitched: Spot | null = null; // a toss on its way to the back
+  protected slip = { u: 0, d: 0, z: 0 }; // how far from his hands it was then: it flies the rest
+  protected overAt = -9; // when the play ended
+  protected popped: Sim['beat'] = null; // the last beaten man we've seen go down
+  protected boom = false;
+  protected loose: { u: number; d: number; z: number; vu: number; vd: number; vz: number; g: number; angle: number; spin: number } | null = null;
 
   /** The picture is w by h art dots, each of them `unit` logical (HUD) pixels. */
   size(w: number, h: number, unit: number): void {
     this.unit = unit;
     if (w === this.W && h === this.H && this.f) return;
     this.W = w; this.H = h;
-    this.f = (w / WIDTH) * BACK;
+    this.f = (w / this.lens.wide) * this.lens.back;
     this.fine = w / 640;
     this.img = new ImageData(w, h);
     this.scr = new Px(w, h, new Uint32Array(this.img.data.buffer));
@@ -135,9 +139,15 @@ export class Stage {
   }
 
   // ---------- the camera ----------
-  private scale(d: number, z = 0): number { return (this.f * this.cam.zoom) / (BACK + (d - this.cam.d) * CS - z * SN); }
-  private px(u: number, d: number, z = 0): number { return this.W / 2 + (u - this.cam.u) * this.scale(d, z); }
-  private py(d: number, z = 0): number { return this.H * LOW - ((d - this.cam.d) * SN + z * CS) * this.scale(d, z); }
+  // seen from behind, right on the picture is right on the field and away is downfield; the sideline camera (sideline.ts) turns that round
+  protected right(u: number, _d: number): number { return u; }
+  protected away(_u: number, d: number): number { return d; }
+  protected sc(u: number, d: number, z = 0): number { return this.scale(this.away(u, d), z); }
+  protected X(u: number, d: number, z = 0): number { return this.px(this.right(u, d), this.away(u, d), z); }
+  protected Y(u: number, d: number, z = 0): number { return this.py(this.away(u, d), z); }
+  protected scale(d: number, z = 0): number { const l = this.lens; return (this.f * this.cam.zoom) / (l.back + (d - this.cam.d) * l.cs - z * l.sn); }
+  protected px(u: number, d: number, z = 0): number { return this.W / 2 + (u - this.cam.u) * this.scale(d, z); }
+  protected py(d: number, z = 0): number { return this.H * this.lens.low - ((d - this.cam.d) * this.lens.sn + z * this.lens.cs) * this.scale(d, z); }
 
   /** Where a spot on the field (world pixels, z yards up) is on the screen (logical pixels). */
   project(p: Vec, z = 0): Vec {
@@ -174,7 +184,7 @@ export class Stage {
     this.grab = 0;
   }
 
-  private follow(sim: Sim, ballOn: number, dt: number): void {
+  protected follow(sim: Sim, ballOn: number, dt: number): void {
     const want = { ...this.rest }, goal = 100 - ballOn;
     let secs = 0.42;
     if (sim.phase === 'air' && sim.ball) { // with the ball, but not all the way: the defenders stay in the picture
@@ -190,7 +200,10 @@ export class Stage {
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));
     want.u = clamp(want.u, -12, 12);
-    if (dt <= 0) return;
+    if (dt > 0) this.glide(want, secs, dt);
+  }
+
+  protected glide(want: { u: number; d: number; zoom: number }, secs: number, dt: number): void {
     for (const k of ['u', 'd', 'zoom'] as const) { // a spring that doesn't bounce: starts and stops gently
       const w = 2 / secs, x = w * dt, e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x), off = this.cam[k] - want[k], t = (this.vel[k] + w * off) * dt;
       this.vel[k] = (this.vel[k] - w * t) * e;
@@ -199,7 +212,7 @@ export class Stage {
   }
 
   // ---------- the players ----------
-  private bodyOf(p: Actor, i: number, s: Shot): Body {
+  protected bodyOf(p: Actor, i: number, s: Shot): Body {
     const kit = p.team === 'off' ? s.offKit : s.defKit;
     let m = this.bodies.get(p);
     if (!m || m.kit !== kit) {
@@ -215,7 +228,7 @@ export class Stage {
   }
 
   /** Who can get to where the ball comes down: the receiver it's for, else whoever is close enough. */
-  private reacher(sim: Sim): Actor | null {
+  protected reacher(sim: Sim): Actor | null {
     const b = sim.ball!;
     if (b.off) return b.off.p; // they've made up their minds
     if (b.off === null && b.def && b.def.gap < (b.tip ? 1.5 : 2) * YD) return b.def.p;
@@ -232,7 +245,7 @@ export class Stage {
   }
 
   /** How he'll go for it: in front of him, over the shoulder, up high; off the ground when somebody else wants it too. */
-  private gripFor(p: Actor, m: Body, sim: Sim): Grip {
+  protected gripFor(p: Actor, m: Body, sim: Sim): Grip {
     const plan = sim.ball!.off?.p === p ? sim.ball!.off : sim.ball!.def?.p === p ? sim.ball!.def : null;
     if (plan && plan.how !== 'stride' && plan.how !== 'high') {
       const to = Math.atan2(plan.dir.x, -plan.dir.y), going = Math.hypot(m.vu, m.vd) > 2 ? Math.atan2(m.vu, m.vd) : m.yaw, near = dist(p, sim.ball!.to) < 0.5 * YD;
@@ -249,7 +262,7 @@ export class Stage {
   }
 
   /** What a player is doing right now, and which way he faces. m: his body (null = he's just lined up). */
-  private act(p: Actor, m: Body | null, s: Shot): Act {
+  protected act(p: Actor, m: Body | null, s: Shot): Act {
     const { sim } = s, off = p.team === 'off', front = off ? 0 : Math.PI, u = uOf(p.x), d = dOf(p.y);
     const vu = m?.vu ?? 0, vd = m?.vd ?? 0, speed = Math.hypot(vu, vd), i = m?.cell ?? 0;
     const line = p.kind === 'ol' || p.kind === 'dl', going = speed > 0.6 ? Math.atan2(vu, vd) : m?.yaw ?? front;
@@ -368,15 +381,15 @@ export class Stage {
     return { pose: 'run', yaw: going, rate: 30 };
   }
 
-  private gripAct(m: Body, ball: Hold, g = m.grip!): Act {
+  protected gripAct(m: Body, ball: Hold, g = m.grip!): Act {
     if (g.full) return { pose: g.full, yaw: g.yaw, ball, rate: g.full === 'layout' ? 17 : 22, stiff: g.full === 'layout', ...(g.arms === 'swat' && { arms: 'swat', side: 0 }) };
     const act: Act = { pose: g.jump ? 'leap' : Math.hypot(m.vu, m.vd) > 1.6 ? 'run' : g.arms, arms: g.arms, side: g.side, yaw: g.yaw, ball, rate: 24 };
     const at = this.last; // eyes on the ball
-    if (at && !ball) act.gaze = Math.atan2(at.x - this.px(m.u, m.d), Math.max(-60, (at.d - m.d) * 14) || -1);
+    if (at && !ball) act.gaze = Math.atan2((at.u - m.u) * this.sc(m.u, m.d), Math.max(-60, (at.d - m.d) * 14) || -1);
     return act;
   }
 
-  private move(s: Shot, dt: number): void {
+  protected move(s: Shot, dt: number): void {
     const { sim } = s, over = sim.phase === 'done';
     if (!over) this.overAt = this.clock;
     const eye = sim.carrier ?? (sim.ball && !sim.ball.carrier ? sim.ball.to : sim.qb);
@@ -442,8 +455,9 @@ export class Stage {
       const z = a.pose === 'leap' ? Math.sin(clamp(since / 0.54, 0, 1) * Math.PI) * 0.75 : a.pose === 'layout' ? Math.sin(clamp(since / 0.36, 0, 1) * Math.PI) * 0.4 : a.hop ? Math.abs(Math.sin(this.clock * 6.5 + i)) * a.hop : a.lift ?? 0;
       m.hop = lerp(m.hop, z, 1 - Math.exp(-20 * dt));
       m.z = Math.max(0, m.hop + m.go.z);
-      let face = turnTo(0, a.yaw);
-      if (a.pose === 'layout' || a.pose === 'dive' || a.pose === 'back') { const lo = 0.85, s = (Math.abs(face) < 0.05 ? turnTo(0, m.yaw) || (i & 1 ? 1 : -1) : face) < 0 ? -1 : 1; face = s * clamp(Math.abs(face), lo, Math.PI - lo); } // flat out straight away from us he'd look like he's kneeling: turned a little, you see all of him
+      let face = turnTo(0, a.yaw + this.turn);
+      if (a.pose === 'layout' || a.pose === 'dive' || a.pose === 'back') { const lo = 0.85, s = (Math.abs(face) < 0.05 ? turnTo(0, m.yaw + this.turn) || (i & 1 ? 1 : -1) : face) < 0 ? -1 : 1; face = s * clamp(Math.abs(face), lo, Math.PI - lo); } // flat out straight away from us he'd look like he's kneeling: turned a little, you see all of him
+      face -= this.turn;
       m.yaw += turnTo(m.yaw, face) * (a.spin ? 1 : 1 - Math.exp(-13 * dt));
       const watch = a.gaze !== undefined ? turnTo(m.yaw, a.gaze) : a.stiff || sim.phase === 'presnap' || sim.phase === 'done' || p === sim.carrier ? 0 : turnTo(m.yaw, Math.atan2(uOf(eye.x) - u, dOf(eye.y) - d));
       m.gaze += turnTo(m.gaze, m.yaw + clamp(watch, -1.25, 1.25)) * (1 - Math.exp(-9 * dt));
@@ -463,38 +477,40 @@ export class Stage {
 
   // ---------- the ball ----------
   /** Where his hands are on the picture (or, tucked, where he has the ball). */
-  private hands(m: Body, ball: Hold = 'hold'): Spot {
-    const k = this.scale(m.d) * TALL, [x, y] = handOnPicture(m.look, m.b, Math.min(k, BIGGEST), m.yaw, ball), X = this.px(m.u, m.d) + x, Y = this.py(m.d) - m.z * this.scale(m.d) + y;
-    const z = this.heightOf(Y, m.d);
-    return { x: X, y: Y, u: this.cam.u + (X - this.W / 2) / this.scale(m.d, z), d: m.d, z };
+  protected hands(m: Body, ball: Hold = 'hold'): Spot {
+    const s = this.sc(m.u, m.d), [x, y] = handOnPicture(m.look, m.b, Math.min(s * TALL, BIGGEST), m.yaw + this.turn, ball), X = this.X(m.u, m.d) + x, Y = this.Y(m.u, m.d) - m.z * s + y;
+    const f = this.away(m.u, m.d), z = this.heightOf(Y, f), [u, d] = this.place(this.cam.u + (X - this.W / 2) / this.scale(f, z), f);
+    return { x: X, y: Y, u, d, z };
   }
   /** How high something at that depth is, from where it is on the picture. */
-  private heightOf(y: number, d: number): number {
+  protected heightOf(y: number, d: number): number {
     let z = 2;
-    for (let i = 0; i < 4; i++) z = ((this.H * LOW - y) / this.scale(d, z) - (d - this.cam.d) * SN) / CS;
+    for (let i = 0; i < 4; i++) z = ((this.H * this.lens.low - y) / this.scale(d, z) - (d - this.cam.d) * this.lens.sn) / this.lens.cs;
     return Math.max(0, z);
   }
 
-  private at(u: number, d: number, z: number): Spot { return { x: this.px(u, d, z), y: this.py(d, z), u, d, z }; }
+  /** From right and away on the picture back to across and downfield. */
+  protected place(r: number, f: number): [number, number] { return [r, f]; }
+  protected at(u: number, d: number, z: number): Spot { return { x: this.X(u, d, z), y: this.Y(u, d, z), u, d, z }; }
 
   /**
    * The thrown ball f of the way there. It flies like a ball does: one clean arc from the QB's hand to where the
    * hands that wait for it will be (`meet`, within a step of the spot where the sim decides the catch). It never
    * bends to anybody: the last bit is up to him (`reachFor`).
    */
-  private flight(b: Ball, f: number): Spot {
+  protected flight(b: Ball, f: number): Spot {
     const s = this.up, secs = b.dur / TIME_SCALE; // (a tip goes straight up and comes down again)
     const [u, d, z] = b.tip ? [lerp(s.u, uOf(b.to.x), f), lerp(s.d, dOf(b.to.y), f), lerp(s.z, CHEST * 0.85, f) + 0.5 * FALL * 1.4 * secs * secs * f * (1 - f)] : this.arc(b.from, b.to, CHEST, f), a = this.hand, e = this.meet, g = 1 - f;
     return this.at(u + a.u * g + e.u * f, d + a.d * g + e.d * f, Math.max(0.3, z + a.z * g + e.z * f));
   }
 
   /** 1 as it reaches him, 0 once it's in his hands. */
-  private slipping(): number {
+  protected slipping(): number {
     const secs = clamp((Math.hypot(this.slip.u, this.slip.d, this.slip.z) - 0.4) * 0.08, 0, 0.14);
     return secs ? clamp(1 - (this.clock - this.caughtAt) / secs, 0, 1) : 0;
   }
 
-  private moveBall(sim: Sim, dt: number): void {
+  protected moveBall(sim: Sim, dt: number): void {
     const b = sim.ball;
     if (sim.phase === 'air' && b) { this.fly(sim, b, dt); return; }
     if (b?.carrier) {
@@ -513,7 +529,7 @@ export class Stage {
     this.roll(this.loose, dt);
   }
 
-  private fly(sim: Sim, b: Ball, dt: number): void {
+  protected fly(sim: Sim, b: Ball, dt: number): void {
     if (b !== this.flown) { // thrown, or up in the air again off somebody's hands
       if (this.flown && this.last) this.up = { u: this.last.u, d: this.last.d, z: Math.max(this.last.z, 1.2) };
       this.flown = b; this.who = this.stretch = null; this.grab = 0; this.meet = { u: 0, d: 0, z: 0 }; this.hand = { u: 0, d: 0, z: 0 };
@@ -548,7 +564,7 @@ export class Stage {
    * He and the ball meet. Early on that settles where the throw comes down (his hands are a bit in front of him and
    * higher than his chest); in the last moments the ball flies on as it was thrown and he goes the rest of the way.
    */
-  private reachFor(sim: Sim, b: Ball, p: Actor, m: Body, left: number, first: boolean, dt: number): void {
+  protected reachFor(sim: Sim, b: Ball, p: Actor, m: Body, left: number, first: boolean, dt: number): void {
     const to = { u: uOf(b.to.x), d: dOf(b.to.y) }, at = { u: uOf(p.x), d: dOf(p.y) }, gap = Math.hypot(to.u - at.u, to.d - at.d), plan = b.off?.p === p ? b.off : b.def?.p === p ? b.def : null;
     // where he'll be when it comes down: on the spot, or as close as his legs get him (laid out, his hands get there first)
     const short = plan?.how === 'dive' && p.team === 'off' ? 1.5 : Math.max(0, gap - (p.speed / YD) * left * TIME_SCALE - 0.2), k = gap > 0.05 ? short / Math.max(gap, short) : 0;
@@ -565,21 +581,21 @@ export class Stage {
   }
 
   /** Which way it points on the picture, and how much of its length you see: a spiral keeps its nose where it's going. */
-  private nose(b: Ball): { angle: number; long: number } {
+  protected nose(b: Ball): { angle: number; long: number } {
     if (b.tip) return { angle: (b.t / TIME_SCALE) * 11, long: 1 }; // (off somebody's hands it tumbles)
     const f = clamp(b.t / b.dur, 0, 1), p = this.flight(b, Math.max(0, f - 0.02)), n = this.flight(b, Math.min(1, f + 0.02)), l = Math.hypot(n.u - p.u, n.d - p.d, n.z - p.z) || 1, q = this.last ?? p;
     const o = { u: (n.u - p.u) / l / 2, d: (n.d - p.d) / l / 2, z: (n.z - p.z) / l / 2 }, a = this.at(q.u - o.u, q.d - o.d, q.z - o.z), e = this.at(q.u + o.u, q.d + o.d, q.z + o.z);
-    return { angle: Math.atan2(a.y - e.y, e.x - a.x), long: clamp(Math.hypot(e.x - a.x, e.y - a.y) / this.scale(q.d, q.z), 0, 1) };
+    return { angle: Math.atan2(a.y - e.y, e.x - a.x), long: clamp(Math.hypot(e.x - a.x, e.y - a.y) / this.sc(q.u, q.d, q.z), 0, 1) };
   }
 
   /** Incomplete: it comes off somebody's hands, or keeps going down into the grass. */
-  private letGo(b: Ball): NonNullable<Stage['loose']> {
+  protected letGo(b: Ball): NonNullable<Stage['loose']> {
     const at = this.last ?? this.flight(b, 1), secs = b.dur / TIME_SCALE, was = this.flight(b, 0.97), now = this.flight(b, 1), v = 1 / (0.03 * secs), [, , top] = this.arc(b.from, b.to, 0, 0.5), spot = { u: at.u, d: at.d, z: at.z, angle: 0.4 };
     if (this.grab <= 0.5) return { ...spot, vu: (now.u - was.u) * v, vd: (now.d - was.d) * v, vz: (now.z - was.z) * v, g: b.tip ? FALL * 1.4 : (8 * (top - HAND / 2)) / (secs * secs), spin: 5 };
     return { ...spot, vu: (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3), vd: -1 - Math.random() * 2, vz: Math.random() * 3 - 1.5, g: FALL, spin: 9 };
   }
 
-  private roll(l: NonNullable<Stage['loose']>, dt: number): void {
+  protected roll(l: NonNullable<Stage['loose']>, dt: number): void {
     l.vz -= l.g * dt;
     l.u += l.vu * dt; l.d += l.vd * dt; l.z += l.vz * dt; l.angle += l.spin * dt;
     if (l.z > GRASS) return;
@@ -599,7 +615,7 @@ export class Stage {
   /** The ball right now, in yards, as it was last drawn (for the play log); null in somebody's hands. */
   ballNow(): { u: number; d: number; z: number } | null { return this.shown && { u: this.shown.u, d: this.shown.d, z: this.shown.z }; }
 
-  private thud(u: number, d: number): void { for (let i = 0; i < 4; i++) this.puffs.push({ u: u + (i - 1.5) * 0.35, d: d + (i & 1 ? 0.15 : -0.1), a: 0.05 * i, s: 1.1 }); }
+  protected thud(u: number, d: number): void { for (let i = 0; i < 4; i++) this.puffs.push({ u: u + (i - 1.5) * 0.35, d: d + (i & 1 ? 0.15 : -0.1), a: 0.05 * i, s: 1.1 }); }
 
   // ---------- drawing ----------
   draw(ctx: CanvasRenderingContext2D, s: Shot): void {
@@ -628,10 +644,7 @@ export class Stage {
     const end = 110 - s.ballOn;
     for (const d of [end - 10, end]) for (const u of [-SIDE, SIDE]) jobs.push([d, () => this.pylon(u, d)]);
     jobs.push([end + 0.1, () => this.goalpost(end)]);
-    for (const q of this.puffs) jobs.push([q.d - 0.15, () => {
-      const X = this.px(q.u, q.d), Y = this.py(q.d), r = ((0.1 + q.a * 0.26) * this.scale(q.d) * q.s) / this.fine;
-      for (const [m, n, w] of [[-1, 0, 1], [0.9, -0.3, 0.8], [0, -0.9, 0.7]]) this.dab(X + m * r * this.fine, Y + n * r * this.fine * 0.7, Math.max(0.7, r * w), DUST, 0.27 * (1 - q.a), 0);
-    }]);
+    this.dust(jobs);
     jobs.sort((p, q) => q[0] - p[0]);
     for (const j of jobs) j[1]();
 
@@ -640,6 +653,13 @@ export class Stage {
     if (s.party) this.confetti(s); else this.partyAt = -1;
     ctx.putImageData(this.img, 0, 0);
     if (A.tint) { ctx.fillStyle = A.tint; ctx.fillRect(0, 0, this.W, this.H); }
+  }
+
+  protected dust(jobs: [number, () => void][]): void {
+    for (const q of this.puffs) jobs.push([this.away(q.u, q.d) - 0.15, () => {
+      const X = this.X(q.u, q.d), Y = this.Y(q.u, q.d), r = ((0.1 + q.a * 0.26) * this.sc(q.u, q.d) * q.s) / this.fine;
+      for (const [m, n, w] of [[-1, 0, 1], [0.9, -0.3, 0.8], [0, -0.9, 0.7]]) this.dab(X + m * r * this.fine, Y + n * r * this.fine * 0.7, Math.max(0.7, r * w), DUST, 0.27 * (1 - q.a), 0);
+    }]);
   }
 
   /** Paints what this game needs: the field, the end zones, the fans, the sky. Once, before the first snap. */
@@ -661,7 +681,7 @@ export class Stage {
     this.end(true, s.zones.near);
     this.end(false, s.zones.far);
   }
-  private end(far: boolean, z: { name: string; color: string }): Strip {
+  protected end(far: boolean, z: { name: string; color: string }): Strip {
     const k = `${far}${z.name}${z.color}`;
     let e = this.ends.get(k);
     if (!e) this.ends.set(k, (e = paintEnd(this.theme!, z.name, z.color, far)));
@@ -669,35 +689,17 @@ export class Stage {
   }
 
   /** Where row i of the stands is behind the wall: yards back and up (a college deck starts higher). */
-  private rowAt(i: number, big: boolean): [number, number] {
+  protected rowAt(i: number, big: boolean): [number, number] {
     const up = big && i >= 9 ? 1 : 0;
     return [0.4 + i * 0.8 + up, WALL_Z + i * 0.8 + up * 2.6];
   }
 
-  private backdrop(g: Px, s: Shot): void {
-    const { W, H, cam } = this, t = s.theme, A = AIR[t.light], fans = this.fans!, F = this.f * cam.zoom, deep = 110 + GAP - s.ballOn, wall = R(this.py(deep));
-    const far = this.end(true, s.zones.far), near = this.end(false, s.zones.near), seat = (i: number) => pack(shade('#4a4f78', A.dim - 0.2 - i * 0.012));
-    g.d.fill(pack(shade('#3c4168', A.dim - 0.2)));
+  protected backdrop(g: Px, s: Shot): void {
+    const { W, H, cam } = this, t = s.theme, F = this.f * cam.zoom, deep = 110 + GAP - s.ballOn, wall = R(this.py(deep));
+    const far = this.end(true, s.zones.far), near = this.end(false, s.zones.near);
+    g.d.fill(pack(shade('#3c4168', AIR[t.light].dim - 0.2)));
     if (wall > 0) g.stamp(this.sky!, 0, 0);
-    const bob = (n: number, k: number) => Math.abs(Math.sin(this.clock * (5 + s.hype * 4) + n)) * s.hype * 4 * k;
-
-    // the stands behind the end zone, back to front; each row only down to where the next one starts
-    if (wall > 0) for (let i = ROWS - 1; i >= 0; i--) {
-      const [back, z] = this.rowAt(i, t.big), d = deep + back, sc = this.scale(d, z), k = sc / FAN_DOTS, y = this.py(d, z), size = nearestSize(k), m = k / FAN_SIZES[size];
-      if (y < -30 * k) continue;
-      const nx = i ? this.rowAt(i - 1, t.big) : null, foot = nx ? R(this.py(deep + nx[0], nx[1])) + 2 : wall, top = R(y - 4 * k);
-      g.rect(0, top, W, Math.max(1, foot - top), seat(i));
-      const pics = fans.rows[i][size], w = pics[0].w * m;
-      pics.forEach((p, n) => {
-        const Y = R(y - 20 * k - bob(n * 1.7 + i * 1.3, k));
-        for (let X = this.px(-90 + (i % 3) * 2, d, z); X < W; X += w) if (X > -w) g.scaled(p, R(X), Y, m, foot);
-      });
-      if (t.big && i === 9) { // the club level between the decks, its suites lit
-        const h = R(2.3 * sc), glass = pack(t.light === 'day' ? '#8fb4d8' : '#ffd98a');
-        g.rect(0, R(y) + 2, W, h, pack(shade('#232848', A.dim * 0.4)));
-        for (let X = this.px(-90, d, z); X < W; X += 3.4 * sc) if (X > -4 * sc) g.rect(R(X), R(y + h * 0.35), R(2.5 * sc), Math.max(1, R(h * 0.36)), glass);
-      }
-    }
+    if (wall > 0) this.bowl(g, s, deep, -90);
 
     // the grass, one row of the screen at a time (two when the dots are small: nobody can tell, and it's half the work)
     const rows = this.fine > 1.4 ? 2 : 1;
@@ -723,31 +725,57 @@ export class Stage {
       if (s.lineToGain < 100) line(s.lineToGain, 0.38, pack('#ffd83d'));
     }
 
-    // the wall and its signs
-    const sc = this.scale(deep), h = R(WALL_Z * sc), u = Math.max(1, R(h / 14)), pads = signColors(t);
-    if (wall > 0) {
-      for (let i = 0; i < 6; i++) {
-        const a = R(this.px(-39 + i * 13, deep)), b = R(this.px(-26 + i * 13, deep)), [bg, ink] = pads[i % pads.length], sign = t.signs[i % t.signs.length];
-        g.rect(a, wall - h, b - a, h, pack(shade(bg, A.dim * 0.6)));
-        if (h >= 8 && (sign.length * 6 - 1) * u < b - a - 4) letters(g, sign, (a + b) / 2, wall - h + (h - 7 * u) / 2, u, pack(shade(ink, A.dim * 0.4)));
+    if (wall > 0) this.signs(g, t, deep, -39, 6);
+    for (const side of [-1, 1]) this.stand(g, s, WALL_U * side, side, deep, this.cam.d - 6);
+  }
+
+  protected bobbing(hype: number): (n: number, k: number) => number { return (n, k) => Math.abs(Math.sin(this.clock * (5 + hype * 4) + n)) * hype * 4 * k; }
+
+  /** The stands that face us, their front row `deep` yards away, back to front; each row only down to where the next one starts. x0: where the seats begin. */
+  protected bowl(g: Px, s: Pick<Shot, 'theme' | 'hype'>, deep: number, x0: number): void {
+    const { W } = this, t = s.theme, A = AIR[t.light], fans = this.fans!, wall = R(this.py(deep)), bob = this.bobbing(s.hype), seat = (i: number) => pack(shade('#4a4f78', A.dim - 0.2 - i * 0.012));
+    for (let i = ROWS - 1; i >= 0; i--) {
+      const [back, z] = this.rowAt(i, t.big), d = deep + back, sc = this.scale(d, z), k = sc / FAN_DOTS, y = this.py(d, z), size = nearestSize(k), m = k / FAN_SIZES[size];
+      if (y < -30 * k) continue;
+      const nx = i ? this.rowAt(i - 1, t.big) : null, foot = nx ? R(this.py(deep + nx[0], nx[1])) + 2 : wall, top = R(y - 4 * k);
+      g.rect(0, top, W, Math.max(1, foot - top), seat(i));
+      const pics = fans.rows[i][size], w = pics[0].w * m;
+      pics.forEach((p, n) => {
+        const Y = R(y - 20 * k - bob(n * 1.7 + i * 1.3, k));
+        for (let X = this.px(x0 + (i % 3) * 2, d, z); X < W; X += w) if (X > -w) g.scaled(p, R(X), Y, m, foot);
+      });
+      if (t.big && i === 9) { // the club level between the decks, its suites lit
+        const h = R(2.3 * sc), glass = pack(t.light === 'day' ? '#8fb4d8' : '#ffd98a');
+        g.rect(0, R(y) + 2, W, h, pack(shade('#232848', A.dim * 0.4)));
+        for (let X = this.px(x0, d, z); X < W; X += 3.4 * sc) if (X > -4 * sc) g.rect(R(X), R(y + h * 0.35), R(2.5 * sc), Math.max(1, R(h * 0.36)), glass);
       }
-      g.rect(0, wall - h, W, Math.max(1, R(h / 9)), pack(shade(pads[0][0], 0.3 + A.dim * 0.4)));
-      g.rect(0, wall - 2, W, 3, pack(shade('#172a63', A.dim)));
     }
-    for (const side of [-1, 1]) this.stand(g, s, side, deep, bob);
+  }
+
+  /** The wall in front of them, with its signs: n of them, 13 yards each, from x0 on. */
+  protected signs(g: Px, t: Theme, deep: number, x0: number, n: number): void {
+    const { W } = this, A = AIR[t.light], wall = R(this.py(deep));
+    const sc = this.scale(deep), h = R(WALL_Z * sc), u = Math.max(1, R(h / 14)), pads = signColors(t);
+    for (let i = 0; i < n; i++) {
+      const a = R(this.px(x0 + i * 13, deep)), b = R(this.px(x0 + 13 + i * 13, deep)), [bg, ink] = pads[i % pads.length], sign = t.signs[i % t.signs.length];
+      g.rect(a, wall - h, b - a, h, pack(shade(bg, A.dim * 0.6)));
+      if (h >= 8 && (sign.length * 6 - 1) * u < b - a - 4) letters(g, sign, (a + b) / 2, wall - h + (h - 7 * u) / 2, u, pack(shade(ink, A.dim * 0.4)));
+    }
+    g.rect(0, wall - h, W, Math.max(1, R(h / 9)), pack(shade(pads[0][0], 0.3 + A.dim * 0.4)));
+    g.rect(0, wall - 2, W, 3, pack(shade('#172a63', A.dim)));
   }
 
   /** The stands along a sideline, running away from us. */
-  private stand(g: Px, s: Shot, side: number, deep: number, bob: (n: number, k: number) => number): void {
-    const { W } = this, t = s.theme, A = AIR[t.light], pics = this.fans!.singles, from = this.cam.d - 6, wallU = WALL_U * side, pad = signColors(t)[0][0];
+  protected stand(g: Px, s: Pick<Shot, 'theme' | 'hype'>, wallU: number, side: number, deep: number, from: number): void {
+    const { W } = this, t = s.theme, A = AIR[t.light], pics = this.fans!.singles, bob = this.bobbing(s.hype), pad = signColors(t)[0][0], { sn: SN, cs: CS, back: BACK, low } = this.lens;
     const face = (u: number, z0: number, z1: number, f: string) => g.quad([deep, z0, from, z0, from, z1, deep, z1].flatMap((d, i, a) => (i & 1 ? [] : [this.px(u, d, a[i + 1]), this.py(d, a[i + 1])])), pack(f));
-    const { cam, H } = this, F = this.f * cam.zoom, mid = H * LOW, A1 = (mid + 16) / F;
+    const { cam, H } = this, F = this.f * cam.zoom, mid = H * low, A1 = (mid + 16) / F;
     for (let r = ROWS - 1; r >= 0; r--) {
       const [back, z] = this.rowAt(r, t.big), u = wallU + side * (0.2 + back * 1.06), far = this.px(u, deep, z);
       if (far < -20 || far > W + 20) continue; // even its far end is off the picture
       face(u, z - (t.big && r === 9 ? 6.5 : 3.6), z + 0.6, shade('#4a4f78', A.dim - 0.2 - r * 0.012)); // (the rows in front hide the rest)
       // every fan has his seat; far away only every second one is drawn. Start at the first one below the top of the picture.
-      const top = cam.d + (A1 * (BACK - z * SN) - z * CS) / (SN - A1 * CS);
+      const top = SN > A1 * CS ? cam.d + (A1 * (BACK - z * SN) - z * CS) / (SN - A1 * CS) : 1e3;
       for (let i = Math.max(0, Math.ceil((deep - 0.5 - top) / 1.2)); ; ) {
         const d = deep - 0.5 - i * 1.2;
         if (d < from) break;
@@ -763,7 +791,7 @@ export class Stage {
   }
 
   /** What lies on the grass: routes, rings, the landing oval, the CPU QB's eyes. */
-  private marks(s: Shot): void {
+  protected marks(s: Shot): void {
     const { sim } = s, before = sim.phase === 'presnap', live = sim.phase === 'live';
     if (s.onOffense && (before || live)) {
       const seen = before ? 0.95 : lerp(0.95, 0.34, ease(sim.t / 1.1)); // they stay, faintly, so you can lead your man
@@ -787,7 +815,7 @@ export class Stage {
   }
 
   /** Where the handoff is going, on the grass. */
-  private runWay(sim: Sim, alpha: number): void {
+  protected runWay(sim: Sim, alpha: number): void {
     const m = sim.mirror ? -1 : 1, rb = sim.offense.find((a) => a.kind === 'rb'), pts = runPath(sim.play).map(([x, d]) => [(sim.ballX + x * m), d]);
     if (!rb) return;
     if (sim.phase === 'presnap') this.ring(uOf(rb.x), dOf(rb.y), 1.15, ORANGE);
@@ -801,30 +829,30 @@ export class Stage {
   }
 
   /** A marker over the man with the ball, so he never gets lost in a pile. */
-  private marker(s: Shot): void {
+  protected marker(s: Shot): void {
     const c = s.sim.phase === 'run' ? s.sim.carrier : null, m = c && this.bodies.get(c);
     if (!m) return;
-    this.pointer(R(this.px(m.u, m.d)), R(this.py(m.d) - (m.z + MAN * 1.06) * this.scale(m.d) + Math.sin(this.clock * 7) * 1.2 * this.fine), 6, s.onOffense ? YELLOW : ORANGE);
+    this.pointer(R(this.X(m.u, m.d)), R(this.Y(m.u, m.d) - (m.z + MAN * 1.06) * this.sc(m.u, m.d) + Math.sin(this.clock * 7) * 1.2 * this.fine), 6, s.onOffense ? YELLOW : ORANGE);
   }
 
   /** A triangle over somebody's head, its tip at (X, Y). */
-  private pointer(X: number, Y: number, size: number, f: number): void {
+  protected pointer(X: number, Y: number, size: number, f: number): void {
     const h = R(size * this.fine), ink = this.o(1);
     for (const [g, c] of [[ink, EDGE], [0, f]]) for (let i = -g; i <= h + g; i++) { const w = R(i * 0.86 + g * 1.4); if (w >= 0) this.scr.rect(X - w, Y - i, w * 2 + 1, 1, c); }
   }
 
   /** A dot lying on the grass, r wide (in dots of the coarse picture), with an ink edge. */
-  private dab(x: number, y: number, r: number, f: number, alpha = 1, edge = 1): void {
+  protected dab(x: number, y: number, r: number, f: number, alpha = 1, edge = 1): void {
     const X = R(x), Y = R(y), a = r * this.fine, e = edge * this.fine * 0.9;
     for (const [q, c] of edge ? [[a + e, EDGE], [a, f]] : [[a, f]]) {
       const h = Math.max(1, R(q * 0.72));
       for (let j = -h; j <= h; j++) { const w = R(q * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - w, Y + j, w * 2 + 1, 1, c, alpha); }
     }
   }
-  private spot(u: number, d: number, f: number, r: number): void { this.dab(this.px(u, d), this.py(d), r + 0.8, f); }
+  protected spot(u: number, d: number, f: number, r: number): void { this.dab(this.px(u, d), this.py(d), r + 0.8, f); }
 
   /** A ring on the grass around somebody's feet. */
-  private ring(u: number, d: number, r: number, f: number): void {
+  protected ring(u: number, d: number, r: number, f: number): void {
     const s = this.scale(d), X = this.px(u, d), Y = this.py(d), t = 1.5 * this.fine, e = 0.8 * this.fine, flat = (this.py(d - r) - this.py(d + r)) / 2 / (r * s);
     const band = (a: number, b: number, c: number) => { // between two ovals, a and b dots wide
       for (let y = Math.ceil(Y - b * flat); y <= Y + b * flat; y++) {
@@ -837,7 +865,7 @@ export class Stage {
   }
 
   /** A dotted oval on the grass, where a ball may land: ru yards across, rd yards along (turned by dir). */
-  private oval(u: number, d: number, ru: number, rd: number, f: number, dir = 0, alpha = 1): void {
+  protected oval(u: number, d: number, ru: number, rd: number, f: number, dir = 0, alpha = 1): void {
     const s = this.scale(d) / this.fine, n = clamp(R((ru + rd) * s * 0.4), 14, 60), sn = Math.sin(dir), cs = Math.cos(dir);
     for (let i = 0; i < n; i++) {
       const a = (i / n) * TAU, x = Math.cos(a) * ru, y = Math.sin(a) * rd, U = u + x * cs + y * sn, D = d - x * sn + y * cs;
@@ -845,7 +873,7 @@ export class Stage {
     }
   }
 
-  private route(r: Actor, alpha: number): void {
+  protected route(r: Actor, alpha: number): void {
     let x = r.x, y = r.y, X0 = this.px(uOf(x), dOf(y)), Y0 = this.py(dOf(y));
     const pts = r.path.slice(r.leg), f = pack(r.color);
     pts.forEach((q, i) => {
@@ -862,12 +890,12 @@ export class Stage {
   }
 
   /** The ball's path from the QB's hand: height in yards, f of the way there. */
-  private arc(from: Vec, to: Vec, end: number, f: number): [number, number, number] {
+  protected arc(from: Vec, to: Vec, end: number, f: number): [number, number, number] {
     const yd = dist(from, to) / YD, peak = clamp(yd * 0.155, 0.35, 8);
     return [lerp(uOf(from.x) + 0.6, uOf(to.x), f), lerp(dOf(from.y), dOf(to.y), f), lerp(HAND, end, f) + 4 * peak * f * (1 - f)];
   }
 
-  private arcDots(s: Shot): void {
+  protected arcDots(s: Shot): void {
     const q = s.sim.qb, a = s.aim!, from = { x: q.x, y: q.y - 3 }, n = clamp(R(dist(a.to, q) / YD / 1.4), 6, 24), march = (this.clock * 2) % 1;
     for (let i = 1; i < n; i++) {
       const [u, d, z] = this.arc(from, a.to, 0.3, (i + march) / n), X = R(this.px(u, d, z)), Y = R(this.py(d, z));
@@ -875,34 +903,34 @@ export class Stage {
     }
   }
 
-  private shadow(u: number, d: number, w: number): void {
-    const X = R(this.px(u, d)), Y = R(this.py(d)), h = Math.max(1, R(w * 0.36));
+  protected shadow(u: number, d: number, w: number): void {
+    const X = R(this.X(u, d)), Y = R(this.Y(u, d)), h = Math.max(1, R(w * 0.36));
     for (let j = -h; j <= h; j++) { const q = R(w * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - q + this.o(2), Y + j, q * 2, 1, SHADE, 0.32); }
   }
 
   /** The 22 players and the ball. */
-  private cast(s: Shot, jobs: [number, () => void][]): void {
+  protected cast(s: Shot, jobs: [number, () => void][]): void {
     const { sim } = s, hot = [this.who, sim.carrier, sim.ball?.carrier, sim.phase === 'done' ? null : sim.qb];
     for (const p of sim.actors) {
       const m = this.bodies.get(p);
       if (!m) continue;
-      const k = this.scale(m.d) * TALL, X = this.px(m.u, m.d), Y = this.py(m.d);
+      const k = this.sc(m.u, m.d) * TALL, X = this.X(m.u, m.d), Y = this.Y(m.u, m.d);
       if (Y < -50 || Y > this.H + 90 * this.fine || X < -50 * this.fine || X > this.W + 50 * this.fine) { m.drawn = false; continue; }
       this.shadow(m.u, m.d, (m.look.big ? 16 : 13) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
       const c = this.cells[m.cell]; // (when the phone can't keep up: whoever matters is drawn anew every frame, the others every second one)
-      if (!m.drawn || !this.sparing || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, BIGGEST), m.yaw, m.gaze, m.ball); }
-      jobs.push([m.d, () => {
-        this.scr.stamp(c, R(X), R(Y) - R(m.z * this.scale(m.d)));
+      if (!m.drawn || !this.sparing || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, BIGGEST), m.yaw + this.turn, m.gaze + this.turn, m.ball); }
+      jobs.push([this.away(m.u, m.d), () => {
+        this.scr.stamp(c, R(X), R(Y) - R(m.z * this.sc(m.u, m.d)));
         if (!p.user || s.onOffense) return; // your man: a marker over his head
         this.pointer(R(X), R(Y) - R(86 * k), 4, YELLOW);
       }]);
     }
     const b = this.shown = this.ballAt(s);
-    if (b) jobs.push([b.d - 0.05, () => this.ball(s, b)]);
+    if (b) jobs.push([this.away(b.u, b.d) - 0.05, () => this.ball(s, b)]);
   }
 
   /** The ball when nobody has it: on the grass, on its way back from the center, in the air, or loose. */
-  private ballAt(s: Shot): Spot | null {
+  protected ballAt(s: Shot): Spot | null {
     const { sim } = s, bu = sim.ballX;
     if (sim.phase === 'presnap') return this.at(bu, -0.15, 0.2);
     if (sim.phase === 'live' && !sim.ball) {
@@ -921,9 +949,9 @@ export class Stage {
     return this.loose && this.at(this.loose.u, this.loose.d, this.loose.z);
   }
 
-  private ball(s: Shot, b: Spot): void {
-    const { sim } = s, { scr } = this, k = this.scale(b.d, b.z), c = this.ballPx, t = sim.phase === 'air' ? sim.ball : null;
-    { const w = clamp((k * 0.42) / this.fine - b.z * 0.3, 2, 6); this.dab(this.px(b.u, b.d), this.py(b.d), w, SHADE, 0.45, 0); } // right under it: how high it is
+  protected ball(s: Shot, b: Spot): void {
+    const { sim } = s, { scr } = this, k = this.sc(b.u, b.d, b.z), c = this.ballPx, t = sim.phase === 'air' ? sim.ball : null;
+    { const w = clamp((k * 0.42) / this.fine - b.z * 0.3, 2, 6); this.dab(this.X(b.u, b.d), this.Y(b.u, b.d), w, SHADE, 0.45, 0); } // right under it: how high it is
     let angle = this.loose ? this.loose.angle : 0.2, long = 1;
     if (t) {
       const f = clamp(t.t / t.dur, 0, 1);
@@ -939,7 +967,7 @@ export class Stage {
   }
 
   /** Teammates and opponents watching from the sidelines: you on the left. */
-  private sidelines(s: Shot, jobs: [number, () => void][]): void {
+  protected sidelines(s: Shot, jobs: [number, () => void][]): void {
     const left = s.onOffense ? s.offKit : s.defKit, right = s.onOffense ? s.defKit : s.offKit, first = Math.ceil((s.ballOn + 3) / 3.7);
     if (this.benchFor !== left || !this.bench.length) {
       this.benchFor = left;
@@ -965,7 +993,7 @@ export class Stage {
     });
   }
 
-  private pylon(u: number, d: number): void {
+  protected pylon(u: number, d: number): void {
     const X = R(this.px(u, d)), Y = R(this.py(d)), s = this.scale(d), w = Math.max(2, R(0.42 * s)), h = Math.max(3, R(1.1 * s));
     if (Y < 0 || Y > this.H + h) return;
     this.scr.rect(X - 1, Y - h - 1, w + 2, h + 2, EDGE);
@@ -973,7 +1001,7 @@ export class Stage {
     this.scr.rect(X, Y - h, w >> 1, h, pack('#ffb56b'));
   }
 
-  private goalpost(d: number): void {
+  protected goalpost(d: number): void {
     const P = (u: number, z: number) => [R(this.px(u, d, z)), R(this.py(d, z))], w = Math.max(1, R(this.scale(d) * 0.17));
     const parts = [[P(0, 3.4), P(0, 0)], [P(-3.1, 3.4), P(3.1, 3.4)], [P(-3.1, 13), P(-3.1, 3.4)], [P(3.1, 13), P(3.1, 3.4)]];
     if (P(0, 0)[1] < 0) return;
@@ -983,8 +1011,8 @@ export class Stage {
     for (const [a, b] of parts) this.scr.rect(a[0], a[1], Math.max(1, b[0] - a[0]), Math.max(1, b[1] - a[1]), pack('#fff0a8'));
   }
 
-  private partyAt = -1;
-  private confetti(s: Shot): void {
+  protected partyAt = -1;
+  protected confetti(s: Shot): void {
     if (this.partyAt < 0) this.partyAt = this.clock;
     const k = this.clock - this.partyAt, r = rng(3), cols = [s.theme.home[0], '#ffcb2e', '#ffffff', '#ff7d6b', '#7be08a'].map(pack);
     for (let i = 0; i < 90; i++) {

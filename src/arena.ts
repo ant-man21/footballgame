@@ -123,6 +123,41 @@ export function paintEnd(t: Theme, name: string, color: string, far: boolean): S
   });
 }
 
+// ---------- the field, for the sideline camera ----------
+/** The whole field lying on its side: columns run along it (from SIDE_X0 yards on), rows across it, the far side first. Three sizes: it's seen flatter far away. */
+export interface SideField { sizes: { p: Px; along: number; across: number }[] }
+export const SIDE_X0 = -26, SIDE_X1 = 126, SIDE_F = 38;
+/** left, right: the end zones as the camera sees them (goal lines at 0 and 100). */
+export function paintSide(t: Theme, left: { name: string; color: string }, right: { name: string; color: string }): SideField {
+  const r = rng(9), [a, b] = grassOf(t), p = new Px((SIDE_X1 - SIDE_X0) * DOTS, SIDE_F * 2 * DOTS);
+  // x: yards along the field, f: yards away from the middle
+  const box = (x: number, f: number, w: number, h: number, c: string) => p.rect(Math.round((x - SIDE_X0) * DOTS), Math.round((SIDE_F - f - h) * DOTS), Math.max(1, Math.round(w * DOTS)), Math.max(1, Math.round(h * DOTS)), pack(c));
+  box(SIDE_X0, -SIDE_F, SIDE_X1 - SIDE_X0, SIDE_F * 2, shade(b, -0.1));
+  for (let x = 0; x < 100; x += 5) box(x, -SIDE, 5, SIDE * 2, (x / 5) & 1 ? a : b);
+  for (let i = 0; i < 4600; i++) { const q = r(); box(SIDE_X0 + r() * (SIDE_X1 - SIDE_X0), -SIDE_F + r() * SIDE_F * 2, 0.2 + r() * 0.5, 0.1, q < 0.55 ? shade(b, -0.07) : q < 0.94 ? shade(a, 0.07) : shade(a, t.snow ? 0.6 : 0.16)); }
+  const word = (s: string, x: number, f: number, dw: number, dh: number, c: string, grow = 0) => { for (let i = 0; i < s.length; i++) { const g = FINE[s[i]] ?? FINE[' ']; for (let k = 0; k < 35; k++) if (g[k] === '1') box(x + (i * 6 + (k % 5)) * dw - grow, f + (6 - Math.floor(k / 5)) * dh - grow, dw + 0.03 + grow * 2, dh + 0.03 + grow * 2, c); } };
+  if (t.logo) {
+    const n = t.logo.length * 6 - 1, d = Math.min(1.5, 24 / n), ink = deltaE(t.home[0], a) > 28 ? t.home[0] : t.home[1];
+    word(t.logo, 50 - (n * d) / 2, -4.6 * d, d, d * 1.3, WHITE, 0.24);
+    word(t.logo, 50 - (n * d) / 2, -4.6 * d, d, d * 1.3, ink);
+  }
+  for (let x = 10; x < 100; x += 10) { const s = String(Math.min(x, 100 - x)); for (const f of [-20.4, 14.6]) { word(s[0], x - 3.05, f, 0.46, 0.72, WHITE); word(s[1], x + 0.75, f, 0.46, 0.72, WHITE); } } // a digit either side of the line
+  for (let x = 1; x < 100; x++) if (x % 5) for (const f of [-SIDE + 0.3, -7, 6.3, SIDE - 1]) box(x - 0.09, f, 0.2, 0.7, WHITE);
+  for (const [z, x0, out] of [[left, -10, -1], [right, 100, 1]] as const) { // the end zones, their names read from inside the field
+    box(x0, -SIDE, 10, SIDE * 2, z.color);
+    for (let i = 0; i < 420; i++) box(x0 + r() * 9.8, -SIDE + r() * (SIDE * 2 - 0.4), 0.35, 0.12, t.snow && r() < 0.3 ? '#e8edf2' : shade(z.color, r() < 0.5 ? 0.07 : -0.09));
+    const n = z.name.length * 6 - 1, d = Math.min(1.5, 47 / n), h = clamp(d * 0.9, 0.7, 1.05), mid = x0 + 5;
+    for (let i = 0; i < z.name.length; i++) {
+      const g = FINE[z.name[i]] ?? FINE[' '];
+      for (let k = 0; k < 35; k++) if (g[k] === '1') { const col = i * 6 + (k % 5), row = Math.floor(k / 5); box(out > 0 ? mid + (2.5 - row) * h : mid + (row - 3.5) * h, out > 0 ? (n * d) / 2 - (col + 1) * d : -(n * d) / 2 + col * d, h + 0.03, d + 0.03, WHITE); }
+    }
+  }
+  box(-11.2, -SIDE - 1.2, 122.4, 1.2, WHITE); box(-11.2, SIDE, 122.4, 1.2, WHITE); box(-11.2, -SIDE, 1.2, SIDE * 2, WHITE); box(110, -SIDE, 1.2, SIDE * 2, WHITE);
+  const sizes = [{ p, along: DOTS, across: DOTS }];
+  for (let i = 0; i < 2; i++) { const q = sizes[sizes.length - 1]; sizes.push({ p: shrink(q.p, 1, 2), along: q.along, across: q.across / 2 }); }
+  return { sizes };
+}
+
 // ---------- the crowd ----------
 const HAIR = ['#2b1a26', '#5a3420', '#f3cf6b', '#a8452e', '#1c1420'];
 /** How big a fan can be drawn (1 = 12.4 dots a yard). */

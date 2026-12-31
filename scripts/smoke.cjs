@@ -71,6 +71,34 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap(mid(lv.pro));
   const only = await G(() => { const g = window.__game, out = []; for (let i = 0; i < 6; i++) { g.match.offense = 'cpu'; g.match.kickoffBy = null; g.match.tryChoice = false; g.startHuddle(); out.push(g.screen === 'banner' && g.banner.headline); } g.level = 'hs'; g.newGame(); const hs = g.careerGame.simDefense, kept = JSON.parse(localStorage.getItem('footballgame.settings')).defense; g.showTitle(); return { out, hs, kept }; });
   check(only.out.every((h) => h === 'CPU DRIVE') && only.hs && only.kept === 'sim', `OFFENSE ONLY: their drives are simulated (${only.out.length} in a row), at every level, and it's remembered`);
+  // ...and shown from the sideline: real plays that end the way the simulation did
+  const show = await G(() => {
+    const g = window.__game, C = CanvasRenderingContext2D.prototype, put = C.putImageData, pic = C.drawImage, out = { shows: 0, plays: 0, wrong: [], frames: 0, puts: 0, pics: 0, secs: [], ends: 0, skip: null, tap: 0, off: null };
+    const h = document.getElementById('game').getContext('2d'), step = () => { g.update(1 / 60); g.render(h); out.frames++; };
+    C.putImageData = function (...a) { if (this === g.fieldCtx) out.puts++; return put.apply(this, a); };
+    C.drawImage = function (...a) { if (this === g.fieldCtx) out.pics++; return pic.apply(this, a); };
+    const drive = () => { g.match.offense = 'cpu'; g.match.kickoffBy = null; g.match.tryFor = null; g.match.tryChoice = false; Object.assign(g.match, { quarter: 1, clock: 150, over: false }); Object.assign(g.match.drive, { ballOn: 25, ballX: 0, down: 1, toGo: 10 }); g.startHuddle(); };
+    g.level = 'college'; g.newGame(); if (g.intro) g.intro = null; g.showDrives = true;
+    for (let i = 0; i < 5; i++) {
+      drive(); if (g.screen !== 'drive') continue;
+      out.shows++; const seen = new Set(); let n = 0;
+      while (g.screen === 'drive' && n++ < 3600) {
+        const a = g.drive.acting; if (a && a.done && !seen.has(a)) { seen.add(a); out.plays++; if (a.sim.result !== a.line.kind || a.sim.touchdown !== a.line.td || (a.line.kind !== 'inc' && !a.line.td && Math.abs(a.yards - a.line.yards) > 5)) out.wrong.push(`${a.line.kind} ${a.line.yards.toFixed(1)}: ${a.sim.result} ${a.yards.toFixed(1)}`); }
+        step();
+      }
+      out.secs.push(Math.round(n / 60)); if (g.screen === 'banner' && / DRIVE$/.test(g.banner.headline)) out.ends++;
+    }
+    const f = [out.frames, out.puts, out.pics];
+    for (let i = 0; i < 9 && g.screen !== 'drive'; i++) drive();
+    for (let i = 0; i < 100 && g.drive.part !== 'play'; i++) step(); // a tap: on to the next play; SKIP: to the result
+    if (g.drive) { const at = g.drive.acting; g.drive.tap({ x: 200, y: 120 }, g.view); step(); out.tap = !g.drive || g.drive.part === 'between' || g.drive.over || g.drive.acting !== at; }
+    for (let i = 0; i < 9 && g.screen !== 'drive'; i++) drive();
+    const k = g.drive.skipButton(g.view); g.drive.tap({ x: k.x + 5, y: k.y + 5 }, g.view); step(); out.skip = g.screen;
+    g.settings.drives = 'result'; drive(); out.off = g.screen; g.settings.drives = 'show'; g.showDrives = false;
+    C.putImageData = put; C.drawImage = pic; g.careerGame = null; g.level = 'pro'; g.showTitle(); [out.frames, out.puts, out.pics] = f; return out;
+  });
+  check(show.shows >= 3 && show.ends === show.shows && show.plays >= show.shows && !show.wrong.length, `their drives are shown from the sideline: ${show.plays} plays in ${show.shows} drives end as simulated (${show.secs.join(', ')} s)${show.wrong.length ? ' WRONG ' + show.wrong.join('; ') : ''}`);
+  check(show.puts === show.frames && show.pics === 0 && show.tap && show.skip === 'banner' && show.off === 'banner', `the sideline picture goes out in one piece (${show.puts} for ${show.frames} frames); tap = next play, SKIP and RESULT ONLY go to the result`);
   await tap(mid(tt.play));
   await tap(mid(lv.side));
   await tap(mid(lv.pro));

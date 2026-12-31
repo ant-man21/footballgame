@@ -8,7 +8,7 @@ import { drawText } from './font';
 import { drawPlayArt } from './playart';
 import { FORMATIONS } from './playbook/formations';
 import { CATEGORIES, PLAYS, type Play } from './playbook/plays';
-import { DIFFICULTIES, QUARTERS, SPEEDS, type Settings, cycle } from './settings';
+import { DIFFICULTIES, DRIVES, QUARTERS, SPEEDS, type Settings, cycle } from './settings';
 import type { Vec } from './util';
 import type { View } from './view';
 import type { Level } from './exhibition';
@@ -53,6 +53,7 @@ const SETTING_ROWS: { key: keyof Settings; label: string; list: Option[] }[] = [
   { key: 'difficulty', label: 'DIFFICULTY', list: DIFFICULTIES },
   { key: 'speed', label: 'GAME SPEED', list: SPEEDS },
   { key: 'aim', label: 'AIM MODE', list: [{ id: 'pull', name: 'PULL' }, { id: 'aim', name: 'AIM' }] },
+  { key: 'drives', label: 'THEIR DRIVES (OFFENSE ONLY)', list: DRIVES },
 ];
 
 type Item = { id: string; cat: string; play?: Play; call?: Call };
@@ -143,8 +144,8 @@ export class Menu {
   settingsLayout(v: View) {
     const title = !!this.o.title;
     const list = title ? [QUARTER_ROW, ...SETTING_ROWS] : SETTING_ROWS;
-    const top = title ? (v.landscape ? 26 : 56) : v.landscape ? 34 : 60;
-    const rowH = title ? (v.landscape ? 31 : 48) : v.landscape ? 34 : 44;
+    const top = title ? (v.landscape ? 25 : 50) : v.landscape ? 28 : 60;
+    const rowH = title ? (v.landscape ? 27 : 45) : v.landscape ? 33 : 44;
     const w = Math.min(160, v.w - 16), x = Math.round((v.w - w) / 2);
     const rows = list.map((row, i) => {
       const y = top + i * rowH;
@@ -297,7 +298,6 @@ export class Menu {
   }
 
   private renderSettings(ctx: CanvasRenderingContext2D, v: View): void {
-    const title = !!this.o.title;
     drawText(ctx, 'SETTINGS', v.w / 2, v.landscape ? 6 : 20, { scale: 2, color: C.yellow, shadow: C.navy, align: 'center' });
     const { rows, done, log } = this.settingsLayout(v);
     const s = this.o.settings as unknown as Record<string, string>;
@@ -313,7 +313,7 @@ export class Menu {
     const note = this.o.settings.difficulty === 'rookie' ? 'SLOWER DEFENDERS, MORE CATCHES'
       : this.o.settings.difficulty === 'pro' ? 'A LITTLE HELP' : 'NO HELP';
     const diffRow = rows.find((r) => r.row.key === 'difficulty')!;
-    if (!v.landscape || !title) drawText(ctx, note, v.w / 2, diffRow.y + 28, { align: 'center', color: C.grey });
+    if (!v.landscape) drawText(ctx, note, v.w / 2, diffRow.y + 28, { align: 'center', color: C.grey });
     box(ctx, log, C.ink, this.logNote ? C.green : C.blue);
     drawText(ctx, this.logNote || 'COPY PLAY LOG', log.x + log.w / 2, log.y + Math.floor((log.h - 5) / 2), { align: 'center', color: this.logNote ? C.green : C.blue });
     box(ctx, done, C.ink, C.white);

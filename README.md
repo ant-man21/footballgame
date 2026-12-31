@@ -16,6 +16,8 @@ A full game against the CPU: **4 quarters of 3 minutes**, passing only, no kicks
 - **4th down:** choose **GO FOR IT** or **PUNT** (punts are simulated: about 40 yards, touchback to the 20).
 - **Clock:** it runs during plays, and between plays after a tackle or sack in bounds. Incompletions, out of bounds, scores and turnovers stop it. Possession alternates at halftime, and the final screen shows both teams' stats.
 
+- **Offense only:** PLAY NOW's level picker has a switch: you play the offense, and the other team's drives are simulated and shown as highlights from the sideline (tap for the next play, **SKIP** for the result; SETTINGS can turn them off).
+
 ### Between plays
 - **The huddle:** before every snap you call your play (offense) or your defense. **SAME PLAY / SAME CALL** repeats the last one; on defense **AUTO** lets the coordinator call it; on 4th down the offensive huddle offers **PUNT** (pick a play to go for it).
 - **Clock:** after a catch in bounds or a sack the clock keeps running while you huddle (1.5 game seconds per real second, up to a 25-second play clock shown on the scoreboard), so hurrying up saves time. Incompletions, out of bounds, scores and turnovers stop it. **Two-minute warning** in Q2 and Q4.

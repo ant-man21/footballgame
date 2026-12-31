@@ -219,6 +219,8 @@ export class Sim {
   t = 0; // sim seconds since the snap
   airT = 0; // sim seconds since the throw
   intended: Actor | null = null; // receiver going for the thrown ball
+  /** Highlights only: how this play has to end (it was simulated before it's shown). yards: nobody brings him down much before that. */
+  script: { end?: Result; yards?: number } | null = null;
   target: Actor | null = null; // who the QB threw to (the receiver whose route the ball was aimed along)
   squat = 0; // 0..1: how much the defense is sitting on short throws (Tendency)
   focusId: string | null = null; // the receiver the defense leans toward (Tendency)
@@ -338,6 +340,7 @@ export class Sim {
     this.t = 0;
     this.airT = 0;
     this.intended = null;
+    this.script = null;
     this.target = null;
     this.sneakStop = null;
     this.moves = [];
@@ -1331,6 +1334,12 @@ export class Sim {
     // linebackers and linemen have worse hands: half their picks are drops
     if (result === 'int' && d.p!.kind !== 'db' && hands < 0.5) result = 'inc';
     if (pop) result = 'inc';
+    const s = this.script?.end;
+    if (s && !tip) { // (it's known how this one ends)
+      if (s === 'int' && d.p) { result = 'int'; pop = undefined; }
+      else if (s === 'catch' && o.p) { result = 'catch'; pop = undefined; }
+      else if (s === 'inc' && result !== 'inc') { result = 'inc'; pop = undefined; }
+    }
     return { result, off: o.p, def: d.p, offD: o.d, defD: d.d, pop };
   }
 
@@ -1495,7 +1504,8 @@ export class Sim {
       if (c.kind === 'qb') odds *= 0.6; // he's no running back
       how = tr.kind;
     }
-    if (Math.random() < clamp(odds * skill, 0.02, 0.85)) {
+    const goal = this.script?.yards, sure = goal === undefined ? null : (LOS_Y - c.y) / YD < goal - 1.3 ? 1 : 0; // (a highlight: down where the play ended)
+    if (Math.random() < (sure ?? clamp(odds * skill, 0.02, 0.85))) {
       this.shake(d, how);
       if (how === 'truck' || how === 'broke') this.slowed = this.t + 0.3;
       return false;

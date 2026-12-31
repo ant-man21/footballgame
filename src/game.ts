@@ -6,7 +6,7 @@ import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { PACKS, type Pack, runTrend, subs } from './defense/subs';
 import { drawText, textWidth } from './font';
-import { type Units, simDrive } from './career/quicksim';
+import { type PlayLine, type Units, simDrive } from './career/quicksim';
 import { type TeamStats, ground, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { type Intel, Menu, type MenuAction } from './menu';
@@ -19,6 +19,8 @@ import type { Light, Theme } from './arena';
 import { INK, outfit } from './body';
 import { PlayLog } from './playlog';
 import { copyText } from './ui/export';
+import { DriveShow } from './driveshow';
+import { Sideline } from './sideline';
 import { type Shot, Stage } from './stage';
 import { type Crowd, drawEndStands, drawGoalpost, padColor } from './stadium';
 import { drawBlimp } from './blimp';
@@ -53,9 +55,9 @@ const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random() * 0.999)) * Math.c
 const hit = (r: Rect, p: Vec) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 
 
-type Screen = 'title' | 'intro' | 'huddle' | 'play' | 'banner' | 'halftime' | 'final' | 'roster' | 'career';
+type Screen = 'title' | 'intro' | 'drive' | 'huddle' | 'play' | 'banner' | 'halftime' | 'final' | 'roster' | 'career';
 /** The screens of a game in progress: always played with the phone sideways. */
-const GAME_SCREENS: Screen[] = ['intro', 'huddle', 'play', 'banner', 'halftime', 'final'];
+const GAME_SCREENS: Screen[] = ['intro', 'drive', 'huddle', 'play', 'banner', 'halftime', 'final'];
 const LIGHTS: Light[] = ['day', 'sunset', 'night'];
 
 /** A career game handed to the field: the match (maybe already in progress) and how to run it. */
@@ -125,6 +127,10 @@ export class Game {
   view: View = PORTRAIT;
   log = new PlayLog(); // your last plays, to copy and paste into a chat (main.ts feeds it every frame)
   stage = new Stage(); // the field during a play: camera, players, stadium
+  sideline = new Sideline(this.stage); // the same from beside the field: for watching
+  drive: DriveShow | null = null; // their simulated drive, shown like the highlights on TV
+  /** Their simulated drives are shown (automated tests turn it on when they test it). */
+  showDrives = !(navigator as unknown as { webdriver?: boolean }).webdriver;
   fieldCtx: CanvasRenderingContext2D | null = null; // its own canvas, under the HUD's (main.ts)
   private light: Light = 'day'; // the time of day, when the game doesn't say
   clock = 0;
@@ -161,6 +167,9 @@ export class Game {
   camY = 0; // scrolls the flat field (the title screen and the pregame show)
   careerGame: CareerGameSetup | null = null; // playing a career game (coach calls the plays), or a high school / college exhibition
   level: Level = 'pro'; // PLAY NOW's level of play
+  private driveMs = 0; // how long the sideline picture takes (a phone that needs too long gets a steady 30 pictures a second)
+  private driveSkip = false;
+  private driveSim: Sim | null = null; // the play the sideline camera is on
   private form = 0; // a PRO game with their drives simulated: how hot their offense is today (as in CareerGameSetup)
   intro: Intro | null = null; // the pregame show
   private afterIntro: (() => void) | null = null;
@@ -373,6 +382,7 @@ export class Game {
     this.drag = null;
     this.stick = null;
     this.camY = 0;
+    this.drive = null;
     const m = this.match;
     if (m.over) { this.screen = 'final'; this.menu = null; return; }
     const cg = this.careerGame;
@@ -448,7 +458,8 @@ export class Game {
     // a simulated opponent drive: a run-heavy high school offense (the clock keeps running) against your
     // whole defense, so it scores at a football rate, not the arcade passing rate of a played drive
     const u = { you: { ...units.you, def: units.you.def + SIM_DEF.bonus }, cpu: { ...units.cpu, off: units.cpu.off + form } };
-    const r = simDrive(m, u, { runoff: SIM_DEF.runoff });
+    const log: PlayLine[] = [], names = { ...m.names };
+    const r = simDrive(m, u, { runoff: SIM_DEF.runoff, log });
     const name = m.names.cpu;
     const what = { td: 'TOUCHDOWN', safety: 'SAFETY', fg: 'FIELD GOAL', fgmiss: 'MISSED FG', punt: 'PUNT', int: 'INTERCEPTED!', downs: 'STOPPED ON DOWNS', half: 'END OF HALF', end: 'END OF GAME' }[r.end];
     const good = r.end === 'int' || r.end === 'downs' || r.end === 'fgmiss';
@@ -458,9 +469,20 @@ export class Game {
       note: m.score.cpu > before ? `${name} +${m.score.cpu - before}` : m.over ? 'FINAL' : undefined, kind: 'note',
     };
     this.menu = null;
+    this.runoff = 0;
+    if (this.showDrives && !this.autoplay && this.settings.drives === 'show') {
+      const kits = this.careerGame?.kits, side = (s: Side) => ({ name: this.careerGame?.schools?.[s].name ?? names[s], abbr: names[s], color: kits?.[s].jersey ?? (s === 'you' ? C.blue : C.red) });
+      this.drive = new DriveShow({ log, teams: { off: this.cpuTeam, def: this.yourTeam }, them: side('cpu'), you: side('you') });
+      if (!this.drive.over) { this.screen = 'drive'; return; }
+    }
+    this.endDrive();
+  }
+
+  /** What came of their drive goes up. */
+  private endDrive(): void {
+    if (!this.drive?.stays) this.drive = null; // (otherwise the last play stays up under it)
     this.screen = 'banner';
     this.bannerAt = this.clock;
-    this.runoff = 0;
   }
 
   /** Late in a half, a trailing CPU uses its timeouts to save the clock. */
@@ -670,6 +692,7 @@ export class Game {
     }
     if (this.screen === 'intro') { this.intro?.skip(); return; } // tap to skip the pregame show
     if (this.screen === 'halftime') { if (this.clock - this.halftimeAt > 1) this.startHuddle(); return; } // on to the second half
+    if (this.screen === 'drive') { this.drive?.tap(p, this.view); return; }
     if (this.screen === 'title' && this.menu) {
       const a = this.menu.tap(p, this.view);
       if (a?.type === 'settings') this.applySettings();
@@ -845,6 +868,7 @@ export class Game {
       if (!this.intro || this.intro.done) this.endIntro();
       return;
     }
+    if (this.screen === 'drive') { if (!this.paused) this.drive?.update(dt); if (!this.drive || this.drive.over) this.endDrive(); return; }
     if (this.paused || this.pauseOpen || this.rosterView || (this.screen !== 'title' && this.menu?.showSettings)) return;
     if (this.screen === 'final' || this.screen === 'title' || this.screen === 'career') return;
     const sim = this.sim;
@@ -988,6 +1012,7 @@ export class Game {
       return;
     }
     if (this.screen === 'halftime') { this.renderHalftime(ctx); return; }
+    if (this.screen === 'drive' && this.drive) { this.renderDrive(ctx, this.drive); return; }
     if (this.screen === 'huddle' && this.menu) {
       this.menu.render(ctx, this.view);
       this.renderPauseButton(ctx);
@@ -997,7 +1022,8 @@ export class Game {
       return;
     }
     ctx.clearRect(0, 0, this.view.w, this.view.h); // the field shows through from its own canvas
-    if (this.fieldCtx) this.stage.draw(this.fieldCtx, this.shot());
+    if (this.screen === 'banner' && this.drive) this.drawDrive(this.drive);
+    else if (this.fieldCtx) this.stage.draw(this.fieldCtx, this.shot());
     this.renderDrag(ctx);
     this.renderWeather(ctx);
     this.renderHud(ctx);
@@ -1007,6 +1033,29 @@ export class Game {
     if (this.screen === 'final') this.renderFinal(ctx);
     if (this.pauseOpen) this.renderPause(ctx);
     if (this.menu?.showSettings) this.menu.render(ctx, this.view);
+  }
+
+  /** Their drive from beside the field. */
+  private renderDrive(ctx: CanvasRenderingContext2D, show: DriveShow): void {
+    ctx.clearRect(0, 0, this.view.w, this.view.h);
+    this.drawDrive(show);
+    this.renderWeather(ctx);
+    show.render(ctx, this.view, this.clock);
+  }
+  private drawDrive(show: DriveShow): void {
+    const { line, sim } = show, side = this.sideline, base = this.shot(), a = show.acting;
+    if (this.fieldCtx && !(this.driveMs > 11.5 && (this.driveSkip = !this.driveSkip) && this.driveSim === sim)) {
+      const t0 = performance.now();
+      side.size(this.stage.W, this.stage.H, this.stage.unit);
+      side.sparing = this.stage.sparing;
+      side.way = -1; // (your end zone is the one on the left)
+      if (sim && this.driveSim !== sim) { this.driveSim = sim; side.cut(sim); }
+      side.draw(this.fieldCtx, {
+        ...base, sim: sim ?? this.sim, players: !!sim, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, still: this.paused, windup: !!a?.qb?.windup, aim: null, eyes: null, party: false,
+        hype: a?.done ? (line.td ? 0.75 : 0.5) : a && a.secs > 0.8 ? 0.35 : 0.12,
+      });
+      this.driveMs += (performance.now() - t0 - this.driveMs) / 60;
+    }
   }
 
   /**
