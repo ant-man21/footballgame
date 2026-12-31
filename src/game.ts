@@ -6,7 +6,7 @@ import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { drawText, textWidth } from './font';
 import { type Units, simDrive } from './career/quicksim';
-import { type TeamStats, rawFromSim } from './drive';
+import { type TeamStats, ground, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
 import { Menu, type MenuAction } from './menu';
 import { PLAYS, type Play } from './playbook/plays';
@@ -30,9 +30,9 @@ import { PORTRAIT, type View } from './view';
 import { inkOn } from './ui/kit';
 
 export type AimMode = 'pull' | 'aim';
-const SNAP_CATCH = 0.3;
+
 /** Half of all throws land inside this fraction of the landing oval (the throw error is centre-weighted). */
-const HALF_RING = 0.6; // sim seconds for the QB to catch the shotgun snap
+const HALF_RING = 0.6;
 const AIM_OFFSET = 10; // AIM mode: the landing spot sits this far above your finger (screen px)
 const DEF_PRESNAP = 1.7; // seconds after you call your defense before the CPU snaps
 const STICK_RANGE = 22; // joystick: drag this far (screen px) for full speed
@@ -114,6 +114,7 @@ export class Game {
   rosterView: RosterView | null = null; // the TEAM screen
   private rosterFrom: 'title' | 'pause' | 'career' = 'title';
   cpuTeam: Roster = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength);
+  runs: boolean[] = []; // your last 10 calls: was it a handoff?
   history: string[] = []; // your recent play calls: the defense notices repeats
   throws: { who: string | null; depth: number }[] = [];
   private queuedScramble = false; // a scramble called before he had the snap // your recent throws: who to, how deep (the defense adjusts)
@@ -269,7 +270,7 @@ export class Game {
     this.match = setup.match;
     this.hookMatch();
     this.cpuTeam = setup.opp;
-    this.history = [];
+    this.history = []; this.runs = [];
     this.throws = [];
     this.lastPlayId = null;
     this.lastCallId = null;
@@ -336,7 +337,7 @@ export class Game {
     this.hookMatch();
     this.cpuTeam = makeRoster('CPU', DIFFICULTY_TUNING[this.settings.difficulty].strength); // a new opponent each game
     this.form = gauss() * SIM_DEF.formSd;
-    this.history = [];
+    this.history = []; this.runs = [];
     this.throws = [];
     this.lastPlayId = null;
     this.lastCallId = null;
@@ -390,7 +391,7 @@ export class Game {
     if (this.onOffense) {
       if (this.autoplay) {
         if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return;
-        this.play = callPlay(d, this.lateFor('you'));
+        this.play = callPlay(d, this.lateFor('you'), this.aheadFor('you'));
         this.setupSnap();
         return;
       }
@@ -418,8 +419,8 @@ export class Game {
     if (this.onOffense) {
       if (!cg.coachCalls) return false;
       if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return true;
-      let play = callPlay(d, this.lateFor('you'));
-      for (let i = 0; i < 3 && play.id === this.lastPlayId; i++) play = callPlay(d, this.lateFor('you')); // coach mixes it up
+      let play = callPlay(d, this.lateFor('you'), this.aheadFor('you'));
+      for (let i = 0; i < 3 && play.id === this.lastPlayId; i++) play = callPlay(d, this.lateFor('you'), this.aheadFor('you')); // coach mixes it up
       this.play = play;
       this.flipped = false;
       this.lastPlayId = play.id;
@@ -477,18 +478,19 @@ export class Game {
       // The defense adapts: the more you lean on a play, the more it calls
       // coverages that beat it, and the quicker it jumps it.
       const reps = this.repeats(this.play);
-      const vs = this.play.vs;
+      const vs = this.play.vs, lean = this.runLean;
       this.sim.reset(this.play, d.goalY, {
         teams: { off: this.yourTeam, def: this.cpuTeam },
         cpuTeam: 'def', tuning: this.tuning,
-        callBias: reps >= 2 ? (c) => (beats(vs, c) ? 1 / (1 + reps * 0.8) : 1) : undefined,
+        // run a lot and there's an extra man in the box (or a blitz); never run and they sit back
+        callBias: reps >= 2 || lean ? (c) => (reps >= 2 && beats(vs, c) ? 1 / (1 + reps * 0.8) : 1) * (c.shell === 'two' ? 1 - 0.45 * lean : 1 + 0.45 * lean) : undefined,
         recognition: clamp((reps - 1) / 4, 0, 1),
         tendency: this.tendency(),
         ballX: d.ballX, mirror: toField !== this.flipped,
         call: keepCall ? this.sim.call : undefined,
       });
     } else {
-      this.sim.reset(callPlay(d, this.lateFor('cpu')), d.goalY, {
+      this.sim.reset(callPlay(d, this.lateFor('cpu'), this.aheadFor('cpu')), d.goalY, {
         userDefender: USER_DEFENDER,
         teams: { off: this.cpuTeam, def: this.yourTeam },
         cpuTeam: 'off', tuning: this.tuning,
@@ -666,7 +668,8 @@ export class Game {
     if (phase === 'presnap' && hit(this.flipButton, p)) { this.flipped = !this.flipped; this.setupSnap(true); return; }
     // One touch does it all: the touch snaps the ball and starts the aim.
     if (phase === 'presnap') this.snap();
-    if (this.sim.phase === 'live') this.drag = { start: p, cur: p };
+    if (this.sim.phase === 'live' && this.play.run === 'hand') { this.stick = { origin: p, cur: p }; this.touchedAt = -9; } // a handoff: nothing to throw, the same finger steers the back once he has it
+    else if (this.sim.phase === 'live') this.drag = { start: p, cur: p };
   }
 
   private pauseTap(p: Vec): void {
@@ -709,7 +712,7 @@ export class Game {
     this.drag = null;
     if (!to) return;
     if (this.isScramble(to)) { this.scramble(); return; } // thrown straight back: tuck it and run
-    if (this.sim.t < SNAP_CATCH) this.queuedThrow = to; // goes out as soon as he has the ball
+    if (!this.sim.canThrow) this.queuedThrow = to; // goes out as soon as he has the ball (and is done faking)
     else this.sim.throwTo(to);
   }
 
@@ -719,16 +722,28 @@ export class Game {
     return !m.ot && ((m.quarter === 2 && m.clock < 12) || (m.quarter === 4 && m.clock < 20 && lead < 0 && lead >= -8));
   }
 
-  /** What the defense has seen from your last throws (needs 4 to read anything). */
+  /** A lead to protect in the fourth quarter: run the ball, run the clock. */
+  private aheadFor(side: Side): boolean {
+    const m = this.match, lead = m.score[side] - m.score[side === 'you' ? 'cpu' : 'you'];
+    return !m.ot && m.quarter === 4 && lead > 0 && m.clock < m.quarterSeconds * 0.6;
+  }
+
+  /** How much the defense expects a run: -1 (you never do) .. +1 (all the time). About one in three is what it takes for granted. */
+  get runLean(): number {
+    const r = this.runs;
+    return r.length < 4 ? 0 : clamp((r.filter((x) => x).length / r.length - 0.33) / 0.33, -1, 1) * Math.min(1, r.length / 8);
+  }
+
+  /** What the defense has seen from your last throws and runs (needs 4 throws to read anything into them). */
   tendency(): Tendency | undefined {
-    const t = this.throws;
-    if (t.length < 4) return undefined;
+    const t = this.throws, run = this.runLean;
+    if (t.length < 4) return run ? { short: 0, focus: null, focusShare: 0, run } : undefined;
     const short = t.filter((x) => x.depth <= 6).length / t.length;
     const last = t.slice(-6), count = new Map<string, number>();
     for (const x of last) if (x.who) count.set(x.who, (count.get(x.who) ?? 0) + 1);
     let focus: string | null = null, n = 0;
     for (const [k, v] of count) if (v > n) { focus = k; n = v; }
-    return { short, focus, focusShare: n / last.length };
+    return { short, focus, focusShare: n / last.length, run };
   }
 
   /** A "throw" aimed almost straight behind the QB means scramble (nobody is back there to throw to). */
@@ -741,7 +756,7 @@ export class Game {
   scramble(): void {
     if (this.sim.phase !== 'live') return;
     this.queuedThrow = null;
-    if (this.sim.t < SNAP_CATCH) { this.queuedScramble = true; return; } // he takes off as soon as he has the ball
+    if (!this.sim.canThrow) { this.queuedScramble = true; return; } // he takes off as soon as he has the ball
     this.sim.keep();
     this.showToast('SCRAMBLE! DRAG TO STEER', C.yellow);
   }
@@ -749,7 +764,7 @@ export class Game {
   private snap(): void {
     this.sim.snap();
     this.runoff = 0;
-    if (this.onOffense) this.history = [...this.history, this.play.id].slice(-8);
+    if (this.onOffense) { this.history = [...this.history, this.play.id].slice(-8); this.runs = [...this.runs, this.play.run === 'hand'].slice(-10); }
     if (!this.onOffense) this.cpuQb = new CpuQb(this.sim, this.tuning.qbPicky);
     else if (this.autoplay) this.cpuQb = new CpuQb(this.sim);
   }
@@ -824,7 +839,7 @@ export class Game {
     if (this.wantMove && sim.phase === 'run') { if (sim.move(this.wantMove.ask, this.wantMove.side) || this.clock - this.wantMove.at > 0.35) this.wantMove = null; }
     else if (this.wantMove && this.clock - this.wantMove.at > 0.35) this.wantMove = null;
 
-    const wasDone = sim.phase === 'done', hit = sim.hit;
+    const wasDone = sim.phase === 'done', hit = sim.hit, had = sim.handed;
     this.hitStop -= dt;
     sim.update(this.hitStop > 0 ? dt * 0.15 : dt);
     if (sim.beat !== this.lastBeat) { // somebody got beaten
@@ -833,12 +848,13 @@ export class Game {
       if (sim.beat && this.onOffense) this.showToast(BEAT[sim.beat.kind], C.yellow);
     }
     if (sim.hit === 'big' && hit !== 'big') this.hitStop = 0.09;
+    if (sim.handed && !had && !this.onOffense) this.showToast('RUN!', C.orange);
     if (this.cpuQb && sim.phase === 'live') {
       const to = this.cpuQb.update(sim);
       if (to) sim.throwTo(to);
     }
-    if (this.queuedThrow && sim.t >= SNAP_CATCH) { sim.throwTo(this.queuedThrow); this.queuedThrow = null; }
-    if (this.queuedScramble && sim.t >= SNAP_CATCH && sim.phase === 'live') { this.queuedScramble = false; this.scramble(); }
+    if (this.queuedThrow && sim.canThrow) { sim.throwTo(this.queuedThrow); this.queuedThrow = null; }
+    if (this.queuedScramble && sim.canThrow) { this.queuedScramble = false; this.scramble(); }
     // your QB took off (a draw) with your finger still down: that drag steers him now
     if (sim.phase === 'run' && sim.carrier === sim.qb && this.drag && this.onOffense) { this.stick = { origin: this.drag.cur, cur: this.drag.cur }; this.drag = null; }
     if (sim.phase !== 'live') { this.drag = null; this.queuedThrow = null; this.queuedScramble = false; } // sacked mid-drag
@@ -889,7 +905,7 @@ export class Game {
   private spotAfter(sim: Sim): number {
     let px: number | null = null;
     if (sim.result === 'catch' || sim.result === 'int') px = sim.ball?.carrier?.x ?? null;
-    else if (sim.result === 'sack' || sim.result === 'run') px = sim.qb.x;
+    else if (sim.result === 'sack' || sim.result === 'run') px = (sim.result === 'run' && sim.carrier ? sim.carrier : sim.qb).x;
     if (px === null) return this.match.drive.ballX; // incomplete: same spot
     const x = (px - CX) / YD;
     return Math.abs(x) > HASH_YD ? Math.sign(x) * HASH_YD : Math.round(x * 10) / 10;
@@ -972,9 +988,9 @@ export class Game {
     const st = m.stats, w = Math.min(168, v.w - 16), x = Math.round(mid - w / 2);
     const rows: [string, (s: TeamStats) => string][] = [
       ['PASSING', (s) => `${s.cmp}/${s.att} ${s.yards}`],
-      ['RUSHING', (s) => `${s.rush ?? 0}-${s.ryds ?? 0}`],
-      ['TOTAL YARDS', (s) => `${s.yards + (s.ryds ?? 0)}`],
-      ['TOUCHDOWNS', (s) => `${s.tds}`],
+      ['RUSHING', (s) => `${ground(s).n}-${ground(s).yds}`],
+      ['TOTAL YARDS', (s) => `${s.yards + ground(s).yds}`],
+      ['TOUCHDOWNS', (s) => `${s.tds + ground(s).td}`],
       ['TURNOVERS', (s) => `${s.int}`],
       ['SACKED', (s) => `${s.sacks}`],
     ];
@@ -1244,7 +1260,7 @@ export class Game {
       drawText(ctx, this.play.name, live ? e.l : this.playsButton.x + 50, e.b - 10, { color: C.yellow, shadow: '#000' });
     }
     if (before && offense) {
-      if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
+      if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, this.play.run === 'hand' ? 'TOUCH TO SNAP - DRAG TO RUN' : this.play.run ? 'TOUCH TO SNAP' : 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
       if (this.repeats(this.play) >= 3) drawText(ctx, "THEY'VE SEEN THIS PLAY", fieldMid, e.b - 20, { align: 'center', color: C.orange, shadow: '#000' });
     } else if (this.screen === 'play' && offense && sim.phase === 'run' && this.hintRuns > 0 && !this.stick && !this.autoplay) {
       drawText(ctx, 'DRAG: STEER - TAP OR FLICK: MOVES', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
@@ -1297,13 +1313,13 @@ export class Game {
     y += 16;
     for (const side of ['you', 'cpu'] as const) {
       const st = m.stats[side];
-      const tds = st.tds + (st.rtd ?? 0);
-      const ypp = st.plays ? ((st.yards + (st.ryds ?? 0)) / st.plays).toFixed(1) : '0.0';
+      const run = ground(st), tds = st.tds + run.td;
+      const ypp = st.plays ? ((st.yards + run.yds) / st.plays).toFixed(1) : '0.0';
       const ppt = tds ? (st.plays / tds).toFixed(1) : '-';
       drawText(ctx, side === 'you' ? 'YOUR OFFENSE' : `${m.names.cpu} OFFENSE`, mid, y, { align: 'center', color: side === 'you' ? C.blue : C.red });
       drawText(ctx, `${st.cmp}/${st.att}  ${st.yards} YDS  ${st.tds} TD  ${st.int} INT`, mid, y + 8, { align: 'center' });
       drawText(ctx, `YDS/PLAY ${ypp}  PLAYS/TD ${ppt}  SACKS ${st.sacks}`, mid, y + 16, { align: 'center', color: C.grey });
-      if (st.rush) { drawText(ctx, `QB RUNS ${st.rush} FOR ${st.ryds ?? 0} YDS${st.rtd ? ` ${st.rtd} TD` : ''}`, mid, y + 24, { align: 'center', color: C.grey }); y += 8; }
+      if (run.n) { drawText(ctx, `RUSHING ${run.n} FOR ${run.yds} YDS${run.td ? ` ${run.td} TD` : ''}${st.rush && st.car ? `  (QB ${st.rush} FOR ${st.ryds ?? 0})` : ''}`, mid, y + 24, { align: 'center', color: C.grey }); y += 8; }
       y += 28;
     }
     if (Math.floor(this.clock * 2) % 2 === 0) drawText(ctx, this.inCareer ? 'TAP TO CONTINUE' : 'TAP FOR A NEW GAME', mid, y + 4, { align: 'center', color: C.yellow });

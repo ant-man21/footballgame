@@ -46,6 +46,7 @@ export class CpuQb {
       .map((pr) => sim.receivers.find((a) => a.id === pr.who))
       .filter((a): a is Actor => !!a);
     this.idx = Math.random() < 0.3 && this.order.length > 1 ? 1 : 0;
+    if (sim.hand?.fake) { this.readStart = sim.hand.at; this.patience += 0.4; } // the fake first
   }
 
   /** Called every frame while the play is live; returns a throw target when he lets it go. */
@@ -66,7 +67,7 @@ export class CpuQb {
 
     const r = this.order[this.idx];
     this.eyes = r;
-    if (t < 0.7) return null; // catching the snap, settling his feet
+    if (t < 0.7 || (sim.hand && t < sim.hand.at + 0.3)) return null; // catching the snap, settling his feet
     const settled = t - this.readStart > 0.3; // he has to actually look at a man before throwing to him
     const read = readReceiver(sim, r);
     const need = (t < 1.6 ? 10 : t < 2.4 ? 5 : 1) + this.picky; // pickier early, less so as the pocket collapses
@@ -125,21 +126,22 @@ const PROFILE = new Map(PLAYS.map((p) => [p.id, depthsOf(p)]));
  * down mix it up. Deep shots are for long yardage, 2nd down shots, or the end
  * of a half.
  */
-export function callPlay(drive: Drive, late = false): Play {
+export function callPlay(drive: Drive, late = false, ahead = false): Play {
   const toGo = drive.toGo, down = drive.down, goal = drive.ballOn + toGo >= 100, room = 100 - drive.ballOn;
+  if (Math.random() < runShare(drive, late, ahead)) return callRun(toGo, down, room, goal);
   const pool = PLAYS.map((p) => {
     const ds = PROFILE.get(p.id)!;
     const reach = ds.filter((d) => d >= toGo && d <= toGo + 12 && d <= room + 8).length; // routes that move the sticks
     let w: number;
-    if (p.run === 'sneak') w = toGo <= 1 ? (down >= 3 ? 4 : 1.5) : 0;
-    else if (p.run === 'draw') w = toGo >= 7 && down <= 2 && !goal ? 0.5 : down <= 2 ? 0.1 : 0;
+    if (p.run) w = 0; // (picked above)
+    else if (p.category === 'action') w = late || (down >= 3 && toGo >= 7) ? 0 : down >= 3 ? reach * 0.6 : toGo <= 10 ? 1.7 : 0.6; // nobody believes a run on 3rd and long
     else if (late) w = p.category === 'shots' ? 3 : reach + 0.2; // the clock is running out: go get it
     else if (down >= 3) {
       if (toGo <= 3) w = p.category === 'shots' ? 0 : p.category === 'screen' ? 0.3 : ds.filter((d) => d >= toGo && d <= 8).length;
       else if (toGo >= 8) w = p.category === 'screen' || p.category === 'quick' ? 0 : reach * (p.category === 'shots' && toGo < 18 ? 0.5 : 1);
       else w = reach + (p.category === 'shots' ? -1 : 0);
     } else {
-      const base: Record<string, number> = { quick: 1.2, core: 1.5, crossers: 1.3, shots: down === 2 && toGo <= 5 ? 1.2 : 0.6, screen: 0.6, run: 0 };
+      const base: Record<string, number> = { quick: 1.2, core: 1.5, crossers: 1.3, shots: down === 2 && toGo <= 5 ? 1.2 : 0.6, screen: 0.6, run: 0, action: 0 };
       w = (base[p.category] ?? 1) * (toGo >= 12 ? (p.category === 'screen' || p.category === 'quick' ? 0.5 : 1.2) : 1) + reach * 0.2;
     }
     if (goal && room <= 12 && (p.category === 'shots' || p.category === 'screen')) w *= 0.2; // in close: no bombs, no room for screens
@@ -148,6 +150,30 @@ export function callPlay(drive: Drive, late = false): Play {
   let x = Math.random() * pool.reduce((t, e) => t + e.w, 0);
   for (const e of pool) { x -= e.w; if (x <= 0) return e.p; }
   return pool.find((e) => e.w > 0)?.p ?? PLAYS[0];
+}
+
+/**
+ * How often it's a run: about a third of the time on 1st and 2nd down, half in short yardage and at the goal line,
+ * never on 3rd and long or with the half running out, and more with a lead to protect late in the game.
+ */
+export function runShare(drive: Drive, late = false, ahead = false): number {
+  const toGo = drive.toGo, room = 100 - drive.ballOn;
+  if (late) return 0;
+  if (drive.down >= 3) return toGo <= 1 ? 0.55 : toGo <= 2 ? 0.35 : toGo <= 3 ? 0.15 : 0;
+  const base = room <= 3 ? 0.5 : drive.down === 1 ? (toGo > 12 ? 0.2 : 0.38) : toGo <= 3 ? 0.5 : toGo <= 7 ? 0.38 : 0.22;
+  return ahead ? Math.min(0.7, base + 0.25) : base;
+}
+
+/** Which run: straight ahead when it's short, a draw when they expect a pass. */
+function callRun(toGo: number, down: number, room: number, goal: boolean): Play {
+  const short = toGo <= 2 || room <= 4;
+  const weight = (p: Play): number => p.run === 'sneak' ? (toGo <= 1 ? (down >= 3 ? 2.6 : 1) : 0)
+    : p.run === 'draw' ? (toGo >= 7 && !goal ? 0.35 : 0.1)
+    : ({ zone: short ? 1.6 : 1.5, power: short ? 2.2 : 1, stretch: short ? 0.5 : 1, counter: short ? 0.5 : 0.9, toss: short ? 0.5 : 0.8, draw: short ? 0 : toGo >= 7 ? 1 : 0.4 })[p.hand!.scheme];
+  const pool = PLAYS.filter((p) => p.run).map((p) => ({ p, w: weight(p) }));
+  let x = Math.random() * pool.reduce((t, e) => t + e.w, 0);
+  for (const e of pool) { x -= e.w; if (x <= 0) return e.p; }
+  return pool[0].p;
 }
 
 /** Field goal distance (yards) from a yard line: the end zone plus the hold, 7 yards back. */

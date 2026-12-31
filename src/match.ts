@@ -174,10 +174,10 @@ export class Match {
       default: {
         const r = o.result;
         const ran = r === 'run', gain = o.gained > 0;
-        const headline = ran ? (gain ? (mine ? 'QB KEEPER!' : `${N.cpu} QB RUNS`) : 'STUFFED!') : mine
+        const headline = ran ? (!gain ? (o.gained < 0 ? 'STUFFED!' : 'NO GAIN') : o.gained >= 15 ? 'BREAKAWAY!' : o.gained >= 8 ? 'BIG RUN!' : !o.back ? (mine ? 'QB KEEPER!' : `${N.cpu} QB RUNS`) : o.firstDown ? 'MOVES THE CHAINS!' : o.gained >= 4 ? 'NICE RUN' : `${mine ? '' : `${N.cpu} `}RUN`) : mine
           ? (r === 'catch' ? 'CATCH!' : r === 'sack' ? 'SACK!' : 'INCOMPLETE')
           : (r === 'catch' ? 'CAUGHT' : r === 'sack' ? 'SACK!' : 'INCOMPLETE');
-        const good = ran ? gain === mine : mine ? r === 'catch' : r !== 'catch';
+        const good = ran ? (o.gained >= 3 || o.firstDown) === mine : mine ? r === 'catch' : r !== 'catch';
         const color = r === 'inc' ? (mine ? C.grey : C.green) : good ? C.green : mine ? C.orange : C.red;
         b = { headline, color, detail: `${yds}${o.firstDown ? ' - FIRST DOWN' : o.outOfBounds ? ' - OUT' : ''}` };
       }

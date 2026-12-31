@@ -2,7 +2,8 @@
 // unit ratings. It drives a real Match with made-up play outcomes, so the clock
 // rules, downs, punts, possession and stats are exactly the played game's.
 // Calibrated against auto-played games (scripts/balance/quicksim.cjs).
-import { fgDistance, fourthDownCall } from '../cpu';
+import { fgDistance, fourthDownCall, runShare } from '../cpu';
+import { ground } from '../drive';
 import { type Side, Match } from '../match';
 import { clamp, rand } from '../util';
 
@@ -39,7 +40,14 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   const pInt = 0.018 * clamp(1 - e * 0.07, 0.35, 2.2);
   const pCmp = clamp(0.7 + e * 0.011, 0.45, 0.86);
   let secs: number;
-  if (r < pSack) {
+  const lead = m.score[off] - m.score[def];
+  if (Math.random() < runShare(d, false, !m.ot && m.quarter === 4 && lead > 0 && m.clock < m.quarterSeconds * 0.6)) { // a handoff
+    const k = Math.random();
+    let yds = k < 0.05 ? -rand(0.5, 3) : k < 0.3 ? rand(0, 2.5) : k < 0.72 ? rand(2.5, 6) : k < 0.9 ? rand(6, 10) : k < 0.975 ? rand(10, 20) : rand(20, 60);
+    if (yds > 0) yds *= 0.95 * clamp(1 + e * 0.022, 0.6, 1.4);
+    const td = yds >= toGoal;
+    m.afterPlay({ result: 'run', back: true, yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.06 }, 2 + Math.max(0, Math.min(yds, toGoal)) * 0.1);
+  } else if (r < pSack) {
     m.afterPlay({ result: 'sack', yards: -rand(3, 8), touchdown: false, outOfBounds: false }, rand(3, 4.5));
   } else if (r < pSack + pInt) {
     m.afterPlay({ result: 'int', yards: Math.min(toGoal + 5, rand(6, 28)), touchdown: false, outOfBounds: false }, rand(3, 5));
@@ -69,6 +77,9 @@ export function simUntil(m: Match, u: Record<Side, Units>, stop: (m: Match) => b
   while (!m.over && !stop(m) && guard++ < 2000) simPlay(m, u, o);
 }
 
+/** All a team's yards so far, through the air and on the ground. */
+const gained = (m: Match, team: Side) => m.stats[team].yards + ground(m.stats[team]).yds;
+
 export type DriveEnd = 'td' | 'safety' | 'fg' | 'fgmiss' | 'punt' | 'int' | 'downs' | 'half' | 'end';
 export interface DriveSummary { team: Side; end: DriveEnd; plays: number; yards: number; secs: number; startOn: number }
 
@@ -76,7 +87,7 @@ export interface DriveSummary { team: Side; end: DriveEnd; plays: number; yards:
 export function simDrive(m: Match, u: Record<Side, Units>, o: SimOptions = {}): DriveSummary {
   const team = m.offense, startOn = m.drive.ballOn, half = m.quarter <= 2 ? 1 : 2;
   const opp0 = m.score[team === 'you' ? 'cpu' : 'you'];
-  const t0 = elapsed(m), score0 = m.score[team], int0 = m.stats[team].int, yds0 = m.stats[team].yards, plays0 = m.stats[team].plays;
+  const t0 = elapsed(m), score0 = m.score[team], int0 = m.stats[team].int, yds0 = gained(m, team), plays0 = m.stats[team].plays;
   let kick: 'punt' | 'fg' | null = null;
   let guard = 0;
   while (!m.over && m.offense === team && (m.quarter <= 2 ? 1 : 2) === half && guard++ < 200) {
@@ -89,7 +100,7 @@ export function simDrive(m: Match, u: Record<Side, Units>, o: SimOptions = {}): 
   const pts = m.score[team] - score0;
   const end: DriveEnd = pts >= 6 || (pts > 0 && m.ot >= 3) ? 'td' : pts === 3 ? 'fg' : m.score[team === 'you' ? 'cpu' : 'you'] - opp0 === 2 ? 'safety' : m.stats[team].int > int0 ? 'int'
     : kick === 'fg' ? 'fgmiss' : kick === 'punt' ? 'punt' : m.over ? 'end' : halfOver ? 'half' : 'downs';
-  return { team, end, plays: m.stats[team].plays - plays0, yards: m.stats[team].yards - yds0, secs: elapsed(m) - t0, startOn };
+  return { team, end, plays: m.stats[team].plays - plays0, yards: gained(m, team) - yds0, secs: elapsed(m) - t0, startOn };
 }
 
 /** Game seconds played so far. */

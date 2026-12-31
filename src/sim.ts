@@ -1,4 +1,5 @@
 // The on-field simulation. No drawing or DOM here, so it can be stepped in tests.
+import { RunGame } from './rungame';
 import { CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, MAX_THROW, QB_DEPTH, ROUTE_COLORS, TIME_SCALE, YD, fx, fy } from './config';
 import { CALLS, type Call, DEF_BASE, type DefId, type DefKind, ZONES, type ZoneDef, type ZoneKey, pickCall } from './defense/calls';
 import { FORMATIONS, OL_DEPTH, OL_SPOTS, type SkillType } from './playbook/formations';
@@ -10,8 +11,8 @@ import { type Vec, clamp, dist, lerp, moveToward, rand, unit } from './util';
 export type Team = 'off' | 'def';
 export type Kind = 'qb' | 'ol' | SkillType | DefKind;
 export type Phase = 'presnap' | 'live' | 'air' | 'run' | 'done';
-export type Result = 'catch' | 'int' | 'inc' | 'sack' | 'run'; // run: the QB kept it (a scramble, sneak or draw)
-type Job = 'none' | 'route' | 'block' | 'lead' | 'rush' | 'man' | 'zone'; // lead = blocking downfield
+export type Result = 'catch' | 'int' | 'inc' | 'sack' | 'run'; // run: the back's (a handoff), or the QB kept it (a scramble, sneak or draw)
+type Job = 'none' | 'route' | 'block' | 'lead' | 'drive' | 'back' | 'rush' | 'man' | 'zone'; // lead = blocking downfield; drive = run blocking; back = taking the handoff
 
 /** Top speeds in yards per second. */
 const SPEED: Record<Kind, number> = { qb: 0, ol: 6, wr: 8.0, te: 7.1, rb: 7.6, dl: 6.4, lb: 7.0, db: 7.7 };
@@ -146,7 +147,7 @@ export interface ResetOptions {
  * them and the safeties creep up (the deep ball opens up); feed one receiver
  * and they lean toward him.
  */
-export interface Tendency { short: number; focus: string | null; focusShare: number }
+export interface Tendency { short: number; focus: string | null; focusShare: number; run?: number } // run: -1 (never) .. +1 (all the time): how much they expect a run
 
 /** Hash marks: yards either side of the middle of the field. */
 export const HASH_YD = 6.67;
@@ -248,6 +249,10 @@ export class Sim {
   ballX = 0; // where the ball is spotted across the field (yards from the middle)
   mirror = false; // the play is run to the other side
   private released = false; // screen linemen have released
+  hand: RunGame | null = null; // a handoff, or the fake of one (from the snap on)
+  handed = false; // the back has it
+  private lean = 0; // how much the defense expects a run (Tendency)
+  private known = 0; // how well they know this play
   private qbSpot: Vec | null = null; // rollouts: where the QB is sprinting to
   /** A player's rating relative to his position's norm (0 = average starter). */
   rd(a: Actor | null | undefined, k: RatingKey): number { return a?.pl ? delta(a.pl, k) - this.tier[a.team] : 0; }
@@ -274,6 +279,8 @@ export class Sim {
   get offense() { return this.actors.filter((a) => a.team === 'off'); }
   get defense() { return this.actors.filter((a) => a.team === 'def'); }
   get receivers() { return this.actors.filter((a) => a.job === 'route'); }
+  /** Who the defense lines up on: on a handoff nobody goes out for a pass, but they can't know that. */
+  get eligible() { return this.play.run === 'hand' ? this.offense.filter((a) => a.kind === 'wr' || a.kind === 'te' || a.kind === 'rb') : this.receivers; }
   get rushers() { return this.actors.filter((a) => a.job === 'rush'); }
   /** The defender you control, if you're on defense. */
   get user(): Actor | undefined { return this.actors.find((a) => a.user); }
@@ -287,7 +294,7 @@ export class Sim {
   userMove: Vec = { x: 0, y: 0 };
   /** Are you steering him right now? If not, he plays his assignment on his own. */
   userControl = false;
-  private steering(a: Actor): boolean { return a.user && this.userControl; }
+  steering(a: Actor): boolean { return a.user && this.userControl; }
   get blockers() { return this.actors.filter((a) => a.job === 'block'); }
 
   // ---------- setup ----------
@@ -324,6 +331,10 @@ export class Sim {
     this.ball = null;
     this.result = null;
     const td = opts.tendency;
+    this.hand = null;
+    this.handed = false;
+    this.lean = td?.run ?? 0;
+    this.known = recognition;
     this.squat = td ? clamp((td.short - 0.45) / 0.4, 0, 1) : 0; // more than ~half your throws short: they start sitting on them
     this.focusId = td && td.focusShare >= 0.5 ? td.focus : null;
 
@@ -347,7 +358,9 @@ export class Sim {
       const ax = clamp(sx + bx * k + split, -24.5, 24.5);
       const p = makeActor(spot.id, 'off', spot.type, fx(ax), fy(spot.d));
       const pr = play.routes.find((r) => r.who === spot.id);
-      if (!pr || pr.route === 'block') {
+      if (play.run === 'hand' && spot.type === 'rb') {
+        p.job = 'back';
+      } else if (!pr || pr.route === 'block') {
         p.job = 'block';
       } else if (pr.route === 'stalk') {
         p.job = 'lead'; // blocks the defender over him
@@ -419,8 +432,8 @@ export class Sim {
 
     // Man-to-man: corners take the widest receiver on their side, then the
     // rest are matched by position (DBs on wideouts, linebackers on backs/TEs).
-    const pool = call.man.map((id) => this.def(id));
-    const recs = [...this.receivers].sort((p, q) => Math.abs(q.x - fx(this.ballX)) - Math.abs(p.x - fx(this.ballX)));
+    const pool = call.man.map((id) => this.def(id)), eligible = this.eligible;
+    const recs = [...eligible].sort((p, q) => Math.abs(q.x - fx(this.ballX)) - Math.abs(p.x - fx(this.ballX)));
     const take = (d: Actor, r: Actor) => {
       d.job = 'man';
       d.man = r;
@@ -461,7 +474,7 @@ export class Sim {
       : Math.random() < 0.35 ? (call.shell === 'one' ? 'two' : 'one') : call.shell;
     this.shell = shown;
     const ballPx = fx(this.ballX); // sides and strength are measured from the ball
-    const sideRecs = (side: number) => this.receivers.filter((r) => (r.x - ballPx) * side > 0).sort((p, q) => Math.abs(q.x - ballPx) - Math.abs(p.x - ballPx));
+    const sideRecs = (side: number) => eligible.filter((r) => (r.x - ballPx) * side > 0).sort((p, q) => Math.abs(q.x - ballPx) - Math.abs(p.x - ballPx));
     const strength = Math.sign(sideRecs(1).length - sideRecs(-1).length); // +1 = more receivers to the right
     for (const d of this.defense) {
       if (d.job === 'man' && d.man) {
@@ -548,7 +561,7 @@ export class Sim {
     // down safety (SS in one-high, both in zero): over the slot to the strength, or in the box
     const side = shell === 'zero' ? fsSide : (strength || 1);
     const bp = fx(this.ballX);
-    const slot = this.receivers.filter((r) => (r.x - bp) * side > 0).sort((p, q) => Math.abs(p.x - bp) - Math.abs(q.x - bp))[0];
+    const slot = this.eligible.filter((r) => (r.x - bp) * side > 0).sort((p, q) => Math.abs(p.x - bp) - Math.abs(q.x - bp))[0];
     d.x = slot ? lerp(slot.x, fx(side * 4.6 + this.ballX), 0.3) : fx(side * 6 + this.ballX);
     d.y = fy(rand(6, 8));
   }
@@ -588,6 +601,8 @@ export class Sim {
     }
     this.pressed();
     if (this.play.run === 'sneak') this.startSneak();
+    const back = this.play.hand && this.actors.find((a) => a.kind === 'rb');
+    if (back) this.hand = new RunGame(this, back, this.play.hand!, this.mirror, !this.play.run, this.lean, this.known);
   }
 
   /**
@@ -637,6 +652,22 @@ export class Sim {
       d.react = d.job === 'rush' ? (d.heldBy ? rand(0.3, 0.5) : rand(0.2, 0.35)) // (a blocked rusher has to get off the block and turn)
         : (draw ? rand(0.55, 0.9) : rand(0.35, 0.6)) + (d.zone?.deep ? 0.2 : 0);
     }
+    this.phase = 'run';
+  }
+
+  /** He has the snap, and any fake is done: the ball can go out. */
+  get canThrow(): boolean { return this.phase === 'live' && this.t >= 0.3 && !this.hand?.faking && this.play.run !== 'hand'; }
+
+  /** The back has the ball: a handoff, or a pitch. */
+  take(back: Actor): void {
+    const at = { x: back.x, y: back.y };
+    this.ball = { aim: at, from: { ...at }, to: { ...at }, peak: 0, dur: 1, t: 1, carrier: back };
+    this.carrier = back;
+    this.result = 'run';
+    this.handed = true;
+    this.runT = 0;
+    this.runStart = 0.82; // (he's moving already)
+    back.vel = { ...back.mv };
     this.phase = 'run';
   }
 
@@ -730,7 +761,7 @@ export class Sim {
   }
 
   /** Runs him toward a spot the way a man runs: he has to push off to get going or to turn (pulling up is quick). */
-  private run(p: Actor, to: Vec, speed: number, dt: number, drive = DRIVE): void {
+  run(p: Actor, to: Vec, speed: number, dt: number, drive = DRIVE): void {
     const d = dist(p, to), v = d < 1e-6 || dt <= 0 ? 0 : Math.min(speed, d / dt), wx = d < 1e-6 ? 0 : ((to.x - p.x) / d) * v, wy = d < 1e-6 ? 0 : ((to.y - p.y) / d) * v, had = Math.hypot(p.mv.x, p.mv.y);
     if (had > v) { p.mv.x *= v / had; p.mv.y *= v / had; }
     const dx = wx - p.mv.x, dy = wy - p.mv.y, n = Math.hypot(dx, dy), q = n > drive * dt ? (drive * dt) / n : 1;
@@ -745,7 +776,7 @@ export class Sim {
     if (this.phase === 'presnap') { this.updateUser(dt); return; } // you can line up before the snap
     if (this.phase !== 'live' && this.phase !== 'air' && this.phase !== 'run') return;
     this.t += dt;
-    if (this.phase === 'run') { this.updateUser(dt); this.updateLead(dt); this.updateRun(dt); return; }
+    if (this.phase === 'run') { this.updateUser(dt); this.hand?.line(dt); this.updateLead(dt); this.updateRun(dt); return; }
     if (this.phase === 'air') this.airT += dt;
     if (this.play.run === 'draw' && this.phase === 'live' && this.t >= 0.8) { this.keep(); return; } // show pass, then take off
 
@@ -753,12 +784,14 @@ export class Sim {
     this.updateReceivers(dt);
     this.updateUser(dt);
     this.releaseScreen();
-    this.updateLine(dt);
+    const h = this.phase === 'live' ? this.hand : null, handing = !!h && !h.fake;
+    if (h && (handing || this.t < h.at + 0.8)) { h.before(dt); if (this.handed) return; }
+    if (!handing || h!.h.scheme === 'draw') this.updateLine(dt);
     this.updateLead(dt);
     this.updateCoverage(dt);
     this.separate();
 
-    if (this.phase === 'live' && this.passRushers.some((r) => dist(r, this.qb) < SACK_DIST)) {
+    if (this.phase === 'live' && !(handing && h!.h.scheme !== 'draw') && this.passRushers.some((r) => dist(r, this.qb) < SACK_DIST)) {
       this.finish('sack', this.qb.y);
       return;
     }
@@ -829,8 +862,8 @@ export class Sim {
 
   /** Rollouts: the QB sprints out toward his spot (until he throws). */
   private updateQb(dt: number): void {
-    if (!this.qbSpot || this.phase !== 'live') return;
-    const ramp = clamp(this.t / 0.5, 0.3, 1);
+    if (!this.qbSpot || this.phase !== 'live' || this.hand?.faking) return;
+    const ramp = clamp((this.t - (this.hand ? this.hand.at : 0)) / 0.5, 0.3, 1);
     moveToward(this.qb, this.qbSpot, this.qb.speed * ramp * dt);
   }
 
@@ -877,17 +910,17 @@ export class Sim {
       if (this.t < b.leadReadyAt) continue;
       const ref = focus ?? b;
       const d = this.defense
-        .filter((x) => x.job !== 'rush' && !x.heldBy && this.t >= x.stunUntil && !taken.has(x) && dist(x, ref) < 60)
+        .filter((x) => (x.job !== 'rush' || this.handed) && !x.heldBy && this.t >= x.stunUntil && !taken.has(x) && dist(x, ref) < 60)
         .sort((p, q) => dist(p, ref) - dist(q, ref))[0];
       if (!d) { if (focus) this.run(b, { x: focus.x, y: focus.y - 8 }, b.speed * 0.6, dt); continue; }
       taken.add(d);
       this.run(b, { x: lerp(d.x, ref.x, 0.3), y: lerp(d.y, ref.y, 0.3) }, b.speed, dt);
-      if (dist(b, d) < 6) this.lockUp(b, d, b.kind === 'ol' ? 0.8 : 0.35); // (receivers' stalk blocks are brief)
+      if (dist(b, d) < 6) this.lockUp(b, d, b.kind === 'ol' ? 0.8 : this.hand && !this.hand.fake ? 0.75 : 0.35); // (receivers' stalk blocks are brief, unless it's a run)
     }
   }
 
   /** Is this defender tied up in a downfield block right now? */
-  private held(d: Actor): boolean { return !!d.heldBy && this.t < d.heldUntil; }
+  held(d: Actor): boolean { return !!d.heldBy && this.t < d.heldUntil; }
   /** How much a block slows him: linemen engulf, receivers just get in the way. */
   private holdFactor(d: Actor): number { return !this.held(d) ? 1 : d.heldBy!.kind === 'ol' ? 0.25 : 0.5; }
 
@@ -897,7 +930,7 @@ export class Sim {
     if (!u || !this.userControl || u.engagedBy || this.t < u.stunUntil) return;
     const m = this.userMove;
     const inTraffic = u.y > LOS_Y - 2 * YD; // no extra burst in the trenches
-    const step = u.speed * (inTraffic ? 0.95 : USER_SPEED) * dt;
+    const step = u.speed * (inTraffic ? 0.95 : USER_SPEED) * (this.handed ? this.holdFactor(u) : 1) * dt;
     u.x = clamp(u.x + m.x * step, FIELD_LEFT + 2, FIELD_RIGHT - 2);
     u.y = Math.max(this.endLineY + 2, u.y + m.y * step);
     if (this.phase === 'presnap') u.y = Math.min(u.y, fy(1)); // stay on your side of the ball
@@ -905,7 +938,7 @@ export class Sim {
 
   private updateLine(dt: number): void {
     const qb = this.qb;
-    const blockers = this.blockers;
+    const blockers = this.hand?.faking ? this.blockers.filter((b) => b !== this.hand!.back) : this.blockers; // (he's faking the run first)
     const rushers = this.passRushers;
 
     for (const r of rushers) {
@@ -994,7 +1027,7 @@ export class Sim {
   private updateCoverage(dt: number): void {
     const landing = this.landing();
     for (const d of this.defense) {
-      if (this.steering(d) || (d.job !== 'man' && d.job !== 'zone') || this.t < d.stunUntil) continue;
+      if (this.steering(d) || (d.job !== 'man' && d.job !== 'zone') || this.t < d.stunUntil || (this.phase === 'live' && this.hand?.reading(d))) continue;
       const range = d.kind === 'lb' ? 30 : d.kind === 'dl' ? 24 : d.zone?.deep ? 100 : 45;
       // a man defender whose man gets a quick throw is right on his hip: he sees it arrive sooner
       const quick = d.job === 'man' && d.man === this.target && this.ball ? 0.45 + 0.55 * clamp(dist(this.ball.from, this.ball.to) / (18 * YD), 0, 1) : 1;
@@ -1101,7 +1134,9 @@ export class Sim {
         // way to receivers (no shoving a man off his route); once the ball is
         // in the air they fight for position equally.
         const routes = this.phase === 'live';
-        const pw = p.kind === 'qb' || (routes && p.job === 'route' && q.team === 'def') ? 0
+        const pf = !!this.hand && this.held(p), qf = !!this.hand && this.held(q); // a man in a block at the line goes where the block goes
+        if (pf && qf) continue;
+        const pw = pf ? 0 : qf ? 1 : p.kind === 'qb' || (routes && p.job === 'route' && q.team === 'def') ? 0
           : q.kind === 'qb' || (routes && q.job === 'route' && p.team === 'def') ? 1 : 0.5;
         p.x -= dx * pw; p.y -= dy * pw;
         q.x += dx * (1 - pw); q.y += dy * (1 - pw);
@@ -1302,6 +1337,7 @@ export class Sim {
     // Carrier: head upfield, bending away from nearby tacklers and the sideline.
     const want = { x: 0, y: -1 };
     if (this.sneakStop !== null) { this.updateSneak(c, dt); return; }
+    if (this.handed && this.runT < 1) this.run(this.qb, { x: this.qb.x - this.hand!.side * 4 * YD, y: this.qb.y + YD }, 3.6 * YD, dt); // he drifts away as if he still had it
     if (this.wrap) { this.dragged(c, dt); return; }
     const steer = this.userControl && !this.user && Math.hypot(this.userMove.x, this.userMove.y) > 0.15; // your man: you steer him
     for (const d of steer ? [] : active) {
@@ -1315,12 +1351,15 @@ export class Sim {
     if (c.x < FIELD_LEFT + 10) want.x += (FIELD_LEFT + 10 - c.x) / 10;
     if (c.x > FIELD_RIGHT - 10) want.x -= (c.x - (FIELD_RIGHT - 10)) / 10;
     if (!steer && c.kind === 'qb' && c.y > LOS_Y - 2 * YD) { const l = this.lane(c, active); want.x = l.x; want.y = l.y; } // behind the line: find the hole
-    if (steer) { want.x = this.userMove.x; want.y = this.userMove.y; }
-    else want.y = Math.min(want.y, -0.35); // always keep going forward
+    if (!steer && this.handed) { const l = this.lane(c, active); want.x = l.x; want.y = l.y; }
+    const seen = this.handed ? this.hand!.daylight(c) : null; // the back, still behind the line: he reads his blocks
+    if (seen && !steer) { const d = dist(seen.to, c) || 1; want.x = (seen.to.x - c.x) / d; want.y = (seen.to.y - c.y) / d; }
+    if (steer) { want.x = this.userMove.x; want.y = this.handed && this.runT < 0.6 ? Math.min(this.userMove.y, 0.1) : this.userMove.y; } // (a pull back, as if to throw, doesn't send the back the wrong way)
+    else if (!seen) want.y = Math.min(want.y, -0.35); // always keep going forward
     const wl = Math.hypot(want.x, want.y);
-    const turn = Math.min(1, (steer ? 9 : 5) * dt);
+    const turn = Math.min(1, (steer || this.handed ? 9 : 5) * dt);
     const tr = this.trick && this.t < this.trick.until ? this.trick : null, mv = tr && MOVES[tr.kind];
-    const speed = c.speed * (c.kind === 'qb' ? 1 : 0.9) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1); // gathers himself after the catch, or after a hit
+    const speed = c.speed * (c.kind === 'qb' ? 1 : this.handed ? 0.97 : 0.9) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1) * (seen && !steer ? seen.pace : 1) * (this.handed ? this.hand!.bump(c) : 1); // gathers himself after the catch, or after a hit
     c.vel = {
       x: lerp(c.vel.x, (want.x / wl) * speed, turn),
       y: lerp(c.vel.y, (want.y / wl) * speed, turn),
@@ -1372,15 +1411,15 @@ export class Sim {
     for (const d of active) {
       if (!this.steering(d)) { // (unless you're chasing him yourself)
         if (this.runT < d.react) { // hasn't seen it yet: still in his coverage
-          if (c.kind === 'qb' && (d.job === 'zone' || d.job === 'man')) this.run(d, d.goal, d.speed * this.holdFactor(d), dt);
+          if ((c.kind === 'qb' || this.handed) && (d.job === 'zone' || d.job === 'man')) this.run(d, d.goal, d.speed * this.holdFactor(d), dt);
           continue;
         }
         const lead = clamp(dist(d, c) / d.speed, 0, 0.8);
-        const aim = { x: c.x + c.vel.x * lead, y: c.y + c.vel.y * lead };
+        const aim = (this.handed && this.hand!.aim(d, c)) || { x: c.x + c.vel.x * lead, y: c.y + c.vel.y * lead };
         const blocked = this.receivers.some((r) => r !== c && dist(r, d) < SCREEN_DIST);
         this.run(d, aim, d.speed * (this.held(d) ? this.holdFactor(d) : blocked ? 0.55 : 1), dt, BREAK);
       }
-      if (this.held(d)) continue; // blocked: can't make the tackle
+      if (this.held(d) && !(this.handed && this.hand!.reachesFor(c, d))) continue; // blocked: can't make the tackle
       if (dist(d, c) < TACKLE_DIST && this.contact(c, d)) return;
     }
     this.separate();
@@ -1391,7 +1430,7 @@ export class Sim {
 
   /** A defender gets to him: does he go down? */
   private contact(c: Actor, d: Actor): boolean {
-    const tr = this.trick && this.t < this.trick.until + 0.08 ? this.trick : null, skill = clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5);
+    const tr = this.trick && this.t < this.trick.until + 0.08 ? this.trick : null, skill = clamp(1 + this.rd(c, 'elu') * 0.02, 0.5, 1.6) * clamp(1 - this.rd(d, 'tkl') * 0.02, 0.5, 1.5) * (this.handed && c.y < fy(1) ? 1.35 : 1); // (a back at full speed is hard to bring down)
     const u = unit(c, d), v = Math.hypot(c.vel.x, c.vel.y) || 1, front = (u.x * c.vel.x + u.y * c.vel.y) / v > 0.3;
     let odds = BREAK_CHANCE[c.kind] ?? 0.05, how: Move | 'broke' = 'broke';
     if (tr) {
@@ -1525,8 +1564,8 @@ export class Sim {
     return best;
   }
 
-  /** A run after the catch counts as a catch; a QB run is a run. */
-  private get runResult(): Result { return this.carrier?.kind === 'qb' ? 'run' : 'catch'; }
+  /** A run after the catch counts as a catch; a handoff or a QB run is a run. */
+  private get runResult(): Result { return this.handed || this.carrier?.kind === 'qb' ? 'run' : 'catch'; }
 
   /** The sneak: a slow push into the pile; everyone converges; he goes down where the push stops. */
   private updateSneak(c: Actor, dt: number): void {

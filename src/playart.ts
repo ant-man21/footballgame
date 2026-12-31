@@ -2,7 +2,7 @@
 // play data the game runs, so the art always matches the play.
 import { C, ROUTE_COLORS } from './config';
 import { FORMATIONS, OL_DEPTH, OL_SPOTS } from './playbook/formations';
-import type { Play } from './playbook/plays';
+import { type Play, runPath } from './playbook/plays';
 import { ROUTES, type RouteDef, routeYards } from './playbook/routes';
 import { clamp } from './util';
 
@@ -26,11 +26,12 @@ export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number
 
   // Diagrams are schematic: the full width across, but stretched vertically
   // so short routes still read clearly (about 22 yards downfield fit).
-  const sx = w / 52; // 26 yards each side of the ball
-  const sy = (h - 4) / 29;
+  // A handoff is drawn closer up: it's about the line.
+  const near = play.run === 'hand', sx = w / (near ? 36 : 52); // 26 yards each side of the ball
+  const sy = (h - 4) / (near ? 18 : 29);
   const losY = y + h - Math.round(6.5 * sy);
   const maxD = (losY - y - 3) / sy;
-  const px = (xYd: number) => x + w / 2 + clamp(xYd, -25, 25) * sx;
+  const px = (xYd: number) => x + w / 2 + clamp(xYd, near ? -17 : -25, near ? 17 : 25) * sx;
   const py = (d: number) => losY - clamp(d, -7, maxD) * sy;
 
   ctx.fillStyle = 'rgba(255,241,232,0.35)';
@@ -39,6 +40,7 @@ export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number
   let colorIdx = 0;
   for (const spot of FORMATIONS[play.formation].skill) {
     const pr = play.routes.find((r) => r.who === spot.id);
+    if (near && Math.abs(spot.x) > 17) continue;
     const ax = Math.round(px(spot.x)), ay = Math.round(py(spot.d));
     if (pr?.route === 'stalk') {
       // stalk block: a short line up to the defender with a bar
@@ -48,6 +50,7 @@ export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number
       ctx.fillRect(ax - 1, ay - 1, 3, 3);
       continue;
     }
+    if (spot.type === 'rb' && play.hand) continue; // drawn with the run
     if (!pr || pr.route === 'block') {
       // pass protection: a short "T"
       ctx.fillStyle = C.grey;
@@ -91,7 +94,19 @@ export function drawPlayArt(ctx: CanvasRenderingContext2D, play: Play, x: number
   });
   ctx.fillStyle = C.yellow;
   const qx = Math.round(px(0)), qy = Math.round(py(play.run === 'sneak' ? -1.5 : -5));
-  if (play.run) { // the QB's run: straight ahead (a sneak), or a step back and up the middle (a draw)
+  if (play.hand) { // the back's path (on play action: the fake, dotted), and whoever pulls to lead him
+    const h = play.hand, rb = FORMATIONS[play.formation].skill.find((q) => q.type === 'rb')!, side = Math.sign(h.gap), fake = !play.run;
+    const pts = runPath(play);
+    if (fake) pts.splice(3);
+    ctx.fillStyle = fake ? C.grey : C.orange;
+    for (let i = 1; i < pts.length; i++) pixelLine(ctx, px(pts[i - 1][0]), py(pts[i - 1][1]), px(pts[i][0]), py(pts[i][1]));
+    const ex = px(pts[pts.length - 1][0]), ey = py(pts[pts.length - 1][1]);
+    if (!fake) { pixelLine(ctx, ex - 2, ey + 2, ex, ey); pixelLine(ctx, ex + 2, ey + 2, ex, ey); }
+    ctx.fillRect(Math.round(px(rb.x)) - 1, Math.round(py(rb.d)) - 1, 3, 3);
+    ctx.fillStyle = C.white;
+    for (const i of h.pull ?? []) { const x = OL_SPOTS[i], to = h.gap - side; pixelLine(ctx, px(x), py(-1.4), px(x), py(-2.4)); pixelLine(ctx, px(x), py(-2.4), px(to), py(-2.4)); pixelLine(ctx, px(to), py(-2.4), px(to), py(1.5)); }
+    ctx.fillStyle = C.yellow;
+  } else if (play.run) { // the QB's run: straight ahead (a sneak), or a step back and up the middle (a draw)
     const top = Math.round(py(play.run === 'sneak' ? 3 : 8));
     if (play.run === 'draw') pixelLine(ctx, qx, qy, qx, Math.round(py(-6.5)));
     pixelLine(ctx, qx, qy, qx, top);

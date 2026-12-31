@@ -13,7 +13,7 @@ import {
 import { type College, MAX_VISITS, TIER_NAMES, board, college, offerList, toNextStar, walkOns } from '../career/recruiting';
 import { deleteCareer, loadCareer, saveCareer } from '../career/save';
 import { type CareerRecord, archive, growthLabel, loadHistory, recordFrom, recordFromText } from '../career/history';
-import { frontPage, paperName, playersToWatch, pollRank, recText, rivalOf, rivalTrophy, statePoll, storyline, weatherText, yds } from '../career/news';
+import { frontPage, paperName, playersToWatch, pollRank, recText, rivalOf, rivalTrophy, runText, statePoll, storyline, weatherText, yds } from '../career/news';
 import { copyText, exportText } from './export';
 import { CollegeCareer, loadCollege } from '../career/college';
 import { CollegeScreens } from './college';
@@ -1094,6 +1094,8 @@ export class CareerScreens {
         drawText(ctx, `${t.pos} ${t.name}: ${t.rec} REC ${t.yds} YDS${t.td ? ` ${t.td} TD` : ''}`, omid, oy, { align: 'center' });
         oy += 9;
       }
+      const rb = l.team?.run?.[0];
+      if (rb) { drawText(ctx, `${rb.pos} ${rb.name}: ${runText(rb)}`, omid, oy, { align: 'center' }); oy += 9; }
       if (l.potg) { drawText(ctx, `PLAYER OF THE GAME: ${l.potg}`, omid, oy, { align: 'center', color: C.green }); oy += 9; }
       for (const k of l.keys ?? []) {
         drawText(ctx, k.ok ? 'MET' : 'MISSED', ox + 26, oy, { align: 'right', color: k.ok ? C.green : C.orange });
@@ -1302,8 +1304,9 @@ export class CareerScreens {
       vals.forEach((n, i) => drawText(ctx, String(n), x + colW - (vals.length - 1 - i) * 26, y, { align: 'right', color: hi ? C.white : C.grey }));
       y += 8;
     };
+    if (t.run?.length) { head('RUSHING', ['CAR', 'YDS', 'TD']); t.run.slice(0, 1).forEach((r) => row(`${r.pos} ${r.name}`, [r.car, yds(r.yds), r.td], true)); y += 4; }
     head('RECEIVING', ['REC', 'YDS', 'TD']);
-    t.rec.slice(0, land ? 9 : 7).forEach((r, i) => row(`${r.pos} ${r.name}`, [r.rec, yds(r.yds), r.td], i === 0));
+    t.rec.slice(0, land ? 7 : 6).forEach((r, i) => row(`${r.pos} ${r.name}`, [r.rec, yds(r.yds), r.td], i === 0));
     if (land) { x = 16 + colW; y = top; } else y += 6;
     head('DEFENSE', ['TKL', 'SCK', 'INT']);
     for (const [i, d] of t.def.slice(0, land ? 9 : 8).entries()) { if (y + 8 > bottom) break; row(`${d.pos} ${d.name}`, [d.tkl, d.sacks, d.int], i === 0); }
@@ -1505,7 +1508,7 @@ export class CareerScreens {
     const label = (ys: string[]) => (ys.length > 1 ? `X${ys.length}` : ys[0]);
     const mrFb = yearsOf('MR. FOOTBALL'), allAm = yearsOf('ALL-AMERICAN');
     const tds = p.seasons.reduce((t, sl) => t + sl.stats.tds, 0);
-    const retired = mrFb.length > 0 || allAm.length > 0 || titles.length > 0 || tds >= 75; // your number goes on the wall
+    const retired = mrFb.length > 0 || allAm.length > 0 || titles.length > 0 || tds >= 65; // your number goes on the wall
     const items: { art: string[] | null; top: string; sub: string }[] = [];
     if (retired) items.push({ art: null, top: `NO.${jerseyNo(p)}`, sub: 'RETIRED' });
     if (mrFb.length) items.push({ art: STATUE, top: 'MR FOOTBALL', sub: label(mrFb) });

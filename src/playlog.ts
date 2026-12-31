@@ -19,7 +19,7 @@ export const FIELDS = [
   'low', 'jump', // the picture: how low the ball got before the end, its biggest move in one frame
   'frames', 'gap', 'gap95', 'gapMax', 'late', 'work', 'work95', // ms between frames, and spent making them
   'flag', 'how', 'tip', // how it was caught when it wasn't in stride; off whose hands (tip, bobble, bat)
-  'moves', 'broke', // with the ball: the moves he made (yours or his own), the tackles he got out of
+  'steer', 'moves', 'broke', // steer: how much of the run you steered him (0-1); with the ball: the moves he made (yours or his own), the tackles he got out of
 ] as const;
 type Field = typeof FIELDS[number];
 type Row = Partial<Record<Field, number | string | null>>;
@@ -45,6 +45,8 @@ export class PlayLog {
   private t = 0; // seconds into the play
   private sampled = -1;
   private ended = 0;
+  private ran = 0; // frames with a runner, and frames you were steering him
+  private steered = 0;
   private ball: { u: number; d: number; z: number } | null = null;
 
   constructor() {
@@ -79,6 +81,8 @@ export class PlayLog {
       if (to) { this.aims.push({ t: this.t, u: U(to), d: D(to) }); if (this.aims.length > 20) this.aims.shift(); }
     }
     if (s.ball && row.throwAt === undefined && s.phase !== 'live' && s.result !== 'run' && s.result !== 'sack') this.thrown(g, row);
+
+    if (s.phase === 'run') { this.ran++; if (s.userControl) this.steered++; }
 
     // the ball as it's drawn
     const q = g.stage.ballNow();
@@ -121,10 +125,10 @@ export class PlayLog {
       n: this.data.next++, at: Math.round(Date.now() / 1000), level: g.inCareer ? 'career' : g.level, difficulty: g.careerGame?.difficulty ?? g.settings.difficulty, speed: g.settings.speed,
       quarter: m.quarter, clock: Math.round(m.clock), down: d.down, toGo: r1(d.toGo), ballOn: r1(d.ballOn), mine: g.onOffense ? 1 : 0, play: s.play.id, flip: s.mirror ? 1 : 0, call: s.call.id, mode: g.mode,
     };
-    this.cast = s.actors.filter((a) => a === s.qb || a.job === 'route' || a.job === 'man' || a.job === 'zone' || a.user);
+    this.cast = s.actors.filter((a) => a === s.qb || a.job === 'route' || a.job === 'man' || a.job === 'zone' || a.user || s.play.run === 'hand'); // (a run: everybody)
     this.tape = { n: Number(this.row.n), ids: this.cast.map((a) => a.id).join(','), s: '' };
     this.gaps = []; this.works = []; this.aims = [];
-    this.t = this.dragAt = this.pull = this.ended = 0;
+    this.t = this.dragAt = this.pull = this.ended = this.ran = this.steered = 0;
     this.sampled = -1;
     this.ball = null;
   }
@@ -147,6 +151,7 @@ export class PlayLog {
     row.result = s.result; row.yards = r1(D({ y: s.spotY })); row.td = s.touchdown ? 1 : 0;
     if (s.how && s.how !== 'stride') row.how = s.mossed ? 'mossed' : s.how;
     if (s.ball?.tip) row.tip = s.ball.tip.kind;
+    if (this.ran && g.onOffense) row.steer = r1(this.steered / this.ran);
     if (s.moves.length) row.moves = s.moves.join(' ');
     if (s.broken) row.broke = s.broken;
     if (s.miss) { row.why = s.miss.kind; row.whyYds = s.miss.yds; }

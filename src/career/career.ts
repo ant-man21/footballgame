@@ -26,7 +26,7 @@ import {
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { Rng, newSeed } from './rng';
 import {
-  type Key, type Leader, type TargetLine, type TeamLines, type Weather, banquet, defenseSplit, dressBox, headlines, passText, receivingSplit, stateLeaders, sumLines, teamQb, keyMet, keysFor, myHeadlines, rivalOf, rivalTrophy, statePoll, storyline,
+  type Key, type Leader, type TargetLine, type TeamLines, type Weather, banquet, defenseSplit, dressBox, headlines, passText, receivingSplit, rushingSplit, stateLeaders, sumLines, teamQb, keyMet, keysFor, myHeadlines, rivalOf, rivalTrophy, statePoll, storyline,
   targetLine, teammateSignees, trashTalk, weatherFor,
 } from './news';
 import { CAREER_VERSION, saveCareer } from './save';
@@ -329,7 +329,7 @@ export class Career {
     rec.hs = home ? us : them; rec.as = home ? them : us; rec.ot = ot;
     const oppBox = dressBox(m.stats.cpu, plan.units.cpu.off - plan.units.you.def); // their box reads like the rest of the state's
     rec.box = home ? { home: { ...m.stats.you }, away: oppBox } : { home: oppBox, away: { ...m.stats.you } };
-    const team: TeamLines = { rec: receivingSplit(s.roster, m.stats.you), def: defenseSplit(s.roster, oppBox) };
+    const team: TeamLines = { rec: receivingSplit(s.roster, m.stats.you), def: defenseSplit(s.roster, oppBox), run: rushingSplit(s.roster, m.stats.you) };
 
     const line = plan.kind === 'none' ? newStats() : diff(after, plan.pre);
     const won = us > them;

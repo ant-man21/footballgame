@@ -21,6 +21,7 @@ export interface PlayOutcome {
   outOfBounds: boolean;
   event: DriveEvent;
   playsInDrive: number;
+  back: boolean; // a run by the back
 }
 
 /** A finished play, however it was decided (the on-field sim, or the quick-sim). */
@@ -29,14 +30,17 @@ export interface PlayRaw {
   yards: number; // where the play ended, in yards past the line of scrimmage (an interception: where it was caught)
   touchdown: boolean;
   outOfBounds: boolean;
+  back?: boolean; // a run by the back (not the QB)
 }
 export const rawFromSim = (sim: Sim): PlayRaw => ({
-  result: sim.result!, yards: (LOS_Y - sim.spotY) / YD, touchdown: sim.touchdown, outOfBounds: sim.outOfBounds,
+  result: sim.result!, yards: (LOS_Y - sim.spotY) / YD, touchdown: sim.touchdown, outOfBounds: sim.outOfBounds, back: sim.handed || undefined,
 });
 
-/** A team's (or a QB's) line. yards / tds are passing; rush / ryds / rtd are QB runs (older saves lack them: read with ?? 0). */
-export interface TeamStats { plays: number; yards: number; tds: number; cmp: number; att: number; int: number; sacks: number; rush: number; ryds: number; rtd: number }
-export const newStats = (): TeamStats => ({ plays: 0, yards: 0, tds: 0, cmp: 0, att: 0, int: 0, sacks: 0, rush: 0, ryds: 0, rtd: 0 });
+/** A team's (or a QB's) line. yards / tds are passing; rush / ryds / rtd are QB runs, car / cyds / ctd the backs' (older saves lack them: read with ?? 0). */
+export interface TeamStats { plays: number; yards: number; tds: number; cmp: number; att: number; int: number; sacks: number; rush: number; ryds: number; rtd: number; car: number; cyds: number; ctd: number }
+export const newStats = (): TeamStats => ({ plays: 0, yards: 0, tds: 0, cmp: 0, att: 0, int: 0, sacks: 0, rush: 0, ryds: 0, rtd: 0, car: 0, cyds: 0, ctd: 0 });
+/** Everything a team did on the ground: its backs and its QB. */
+export const ground = (s: TeamStats) => ({ n: (s.rush ?? 0) + (s.car ?? 0), yds: (s.ryds ?? 0) + (s.cyds ?? 0), td: (s.rtd ?? 0) + (s.ctd ?? 0) });
 
 const ORD = ['', '1ST', '2ND', '3RD', '4TH'];
 
@@ -71,8 +75,10 @@ export class Drive {
     this.plays++;
     const r = p.result;
     if (r !== 'sack' && r !== 'run') st.att++;
-    if (r === 'run') st.rush = (st.rush ?? 0) + 1;
-    const base = { result: r, outOfBounds: p.outOfBounds, playsInDrive: this.plays };
+    const back = r === 'run' && !!p.back;
+    if (back) st.car = (st.car ?? 0) + 1;
+    else if (r === 'run') st.rush = (st.rush ?? 0) + 1;
+    const base = { back, result: r, outOfBounds: p.outOfBounds, playsInDrive: this.plays };
 
     if (r === 'int') {
       st.int++;
@@ -83,7 +89,7 @@ export class Drive {
     let gained = r === 'inc' ? 0 : Math.round(p.yards);
     if (r === 'sack') { st.sacks++; gained = Math.min(gained, -1); }
     if (r === 'catch') st.cmp++;
-    const credit = (g: number) => { if (r === 'run') st.ryds = (st.ryds ?? 0) + g; else st.yards += g; };
+    const credit = (g: number) => { if (back) st.cyds = (st.cyds ?? 0) + g; else if (r === 'run') st.ryds = (st.ryds ?? 0) + g; else st.yards += g; };
     if (this.ballOn + gained <= 0 && r !== 'inc') { // down in his own end zone
       gained = -this.ballOn;
       credit(gained);
@@ -94,7 +100,7 @@ export class Drive {
     if (p.touchdown || this.ballOn + gained >= 100) {
       gained = 100 - this.ballOn;
       credit(gained);
-      if (r === 'run') st.rtd = (st.rtd ?? 0) + 1; else st.tds++;
+      if (back) st.ctd = (st.ctd ?? 0) + 1; else if (r === 'run') st.rtd = (st.rtd ?? 0) + 1; else st.tds++;
       return { ...base, gained, firstDown: false, event: { kind: 'td' } };
     }
 

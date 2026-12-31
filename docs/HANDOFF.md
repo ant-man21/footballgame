@@ -17,7 +17,7 @@ confirm the `deploy.yml` run.
 
 Asked for: faster, real running, smaller players, better numbers, different
 catches and deflections, plays that aren't samey, blocks / trucks / hurdles,
-and "a run game eventually". Built in four steps, all described in `CLAUDE.md`
+and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
 > Key concepts:
 
 1. Running and speed (momentum, strides that don't slide, 20% faster plays),
@@ -28,15 +28,15 @@ and "a run game eventually". Built in four steps, all described in `CLAUDE.md`
 4. After the catch: moves, kinds of tackles, pancake blocks, steering and
    flicks by touch, a short hold on big hits.
 
-**Next: the run game** (the owner wants it, not started). What's there for it:
-`updateRun()` with `move()` / `contact()` / `dragged()` works for any carrier,
-`lane()` finds a hole, `lockUp()` / `stayOn()` are blocks with a pancake
-chance, `LIKES.rb` has a back's moves, and the touch controls already steer
-whoever has the ball. Missing: handoffs and pitches (sim + poses), run blocking
-for the line (today's `keep()` only holds the pass-pro blocks longer), run
-plays as data with a landmark (inside zone, outside zone, power, sweep), run
-fits for the front seven, play action off them, RB rushing stats and grades,
-run plays in `callPlay()`, the quick-sim and the CPU's calls.
+5. The run game: six handoffs (zone, power, stretch, counter, toss, draw) with
+   real run blocking and run fits, one finger to snap and steer, four play
+   action passes, the CPU, the coach and the quick-sim run ~30% of the time,
+   the backs have their own stats (`rungame.ts`; `runs.cjs` and `pa.cjs`
+   measure it).
+
+**Ideas that came up while building it** (not asked for yet): option runs (the
+QB reads the end), jet sweeps, under-center and I-formation looks, a second
+back, a lead-blocking tight end on more plays, career abilities for backs.
 
 ---
 

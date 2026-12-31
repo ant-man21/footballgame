@@ -55,7 +55,7 @@ export type Bones = number[];
 const B = (hip: number, lean: number, head: number, r: [number, number], l: [number, number], rf: [number, number], lf: [number, number], out: [number, number], wide: number, el: [number, number], roll = 0, twist = 0): Bones =>
   [hip, lean, head, ...r, ...l, ...rf, ...lf, ...out, wide, ...el, roll, twist, 0, 0];
 
-export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe' | 'juke' | 'hurdle' | 'buckle' | 'stumble' | 'back' | 'up';
+export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe' | 'juke' | 'hurdle' | 'buckle' | 'stumble' | 'back' | 'up' | 'give' | 'pocket';
 /** The same legs and lean the other way round (his arms stay: the ball is in one of them). */
 export const otherWay = (b: Bones): Bones => { const q = [...b]; [q[7], q[8], q[9], q[10]] = [b[9], b[10], b[7], b[8]]; q[16] = -b[16]; q[17] = -b[17]; q[18] = -b[19]; q[19] = -b[18]; return q; };
 export const POSES: Record<PoseName, Bones> = {
@@ -85,6 +85,9 @@ export const POSES: Record<PoseName, Bones> = {
   stumble: B(24, 0.8, -0.65, [15, -17], [12, -10], [-13, 2], [9, 0], [17, -17], 4, [0, 0], -0.38, -0.3),
   back: B(8, -1.38, 0.75, [2, 8], [6, 4], [24, 5], [19, 15], [17, -19], 5, [2, 2]),
   up: B(19, 0.95, -0.75, [9, -22], [13, -20], [-15, 0], [6, 0], [6, -7], 3, [3, 3]),
+  // a handoff: the QB puts it in the back's belly; the back's arms make a pocket for it
+  give: B(32, 0.32, -0.15, [19, -13], [18, -15], [-9, 0], [11, 0], [3, -3], 1, [0, 0]),
+  pocket: B(32, 0.3, -0.2, [11, -5], [10, -18], [-9, 0], [9, 0], [-2, 3], 1, [0, 0]),
   toe: B(31, 0.72, -0.75, [23, 14], [23, 14], [-19, 1], [-13, 1], [5, -5], -1, [1, 1]),
   // catches: in front of the chest, over the shoulder on the run (hands out like a basket), above the head; a defender's swat
   grab: B(34, 0.2, -0.1, [15, -4], [15, -4], [-9, 0], [9, 0], [4, -4], 1, [0, 0]),
@@ -93,7 +96,7 @@ export const POSES: Record<PoseName, Bones> = {
   swat: B(36, 0.12, -0.35, [12, 25], [6, -10], [-11, 2], [10, 0], [2, -11], 0, [1, 3]),
 };
 
-export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL' | 'truck' | 'stiffL' | 'stiffR' | 'wrap';
+export type Arms = '' | 'carry' | 'push' | 'hold' | 'cock' | 'ready' | 'grab' | 'over' | 'snatch' | 'swat' | 'onehand' | 'onehandL' | 'truck' | 'stiffL' | 'stiffR' | 'wrap' | 'pocket';
 
 // The stride. The planted foot moves back under him exactly as fast as he moves over the grass, so it
 // never slides; the faster he goes the longer the step, the shorter the foot is down and the higher he kicks.

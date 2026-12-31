@@ -4,6 +4,8 @@
 // and goes to the canvas in one piece, so throwing (when the camera starts to move) costs no more than waiting.
 // Field coordinates: u = yards across (0 = the middle, + = right), d = yards downfield from the
 // line of scrimmage, z = yards off the ground. World pixels (sim.ts) convert with uOf() / dOf().
+import { runPath } from './playbook/plays';
+import { PITCH as TOSSED } from './rungame';
 import { AIR, FAN_DOTS, FAN_SIZES, Fans, HALF, ROWS, SIDE, type Strip, type Theme, letters, paintEnd, paintField, paintSky, rng } from './arena';
 import { type Bones, type Hold, INK, type Look, otherWay, POSES, type PoseName, drawBall, drawBody, effort, handOnPicture, lookOf, running, turnOver, turnTo } from './body';
 import { CX, LOS_Y, TIME_SCALE, YD } from './config';
@@ -106,6 +108,7 @@ export class Stage {
   private shown: Spot | null = null; // where it was last drawn, unless somebody has it
   private had: Actor | null = null; // who caught it, and when
   private caughtAt = -9;
+  private pitched: Spot | null = null; // a toss on its way to the back
   private slip = { u: 0, d: 0, z: 0 }; // how far from his hands it was then: it flies the rest
   private overAt = -9; // when the play ended
   private popped: Sim['beat'] = null; // the last beaten man we've seen go down
@@ -159,7 +162,7 @@ export class Stage {
     this.cam = { ...this.rest };
     this.vel = { u: 0, d: 0, zoom: 0 };
     this.puffs = [];
-    this.who = this.rival = this.stretch = this.had = this.last = this.loose = this.flown = null;
+    this.who = this.rival = this.stretch = this.had = this.last = this.loose = this.flown = this.pitched = null;
     this.grab = 0;
   }
 
@@ -174,7 +177,7 @@ export class Stage {
     } else if (sim.carrier) {
       want.d = Math.max(this.rest.d, dOf(sim.carrier.y) - 5);
       want.u = lerp(this.rest.u, uOf(sim.carrier.x), 0.75);
-      want.zoom = Math.max(this.rest.zoom, 1.03);
+      want.zoom = Math.max(this.rest.zoom, sim.handed ? 1.16 : 1.03); // (a run: closer, the holes are small)
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));
     want.u = clamp(want.u, -12, 12);
@@ -283,6 +286,11 @@ export class Stage {
         const to = sim.ball ? toward(sim.ball.to.x, sim.ball.to.y) : 0;
         return sim.airT < 0.16 ? { pose: 'throw', yaw: to + 0.35, rate: 45 } : sim.airT < 0.7 ? { pose: 'follow', yaw: to + 0.1 } : { pose: 'idle', yaw: to };
       }
+      const h = sim.hand;
+      if (h && sim.t >= 0.2 && sim.t < h.at + (h.fake ? 0.12 : 0)) { // to the back: a handoff, a fake of one, or a pitch
+        const to = toward(h.back.x, h.back.y), near = Math.hypot(h.back.x - p.x, h.back.y - p.y) < 3.2 * YD, toss = h.h.scheme === 'toss';
+        if (h.h.scheme !== 'draw' || near) return { pose: near || toss ? 'give' : 'hold', yaw: clamp(to, -2, 2), ball: toss && !h.fake && sim.t >= TOSSED ? null : 'hold', rate: 24 };
+      }
       const roll = Math.abs(vu) > 2.4, yaw = roll ? Math.sign(vu) * 1.15 : speed > 1.2 && vd < 0 ? 0.9 : 0.4;
       if (sim.t < 0.2 && sim.play.run !== 'sneak') return { pose: 'gun', yaw: 0 }; // the snap is on its way
       if (s.windup) {
@@ -306,6 +314,12 @@ export class Stage {
       return { pose: 'run', arms: 'carry', yaw: going, ball: 'tuck', rate: t < 0.45 ? 15 : 30 };
     }
 
+    const h = sim.hand;
+    if (h && p === h.back && (sim.phase === 'live' || (h.fake && sim.t < h.at + 0.45)) && (h.h.scheme !== 'draw' || sim.t > h.at - 0.4)) { // his arms make a pocket for it; on a fake he folds over nothing
+      if (h.h.scheme === 'toss' && !h.fake) return { pose: 'run', arms: sim.t > h.at - 0.2 ? 'grab' : '', yaw: going, rate: 24 };
+      return { pose: speed > 1 ? 'run' : 'pocket', arms: h.fake && sim.t > h.at ? 'truck' : 'pocket', yaw: speed > 1 ? going : 0, rate: 22 };
+    }
+    if (p === qb && sim.handed && sim.phase === 'run' && speed > 1.2) return { pose: 'run', arms: 'hold', yaw: going, rate: 24 }; // hides his hands: maybe he still has it
     // going up for the ball
     if (sim.phase === 'air' && sim.ball && m) {
       const b = sim.ball, left = (b.dur - b.t) / TIME_SCALE, bat = b.bat ?? null;
@@ -325,7 +339,7 @@ export class Stage {
     if (!off && p.man && sim.t < p.man.jam && sim.phase === 'live') return { pose: 'run', arms: 'push', yaw: toward(p.man.x, p.man.y), rate: 22, stiff: true }; // jamming him at the line
     const mate = p.engaged ?? p.engagedBy ?? p.heldBy ?? (p.blockTarget?.heldBy === p ? p.blockTarget : null);
     if (mate) return { pose: 'run', arms: 'push', yaw: toward(mate.x, mate.y), rate: 22, stiff: true };
-    if (off && (p.job === 'block' || (p.job === 'lead' && speed < 2))) return { pose: speed > 1 ? 'run' : 'block', arms: 'push', yaw: 0 };
+    if (off && (p.job === 'block' || p.job === 'drive' || (p.job === 'lead' && speed < 2))) return { pose: speed > 1 ? 'run' : 'block', arms: 'push', yaw: p.job === 'drive' && speed > 3 ? going : 0 };
 
     const look = sim.carrier ?? (sim.ball && !sim.ball.carrier ? sim.ball.to : qb);
     if (!off && p.job !== 'rush' && sim.phase !== 'run') { // in coverage: backpedal and shuffle while it's slow, turn and run when it isn't
@@ -458,7 +472,7 @@ export class Stage {
       if (this.had !== b.carrier) {
         this.had = b.carrier; this.caughtAt = this.clock;
         if (m && !m.grip) m.grip = { arms: 'grab', side: 0, yaw: m.yaw, jump: false };
-        const h = m && this.hands(m), a = this.last;
+        const h = m && this.hands(m), giver = sim.handed ? this.bodies.get(sim.qb) : undefined, a = sim.handed ? (this.pitched ?? (giver && this.hands(giver))) : this.last; // (a handoff: out of the QB's hands)
         this.slip = h && a ? { u: a.u - h.u, d: a.d - h.d, z: a.z - h.z } : { u: 0, d: 0, z: 0 };
       }
       if (m && this.slipping() > 0) m.ball = null;
@@ -561,6 +575,7 @@ export class Stage {
       const k = this.scale(q.d), X = this.px(q.u, q.d), Y = this.py(q.d), r = (0.12 + q.a * 0.3) * k * q.s;
       for (const [m, n] of [[-1, 0], [0.9, -0.3], [0, -0.9]]) scr.mix(R(X + m * r), R(Y + n * r * 0.7), Math.max(2, R(r)), Math.max(2, R(r * 0.8)), DUST, 0.42 * (1 - q.a));
     }
+    if (s.players) this.marker(s);
     if (s.players && s.aim) this.arcDots(s);
     if (s.party) this.confetti(s); else this.partyAt = -1;
     ctx.putImageData(this.img, 0, 0);
@@ -692,6 +707,7 @@ export class Stage {
       const seen = before ? 0.95 : lerp(0.95, 0.34, ease(sim.t / 1.1)); // they stay, faintly, so you can lead your man
       for (const r of sim.receivers) this.route(r, seen);
       for (const r of sim.receivers) this.ring(uOf(r.x), dOf(r.y), 1.15, 1.15, pack(r.color));
+      if (sim.play.run === 'hand') this.runWay(sim, seen);
     }
     const me = s.onOffense ? null : sim.user;
     if (me) this.ring(uOf(me.x), dOf(me.y), 1.3, 1.3, YELLOW);
@@ -706,6 +722,32 @@ export class Stage {
       for (let i = 2; i < 10; i += s.eyes.hot ? 0.5 : 1) this.spot(u + du * i, d + dd * i, f, 1);
       for (const w of [-1, 1]) for (let k = 0.5; k <= 1.6; k += 0.5) this.spot(u + du * (10 - k) - dd * w * k, d + dd * (10 - k) + du * w * k, f, 1);
     }
+  }
+
+  /** Where the handoff is going, on the grass. */
+  private runWay(sim: Sim, alpha: number): void {
+    const m = sim.mirror ? -1 : 1, rb = sim.offense.find((a) => a.kind === 'rb'), pts = runPath(sim.play).map(([x, d]) => [(sim.ballX + x * m), d]);
+    if (!rb) return;
+    if (sim.phase === 'presnap') this.ring(uOf(rb.x), dOf(rb.y), 1.15, 1.15, ORANGE);
+    let X0 = -99, Y0 = -99;
+    for (let i = 1; i < pts.length; i++) for (let k = 0; k <= 40; k++) {
+      const u = lerp(pts[i - 1][0], pts[i][0], k / 40), d = lerp(pts[i - 1][1], pts[i][1], k / 40), X = this.px(u, d), Y = this.py(d), last = i === pts.length - 1 && k === 40;
+      if (!last && Math.hypot(X - X0, Y - Y0) < 7) continue;
+      const w = last ? 2 : 1;
+      this.scr.mix(R(X) - w - 1, R(Y) - w, w * 2 + 3, w * 2 + 2, EDGE, alpha);
+      this.scr.mix(R(X) - w, R(Y) - w + 1, w * 2 + 1, w * 2, ORANGE, alpha);
+      X0 = X; Y0 = Y;
+    }
+  }
+
+  /** A marker over the man with the ball, so he never gets lost in a pile. */
+  private marker(s: Shot): void {
+    const c = s.sim.phase === 'run' ? s.sim.carrier : null, m = c && this.bodies.get(c);
+    if (!m) return;
+    const X = R(this.px(m.u, m.d)), Y = R(this.py(m.d) - (m.z + MAN * 1.06) * this.scale(m.d) + Math.sin(this.clock * 7) * 1.2), f = s.onOffense ? YELLOW : ORANGE;
+    this.scr.rect(X - 7, Y - 9, 15, 3, EDGE);
+    for (let i = 0; i < 7; i++) this.scr.rect(X - 7 + i, Y - 7 + i, 15 - i * 2, 2, EDGE);
+    for (let i = 0; i < 6; i++) this.scr.rect(X - 5 + i, Y - 8 + i, 11 - i * 2, 1, f);
   }
 
   private spot(u: number, d: number, f: number, r: number): void {
@@ -790,6 +832,11 @@ export class Stage {
     const { sim } = s, bu = sim.ballX;
     if (sim.phase === 'presnap') return this.at(bu, -0.15, 0.2);
     if (sim.phase === 'live' && !sim.ball) {
+      const h = sim.hand, qb = h && this.bodies.get(sim.qb), to = h && this.bodies.get(h.back);
+      if (h && qb && to && !h.fake && h.h.scheme === 'toss' && sim.t >= TOSSED) { // pitched: end over end out to the back
+        const k = clamp((sim.t - TOSSED) / (h.at - TOSSED), 0, 1), a = this.hands(qb), b = this.hands(to);
+        return this.pitched = this.at(lerp(a.u, b.u, k), lerp(a.d, b.d, k), lerp(a.z, b.z, k) + Math.sin(k * Math.PI) * 0.55);
+      }
       if (sim.t >= 0.2 || sim.play.run === 'sneak') return null;
       const k = sim.t / 0.2;
       return this.at(lerp(bu, uOf(sim.qb.x), k), lerp(-0.5, dOf(sim.qb.y) + 0.4, k), 1.4);

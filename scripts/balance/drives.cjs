@@ -37,7 +37,7 @@ const Q = process.argv[3] || '2.5';
       let n = 0; while (g.screen !== 'final' && n < 300000) { g.update(1 / 30); n++; }
       if (cur.plays) close('half'); // the last drive of the game
       res.games++; res.pts += m.score.you + m.score.cpu;
-      for (const s of ['you', 'cpu']) { res.yards += m.stats[s].yards; res.att += m.stats[s].att; res.cmp += m.stats[s].cmp; res.sacks += m.stats[s].sacks; }
+      for (const s of ['you', 'cpu']) { res.yards += m.stats[s].yards + m.stats[s].ryds + m.stats[s].cyds; res.py += m.stats[s].yards; res.runs = (res.runs || 0) + m.stats[s].car + m.stats[s].rush; res.att += m.stats[s].att; res.cmp += m.stats[s].cmp; res.sacks += m.stats[s].sacks; }
     }
     return res;
   }, { N, Q });
@@ -46,6 +46,6 @@ const Q = process.argv[3] || '2.5';
   console.log(`quarters ${Q} min, ${r.games} games: drives/game/team ${(d / r.games / 2).toFixed(1)}  pts/team ${(r.pts / r.games / 2).toFixed(1)}`);
   console.log(`drive ends: TD ${pct(r.td)}  punt ${pct(r.punt)}  INT ${pct(r.int)}  downs ${pct(r.downs)}  half ${pct(r.half)}`);
   console.log(`per drive: plays ${(r.plays / d).toFixed(1)}  yards ${(r.yards / d).toFixed(1)}  secs ${(r.secs / d).toFixed(0)}`);
-  console.log(`per team-game: att ${(r.att / r.games / 2).toFixed(1)}  cmp ${(100 * r.cmp / r.att).toFixed(0)}%  yds ${(r.yards / r.games / 2).toFixed(0)}  sacks ${(r.sacks / r.games / 2).toFixed(1)}`, errs.length ? 'ERR ' + errs[0] : '');
+  console.log(`per team-game: att ${(r.att / r.games / 2).toFixed(1)}  cmp ${(100 * r.cmp / r.att).toFixed(0)}%  passing ${(r.py / r.games / 2).toFixed(0)}  runs ${(r.runs / r.games / 2).toFixed(1)} for ${((r.yards - r.py) / r.games / 2).toFixed(0)}  sacks ${(r.sacks / r.games / 2).toFixed(1)}`, errs.length ? 'ERR ' + errs[0] : '');
   await b.close();
 })();

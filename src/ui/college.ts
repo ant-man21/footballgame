@@ -309,6 +309,7 @@ export class CollegeScreens {
     else {
       drawText(ctx, passLine(l.line), mid, y, { align: 'center' }); y += 9;
       if (rushLine(l.line)) { drawText(ctx, rushLine(l.line), mid, y, { align: 'center', color: C.grey }); y += 9; }
+      if (l.line.car) { drawText(ctx, `YOUR BACKS: ${l.line.car} CAR ${l.line.cyds} YDS${l.line.ctd ? ` ${l.line.ctd} TD` : ''}`, mid, y, { align: 'center', color: C.grey }); y += 9; }
       if (l.grade !== null) { drawText(ctx, `GRADE ${letterGrade(l.grade)}`, mid, y, { align: 'center', scale: 2, color: gradeColor(l.grade) }); y += 15; }
     }
     if (l.battle !== null && this.battleBefore !== null) {

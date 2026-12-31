@@ -117,7 +117,7 @@ const KEYS: Record<string, { text: string; ok: (l: TeamStats) => boolean }> = {
   clean: { text: 'STAY CLEAN: 1 SACK OR LESS', ok: (l) => l.sacks <= 1 },
   eff: { text: 'BE EFFICIENT: 65% COMPLETIONS', ok: (l) => l.att > 0 && l.cmp / l.att >= 0.65 },
   deep: { text: 'ATTACK DOWNFIELD: 8 YDS A THROW', ok: (l) => l.att > 0 && l.yards / l.att >= 8 },
-  finish: { text: 'FINISH DRIVES: 3 TOUCHDOWNS', ok: (l) => l.tds >= 3 },
+  finish: { text: 'FINISH DRIVES: 3 TOUCHDOWNS', ok: (l) => l.tds + (l.rtd ?? 0) + (l.ctd ?? 0) >= 3 },
 };
 export function keysFor(opp: Team, week: number): Key[] {
   const ids = opp.def >= 3 ? ['ball', 'eff'] : opp.def <= -3 ? ['deep', 'finish'] : opp.off >= 3 ? ['finish', 'ball']
@@ -328,7 +328,8 @@ export function dressBox(st: TeamStats, edge: number): TeamStats {
 
 export interface RecLine { name: string; pos: string; rec: number; yds: number; td: number }
 export interface DefLine { name: string; pos: string; tkl: number; sacks: number; int: number }
-export interface TeamLines { rec: RecLine[]; def: DefLine[] }
+export interface RunLine { name: string; pos: string; car: number; yds: number; td: number }
+export interface TeamLines { rec: RecLine[]; def: DefLine[]; run?: RunLine[] } // (run: missing in games from before there was a run game)
 
 const pickW = <T>(xs: T[], w: (x: T) => number): T => {
   let r = Math.random() * xs.reduce((t, x) => t + w(x), 0);
@@ -354,12 +355,19 @@ export function receivingSplit(r: Roster, l: TeamStats): RecLine[] {
   return lines.sort((a, b) => b.yds - a.yds);
 }
 
+/** Your back's day on the ground. */
+export function rushingSplit(r: Roster, l: TeamStats): RunLine[] {
+  const rb = r.players.find((p) => p.slot === 'RB');
+  return rb && l.car ? [{ name: rb.name, pos: rb.pos, car: l.car, yds: l.cyds ?? 0, td: l.ctd ?? 0 }] : [];
+}
+export const runText = (x: RunLine) => `${x.car} CAR ${yds(x.yds)} YDS${x.td ? ` ${x.td} TD` : ''}`;
+
 /** Your defense's day from the other team's line: tackles, sacks and picks. */
 export function defenseSplit(r: Roster, opp: TeamStats): DefLine[] {
   const d = r.players.filter((p) => ['DL', 'LB', 'CB', 'S', 'NB'].includes(p.pos));
   const out = new Map(d.map((p) => [p.name, { name: p.name, pos: p.pos, tkl: 0, sacks: 0, int: 0 }]));
   const f = (v: number, mid: number) => clamp(1 + (v - mid) * 0.03, 0.5, 1.8);
-  const tackles = Math.max(0, opp.cmp - opp.tds) + Math.round(opp.cmp * 0.25);
+  const tackles = Math.max(0, opp.cmp - opp.tds) + Math.round(opp.cmp * 0.25) + Math.max(0, (opp.car ?? 0) + (opp.rush ?? 0) - (opp.ctd ?? 0) - (opp.rtd ?? 0));
   for (let i = 0; i < tackles; i++) out.get(pickW(d, (p) => ((({ LB: 1.3, S: 1, CB: 0.8, NB: 0.7, DL: 0.45 }) as Record<string, number>)[p.pos] ?? 0.5) * f(p.r.tkl, 55)).name)!.tkl++;
   for (let i = 0; i < opp.sacks; i++) { const x = out.get(pickW(d, (p) => (p.pos === 'DL' ? 1 : p.pos === 'LB' ? 0.35 : 0.03) * f(p.r.rsh, 55)).name)!; x.sacks++; x.tkl++; }
   for (let i = 0; i < opp.int; i++) out.get(pickW(d, (p) => (p.pos === 'CB' || p.pos === 'S' ? 1 : p.pos === 'NB' ? 0.8 : p.pos === 'LB' ? 0.25 : 0.02) * f(p.r.cov, 55)).name)!.int++;
@@ -368,13 +376,15 @@ export function defenseSplit(r: Roster, opp: TeamStats): DefLine[] {
 
 /** Season totals from game lines (players matched by name). */
 export function sumLines(games: (TeamLines | undefined)[]): TeamLines {
-  const rec = new Map<string, RecLine>(), def = new Map<string, DefLine>();
+  const rec = new Map<string, RecLine>(), def = new Map<string, DefLine>(), run = new Map<string, RunLine>();
   for (const g of games) {
     if (!g) continue;
     for (const x of g.rec) { const t = rec.get(x.name) ?? { name: x.name, pos: x.pos, rec: 0, yds: 0, td: 0 }; t.rec += x.rec; t.yds += x.yds; t.td += x.td; rec.set(x.name, t); }
+    for (const x of g.run ?? []) { const t = run.get(x.name) ?? { name: x.name, pos: x.pos, car: 0, yds: 0, td: 0 }; t.car += x.car; t.yds += x.yds; t.td += x.td; run.set(x.name, t); }
     for (const x of g.def) { const t = def.get(x.name) ?? { name: x.name, pos: x.pos, tkl: 0, sacks: 0, int: 0 }; t.tkl += x.tkl; t.sacks += x.sacks; t.int += x.int; def.set(x.name, t); }
   }
   return {
+    run: [...run.values()].sort((a, b) => b.yds - a.yds),
     rec: [...rec.values()].sort((a, b) => b.yds - a.yds),
     def: [...def.values()].sort((a, b) => b.tkl + b.sacks * 3 + b.int * 4 - (a.tkl + a.sacks * 3 + a.int * 4)),
   };

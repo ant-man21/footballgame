@@ -396,14 +396,18 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   // 5b. Hashes: a play that ends wide spots the next snap on the hash; strength goes to the field; FLIP mirrors it.
   const hashes = await G(() => {
     const g = window.__game; g.paused = true; const sim = g.sim;
-    g.match.offense = 'you'; g.match.drive.down = 1; g.match.drive.ballOn = 30; g.match.drive.ballX = 0;
-    g.startHuddle(); g.pickPlay(window.__plays.find((x) => x.id === 'flood')); sim.snap();
-    for (let i = 0; i < 30; i++) sim.update(1 / 60);
-    const r = sim.receivers.find((x) => x.id === 'Y');
-    r.x = 90 + 22 * 3.15; // catch it out wide on the right
-    sim.throwTo({ x: r.x, y: r.y }, true); sim.ball.to = { x: r.x, y: r.y }; sim.ball.t = sim.ball.dur; sim.ball.dice = [0.01, 0.9, 0.9, 0.9];
-    g.paused = false;
-    for (let i = 0; i < 3000 && g.screen !== 'banner'; i++) g.update(1 / 60); // the game sees the play end
+    for (let k = 0; k < 12; k++) { // (about one in eight goes all the way, and a score is spotted in the middle: then again)
+      g.paused = true; g.match.tryFor = null; g.match.tryChoice = false; g.match.kickoffBy = null; g.match.drive.isTry = false;
+      g.match.offense = 'you'; g.match.drive.down = 1; g.match.drive.toGo = 10; g.match.drive.ballOn = 30; g.match.drive.ballX = 0;
+      g.startHuddle(); g.pickPlay(window.__plays.find((x) => x.id === 'flood')); sim.snap();
+      for (let i = 0; i < 30; i++) sim.update(1 / 60);
+      const r = sim.receivers.find((x) => x.id === 'Y');
+      r.x = 90 + 22 * 3.15; // catch it out wide on the right
+      sim.throwTo({ x: r.x, y: r.y }, true); sim.ball.to = { x: r.x, y: r.y }; sim.ball.t = sim.ball.dur; sim.ball.dice = [0.01, 0.9, 0.9, 0.9];
+      g.paused = false;
+      for (let i = 0; i < 3000 && g.screen !== 'banner'; i++) g.update(1 / 60); // the game sees the play end
+      if (!sim.touchdown) break;
+    }
     const spot = g.match.offense === 'you' ? g.match.drive.ballX : null;
     g.match.offense = 'you'; g.match.drive.ballX = 6.67; g.startHuddle(); g.pickPlay(window.__plays.find((x) => x.id === 'flood'));
     const toField = g.sim.mirror, call = g.sim.call.id, qbX = Math.round((g.sim.qb.x - 90) / 3.15 * 10) / 10;
@@ -454,6 +458,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const blitz = await G(() => { const g = window.__game; const c = g.menu.layout(g.view).cards[0]; return { x: c.r.x + c.r.w / 2, y: c.r.y + c.r.h / 2, name: c.it.call.name }; });
   await tap(blitz);
   check(await G((n) => window.__game.screen === 'play' && window.__game.sim.call.name === n && window.__game.sim.user.id === 'MIKE', blitz.name), `defense: called ${blitz.name}; you are the MIKE`);
+  await G(() => { const g = window.__game; for (let i = 0; i < 200 && (g.sim.play.run || g.sim.play.hand); i++) g.setupSnap(); }); // (a pass, for this one: on a run the QB reads nobody)
   await page.screenshot({ path: `${OUT}/smoke-defense-presnap.png` });
   await page.waitForFunction(() => window.__game.sim.phase === 'live', null, { timeout: 5000 });
   check(await G(() => !!window.__game.cpuQb), 'defense: the CPU snapped the ball on its own');
@@ -677,6 +682,47 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(gp.isScr && gp.scr, 'SCRAMBLE: a throw aimed straight back tucks it and runs; you steer him');
   check(gp.coach === 0, `the coach: no quick game or screens on 3rd and 15, no deep shots on 3rd and 1 (${gp.coach} bad calls)`);
   check(gp.squat === 1 && gp.focus === 'RB', `the defense reads you: 8 check-downs and they sit on them (squat ${gp.squat}, keying on ${gp.focus})`);
+
+  // 8c2. The run game: handoffs, the same finger steers the back, his own stats, play action, who calls runs
+  const rg = await G(() => {
+    const g = window.__game, P = window.__plays, sim = g.sim, C = window.__cpu, out = { ids: new Set(P.map((p) => p.id)).size === P.length };
+    const set = (id) => { g.autoplay = false; g.match.offense = 'you'; g.match.tryFor = null; g.match.tryChoice = false; g.match.kickoffBy = null; g.history = []; g.runs = []; Object.assign(g.match.drive, { ballOn: 30, ballX: 0, down: 1, toGo: 10 }); g.startHuddle(); g.pickPlay(P.find((p) => p.id === id)); };
+    const spot = { x: g.view.w / 2, y: g.view.h * 0.6 };
+    // every handoff: the back gets it, and a finger that's down from the snap on throws nothing
+    const got = [];
+    for (const p of P.filter((q) => q.run === 'hand')) {
+      set(p.id); g.pointerDown(spot);
+      for (let i = 0; i < 90 && sim.phase === 'live'; i++) g.update(1 / 60);
+      if (sim.carrier?.kind === 'rb' && sim.handed && g.stick && !g.drag) got.push(p.id);
+      g.pointerUp(spot);
+    }
+    out.got = got.length === 6 ? 'all' : got.join(' ');
+    // steering: the same run dragged left and right ends up apart
+    const steer = (side) => { let x = 0; for (let k = 0; k < 12; k++) { set('hb-draw'); g.pointerDown(spot); for (let i = 0; i < 90 && sim.phase === 'live'; i++) g.update(1 / 60); g.pointerMove({ x: spot.x + side * 60, y: spot.y }); for (let i = 0; i < 24 && sim.phase === 'run'; i++) g.update(1 / 60); x += sim.actors.find((a) => a.kind === 'rb').x / 12; g.pointerUp(spot); } return x; };
+    out.apart = steer(1) - steer(-1);
+    // his yards are his, not the QB's
+    set('power'); const st = g.match.stats.you, was = { ...st }, qb = [st.rush, st.ryds, st.att, st.yards].join();
+    sim.snap(); for (let i = 0; i < 900 && g.screen === 'play'; i++) g.update(1 / 60);
+    out.stats = st.car === was.car + 1 && [st.rush, st.ryds, st.att, st.yards].join() === qb && st.plays === was.plays + 1; out.said = g.banner?.headline;
+    // play action: linebackers step up, and an early throw waits for the fake
+    const depth = (id) => { let y = 0, n = 0; for (let k = 0; k < 25; k++) { set(id); sim.snap(); const lb = sim.defense.filter((d) => d.kind === 'lb' && d.job === 'zone'), y0 = lb.map((d) => d.y); for (let i = 0; i < 40; i++) sim.update(1 / 60); lb.forEach((d, i) => { y += (d.y - y0[i]) / 3.15; n++; }); } return y / Math.max(1, n); };
+    sim.forceCall = 'c3'; out.bite = depth('pa-cross') - depth('levels'); sim.forceCall = null;
+    set('pa-cross'); g.snap(); g.drag = { start: spot, cur: { x: spot.x, y: spot.y + 30 } }; g.pointerUp({ x: spot.x, y: spot.y + 30 });
+    const early = sim.phase; for (let i = 0; i < 60 && sim.phase === 'live'; i++) g.update(1 / 60);
+    out.waits = early === 'live' && sim.phase !== 'live' && sim.t >= sim.hand.at;
+    // the coach: about a third runs on 1st and 10, none on 3rd and 15 or in a hurry
+    const share = (d, late, ahead) => { let n = 0; for (let i = 0; i < 600; i++) if (C.callPlay(d, late, ahead).run) n++; return n / 600; };
+    out.first = share({ ballOn: 40, down: 1, toGo: 10 }); out.ahead = share({ ballOn: 40, down: 1, toGo: 10 }, false, true); out.none = share({ ballOn: 40, down: 3, toGo: 15 }) + share({ ballOn: 40, down: 1, toGo: 10 }, true);
+    // the simulated games run too
+    const m = window.__quicksim.simGame({ off: 0, def: 0 }, { off: 0, def: 0 }, 150).stats.you; out.quick = m.car > 2 && m.cyds !== 0;
+    return out;
+  });
+  check(rg.got === 'all' && rg.ids, `handoffs: the back gets the ball on all six runs, and the finger that snapped it steers him (${rg.got})`);
+  check(rg.apart > 6, `...dragging left or right takes him there (${rg.apart.toFixed(1)} px apart)`);
+  check(rg.stats, `...and the yards are the back's, not the QB's (${rg.said})`);
+  check(rg.bite > 0.5 && rg.waits, `play action: linebackers step up (${rg.bite.toFixed(1)} yds closer), and the throw waits for the fake`);
+  check(rg.first > 0.27 && rg.first < 0.5 && rg.ahead > rg.first && rg.none === 0, `the coach runs it: ${Math.round(rg.first * 100)}% on 1st and 10, ${Math.round(rg.ahead * 100)}% protecting a lead, never on 3rd and 15`);
+  check(rg.quick, 'simulated games have a run game');
 
   // 9. Career: create a QB from the title screen, the hub, a backup scenario played on the field (coach calls the
   // plays), the save round-trip, simulated defense, a full season into the playoffs and the next season.
