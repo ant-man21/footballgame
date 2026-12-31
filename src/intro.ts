@@ -48,10 +48,11 @@ export function bandsman(i: number, kit: TeamColor, colors: [string, string]): L
   const fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' });
   return { ...plain(lookOf(`BAND${i}`, 'wr', kit)), hat: 'shako', gloves: '#fbf8ef', horn: i % 3 !== 2, fit: { ...fit, sock: fit.pants } };
 }
-/** One of the cheer squad: every fifth is a guy. */
+/** One of the cheer squad: her hair (a ponytail, long or pigtails), a bow and pom-poms in the school's colours. */
 export function cheerer(i: number, colors: [string, string]): Look {
-  const l = plain(lookOf(`SPIRIT${i * 3}`, 'wr', 'blue')), guy = i % 5 === 3, fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' }), legs = SKIN[l.skin];
-  return { ...l, hat: 'hair', skirt: !guy, poms: i & 1 ? fit.trim : '#fbf8ef', fit: guy ? { ...fit, sock: fit.pants } : { ...fit, pants: legs, sock: legs, shoe: '#fbf8ef' } };
+  const skin = [0, 2, 1, 4, 0, 1, 3, 1, 2, 0][i % 10], fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' }), legs = SKIN[skin];
+  const mane = [['#f6cd5b', '#c25a2c', '#8a4a26'], ['#8a4a26', '#e0a63f'], ['#4a2b20', '#2c1d1c'], ['#241a1f', '#59301f'], ['#1b1519', '#4a2a20']][skin];
+  return { ...plain(lookOf(`SPIRIT${i}`, 'wr', 'blue')), skin, hat: 'hair', skirt: true, hairdo: (['tail', 'down', 'pigs'] as const)[i % 3], mane: mane[(i >> 1) % mane.length], poms: i & 1 ? fit.trim : '#fbf8ef', fit: { ...fit, pants: legs, sock: legs, shoe: '#fbf8ef' } };
 }
 
 interface Bit { x: number; f: number; z: number; vx: number; vf: number; vz: number; life: number; color: number; size: number; fire?: boolean }

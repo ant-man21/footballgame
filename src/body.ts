@@ -18,7 +18,7 @@ export interface Outfit { jersey: string; trim: string; helmet: string; stripe: 
 export interface Look {
   fit: Outfit; num: number | null; skin: number; big: boolean; gloves: string | null; sleeve: number;
   /** Not a player: a cap (the referee, in stripes; a coach), a band hat with a plume, or just hair (the cheer squad). */
-  hat?: 'cap' | 'shako' | 'hair'; stripes?: boolean; horn?: boolean; poms?: string; skirt?: boolean;
+  hat?: 'cap' | 'shako' | 'hair'; stripes?: boolean; horn?: boolean; poms?: string; skirt?: boolean; hairdo?: 'tail' | 'pigs' | 'down'; mane?: string;
 }
 
 const SHOE = '#3b3858';
@@ -335,6 +335,10 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
       const a = (i / 12) * TAU, f = Math.cos(a) * 5.6, s = Math.sin(a), p = at(sf + f, s * (wide * 0.95), su - 2.6), q = at(lo + f, s * (ws + rw - 1), lu - 1);
       if (f * cs - s * 8 * sn < 0.5) fill(p, q, 0.95, 0.85, two('#2a2a3c'));
     }
+    if (look.skirt) { // two stripes in a V across the top, front and back, and the band of the skirt
+      const v = two(contrast(T.trim, T.jersey) > 1.6 ? T.trim : '#fbf8ef'), f = cs < 0 ? 5.4 : -5.4;
+      for (const [u, w] of [[8, 1], [11, 0.75]] as const) for (const q of [-1, 1]) if (Math.abs(cs) > 0.3) fill(at(lerp(sf, hf, 0.4) + f, q * (rs + wide * 0.42), su - u + 3.4), at(lerp(sf, hf, 0.5) + f, 0, su - u - 1), w, w, v);
+    }
     if (look.hat === 'shako') { const p = at(sf + 6, -wide * 0.6, su - 1), q = at(lo + 5.6, ws + 1.5, lu); if (cs < 0.35) fill(p, q, 1.3, 1.3, two('#fbf8ef')); } // the white belt across his coat
   }]);
   // his number lies on the shirt: it turns, leans and narrows with his back (or chest), and his arms go over it
@@ -344,18 +348,36 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
     const up = b[1] * 0.45 + b[2], h = at(sf + 2 + Math.sin(up) * 11, 0, su - 0.2 + Math.cos(up) * 11), hx = h[0], hy = h[1], hs = Math.sin(gaze), hc = Math.cos(gaze), shell = two(T.helmet), r = 8.3;
     const on = (f: number, s: number, u: number): P3 => { const away = f * hc - s * hs; return [hx + f * hs + s * hc, hy - u - away * 0.2, away]; };
     if (look.hat) { // no helmet
-      const c = on(0.4, 0, -0.4), sk = two(SKIN[look.skin]), hair = two(HAIR[look.skin]), front = clamp((0.75 - hc) / 0.6, 0, 1), cap = two(look.hat === 'shako' ? T.helmet : T.stripe), dome = (p: P3, q: P3, r0: number, r1: number, t: Two) => { ink(p, q, r0, r1); fill(p, q, r0, r1, t); };
-      // a high ponytail with a bow, swinging
-      if (look.skirt) { const sw = Math.sin(b[4] * 0.35) * 2, p = on(-5, 0, 6.4), m = on(-10, sw, 4), q = on(-11, sw * 1.6, -8), d = () => { ink(p, m, 3, 3.4); ink(m, q, 3.4, 1.4); fill(m, q, 3.4, 1.4, hair); fill(p, m, 3, 3.4, hair); for (const s of [-1, 1]) { const w = on(-4.6, s * 3.4, 8.2); dome(p, w, 0.9, 2, two(look.poms ?? T.trim)); } }; if (hc < 0.2) d(); else parts.push([-7, d]); }
-      ink(c, c, 7, 7); fill(c, c, 7, 7, hair);
-      if (front > 0) { const f = on(2.6, 0, -1.3), w = 5.7 * lerp(0.6, 1, front); g.cel(f[0], f[1] - 0.4, f[0], f[1] + 0.6, w, w * 0.94, sk[0], sk[1]); }
-      if (hc < 0.35) {
-        for (const s of [2.3, -2.3]) { const q = on(6.6, s, -0.6); if (q[2] < 1.4) g.rect(q[0] - 0.8, q[1] - 1.1, 1.7, 2.3, EYE); }
-        const m = on(6.6, 0, -4.4); if (hc < -0.2) g.rect(m[0] - 1.7, m[1] - 0.4, 3.4, 1, pack(shade(SKIN[look.skin], -0.45)));
+      const c = on(0.4, 0, -0.4), sk = two(SKIN[look.skin]), hair = two(look.mane ?? HAIR[look.skin]), front = clamp((0.75 - hc) / 0.6, 0, 1), cap = two(look.hat === 'shako' ? T.helmet : T.stripe), dome = (p: P3, q: P3, r0: number, r1: number, t: Two) => { ink(p, q, r0, r1); fill(p, q, r0, r1, t); };
+      const girl = !!look.skirt, bow = two(look.poms ?? T.trim), sw = Math.sin(b[4] * 0.35) * 2;
+      if (girl) { // long hair: a ponytail that swings out to the side, two pigtails, or down over her shoulders; and a big bow
+        const strand = (...pts: [P3, number][]) => { for (let i = 1; i < pts.length; i++) ink(pts[i - 1][0], pts[i][0], pts[i - 1][1], pts[i][1]); for (let i = pts.length - 1; i > 0; i--) fill(pts[i - 1][0], pts[i][0], pts[i - 1][1], pts[i][1], hair); };
+        const knot = (f: number, s: number, u: number, r: number) => { const o = on(f, s, u); for (const q of [-1, 1]) dome(o, on(f, s + q * r * 1.7, u + r * 0.7), r * 0.45, r, bow); fill(o, o, r * 0.5, r * 0.5, bow); };
+        const mane = () => {
+          if (look.hairdo === 'pigs') for (const q of [-1, 1]) { strand([on(-1.5, q * 5.6, 2.6), 2.4], [on(-2, q * 9.4 + sw * 0.4, 0.5), 3], [on(-2, q * 9.6 + sw, -7.5), 1.3]); knot(-1, q * 6.4, 3.4, 1.7); }
+          else if (look.hairdo === 'down') { for (const q of [-1, 1]) strand([on(-2, q * 5, 2.4), 2.7], [on(-2.6, q * 7.4 + sw * 0.2, -4.5), 2.5], [on(-3, q * 7.8 + sw * 0.5, -11), 1.5]); if (hc > -0.2) strand([on(-3.5, 0, 0), 4.4], [on(-4, sw * 0.4, -10.5), 3.6]); }
+          else strand([on(-4, 1.5, 6.6), 2.6], [on(-8, 6 + sw * 0.5, 6.4), 3.3], [on(-8.5, 9.5 + sw, 0), 3], [on(-8, 9 + sw * 1.4, -7), 1.2]);
+          if (look.hairdo !== 'pigs') knot(-2, look.hairdo === 'down' ? 0 : 1.2, 8, 2.3);
+        };
+        if (hc < 0.2) mane(); else parts.push([-7, mane]);
       }
-      if (look.hat === 'hair') { // his hair on top, hers parted, with a strand on both sides of her face
-        const l = on(0.4, -3.4, 4.3), r = on(0.4, 3.4, 4.3); fill(l, r, 3.5, 3.5, hair);
-        if (look.skirt) for (const s of [-1, 1]) { const t = on(2, s * 6.2, 2), u = on(2.4, s * 6, -4.4); if (t[2] < 4) fill(t, u, 1.7, 0.9, hair); }
+      // the skull with the hair on it, and the face: his jaw is his own, nothing grows around it
+      const crown = on(-1.2, 0, 1.2), brow = on(2, 0, 0.2), chin = on(2.4, 0, -3.3), wide = lerp(0.55, 1, front), jw = girl ? 3.9 : 4.7, bw = girl ? 5.5 : 5.7;
+      ink(crown, crown, 6.7, 6.7); if (front > 0) ink(brow, chin, bw * wide, jw * wide); else ink(c, c, 6.4, 6.4);
+      fill(crown, crown, 6.7, 6.7, hair); if (front <= 0) fill(c, c, 6.4, 6.4, hair);
+      if (front > 0) g.cel(brow[0], brow[1], chin[0], chin[1], bw * wide, jw * wide, sk[0], sk[1]);
+      if (hc < 0.35) {
+        for (const s of [2.4, -2.4]) {
+          const q = on(6.2, s, -0.9); if (q[2] >= 1.4) continue;
+          g.rect(q[0] - 0.9, q[1] - 1.2, 1.8, 2.5, EYE);
+          if (girl) { const l = on(6.2, s * 1.42, 0.5); g.rect(Math.min(l[0], q[0]) - 0.9, q[1] - 1.7, Math.abs(l[0] - q[0]) + 1.8, 0.9, EYE); const r = on(5.6, s * 1.5, -3.1); if (hc < -0.3) g.rect(r[0] - 0.9, r[1] - 0.5, 1.8, 1, pack(shade(SKIN[look.skin], -0.12))); } // lashes, rosy cheeks
+        }
+        const m = on(6.2, 0, -4.5);
+        if (hc < -0.2) { if (girl) { g.rect(m[0] - 2, m[1] - 0.6, 4, 1.1, pack('#ffffff')); g.rect(m[0] - 1.4, m[1] + 0.5, 2.8, 0.9, pack('#c4485c')); } else g.rect(m[0] - 1.7, m[1] - 0.4, 3.4, 1, pack(shade(SKIN[look.skin], -0.45))); } // a smile
+      }
+      if (look.hat === 'hair' && front > 0) { // over his forehead; hers swept to one side
+        if (girl) { const p = on(3, -2.2, 4.8), l = on(2.4, -5, 2.4), r = on(2.6, 4.6, 3.4); fill(p, r, 2.7, 1.8, hair); fill(p, l, 2.6, 1.5, hair); }
+        else fill(on(1.8, -3.2, 4.6), on(1.8, 3.2, 4.6), 2.9, 2.9, hair);
       }
       if (look.hat === 'cap') { dome(on(-1.6, 0, 4), on(1.6, 0, 4), 5.4, 5.4, cap); dome(on(5.2, 0, 2.4), on(9, 0, 1.6), 1.5, 1.3, cap); }
       if (look.hat === 'shako') {
