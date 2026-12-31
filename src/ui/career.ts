@@ -24,10 +24,10 @@ import type { IntroInfo } from '../intro';
 import { DIFFICULTIES, type Difficulty, QUARTERS, cycle } from '../settings';
 import { type Vec, clamp, lerp } from '../util';
 import type { View } from '../view';
-import { type Rect, accentOn, badge, contrast, badgeWidth, box, button, hit, inkOn, meter, EDGE, screenBg, slab, stars, stepper, tab, wash } from './kit';
+import { type Rect, accentOn, badge, band, contrast, badgeWidth, box, button, hit, inkOn, label, labelY, meter, EDGE, screenBg, slab, stars, stepper, tab, under, wash } from './kit';
 import { BALL, BALL_PAL, BUST_H, BUST_W, CAP_H, CAP_W, CUP, MEDAL, PLAQUE, STATUE, TROPHY_PAL, artW, cap, framedJersey, pixelArt, qbBust, signee } from './art';
 import { shade } from '../sprites';
-import { drawText, textWidth } from '../font';
+import { drawText, textWidth, wrap } from '../font';
 
 type Screen = 'start' | 'create' | 'hub' | 'gameplan' | 'banquet' | 'ceremony' | 'history' | 'record' | 'gameday' | 'result' | 'schedule' | 'standings' | 'stats' | 'summary' | 'recruiting' | 'signing' | 'done';
 
@@ -49,17 +49,6 @@ const DIFF_NOTE: Record<Difficulty, string> = {
 };
 const contrastOk = (col: string) => contrast(col, PAPER) >= 3; // readable on the yearbook / letter paper
 const gradeColor = (g: number) => (g >= 74 ? C.green : g >= 59 ? C.yellow : g >= 45 ? C.white : C.orange);
-
-/** Splits text into lines of at most n characters. */
-function wrap(text: string, n: number): string[] {
-  const out: string[] = [];
-  let cur = '';
-  for (const w of text.split(' ')) {
-    if (cur && (cur + ' ' + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
 
 export class CareerScreens {
   screen: Screen = 'start';
@@ -398,7 +387,8 @@ export class CareerScreens {
 
   // ---------- layouts ----------
 
-  private bottomButton(v: View): Rect { return r(v.w / 2 - 40, v.h - 20, 80, 16); }
+  /** (Sideways the yearbook's left page is full: its button goes under the right one.) */
+  private bottomButton(v: View): Rect { return r((v.landscape && this.screen === 'summary' ? Math.round(v.w * 0.75) - 2 : v.w / 2) - 40, v.h - 20, 80, 16); }
 
   startLayout(v: View) {
     const mid = v.w / 2, y = v.landscape ? 74 : 170;
@@ -416,12 +406,12 @@ export class CareerScreens {
         start: r(rx, v.h - 44, cw, 20), back: r(lx, v.h - 26, 60, 16), lx, rx, cw,
       };
     }
-    const x = 10, cw = v.w - 20;
+    const x = 10, cw = v.w - 20, a = Math.floor(Math.min(v.h - 320, 60) / 5), sy = 92 + a, ay = 130 + 2 * a, dy = 226 + 4 * a; // (a taller phone: more room between the parts)
     return {
       nameY: 44, nameX: v.w / 2, reroll: r(x, 64, cw / 2 - 2, 14), edit: r(x + cw / 2 + 2, 64, cw / 2 - 2, 14),
-      stateY: 94, stateL: r(x, 104, 22, 16), stateR: r(x + cw - 22, 104, 22, 16),
-      archY: 134, archL: r(x, 144, 22, 16), archR: r(x + cw - 22, 144, 22, 16), archX: v.w / 2,
-      diffY: 224, diffL: r(x, 232, 22, 16), diffR: r(x + cw - 22, 232, 22, 16),
+      stateY: sy, stateL: r(x, sy + 10, 22, 16), stateR: r(x + cw - 22, sy + 10, 22, 16),
+      archY: ay, archL: r(x, ay + 10, 22, 16), archR: r(x + cw - 22, ay + 10, 22, 16), archX: v.w / 2,
+      diffY: dy, diffL: r(x, dy + 9, 22, 16), diffR: r(x + cw - 22, dy + 9, 22, 16),
       start: r(x + 10, v.h - 50, cw - 20, 22), back: r(v.w / 2 - 40, v.h - 22, 80, 16), lx: x, rx: x, cw,
     };
   }
@@ -432,21 +422,22 @@ export class CareerScreens {
       return {
         banner: 26, left: { x: 4, w: lw }, strip: 31, card: { y: 46, h: 52 }, you: { y: 102, h: 40 }, ticker: r(4, 146, lw, 11),
         gameDay: r(rx, 31, rw, 28),
-        schedule: r(rx, 64, half, 16), standings: r(rx + half + 4, 64, rw - half - 4, 16),
-        stats: r(rx, 84, half, 16), team: r(rx + half + 4, 84, rw - half - 4, 16),
-        recruiting: r(rx, 104, half, 16), gamePlan: r(rx + half + 4, 104, rw - half - 4, 16),
-        focusY: 127, focusX: rx, focusL: r(rx + 38, 124, 16, 12), focusR: r(rx + rw - 16, 124, 16, 12),
+        schedule: r(rx, 66, half, 16), standings: r(rx + half + 4, 66, rw - half - 4, 16),
+        stats: r(rx, 86, half, 16), team: r(rx + half + 4, 86, rw - half - 4, 16),
+        recruiting: r(rx, 106, half, 16), gamePlan: r(rx + half + 4, 106, rw - half - 4, 16),
+        focusX: rx + 1, focusL: r(rx + 38, 127, 16, 12), focusR: r(rx + rw - 16, 127, 16, 12),
         menu: r(rx, 146, 44, 13),
       };
     }
-    const x = 4, w = v.w - 8, half = Math.floor((w - 4) / 2);
+    // a taller phone gets more room between the rows, and bigger buttons
+    const x = 4, w = v.w - 8, half = Math.floor((w - 4) / 2), more = Math.min(v.h - 320, 60), a = 4 + Math.floor(more / 13), th = 18 + Math.floor(more / 14), gh = 30 + Math.floor(more / 8);
+    const strip = 42 + a, card = strip + 15, you = card + 52 + a, news = you + 40 + a, y0 = news + 14 + a, row = (i: number) => y0 + i * (th + a), py = row(2) + th + a + 1, gy = py + 13 + a;
+    const tile = (i: number, right: boolean) => (right ? r(x + half + 4, row(i), w - half - 4, th) : r(x, row(i), half, th));
     return {
-      banner: 40, left: { x, w }, strip: 46, card: { y: 61, h: 52 }, you: { y: 117, h: 40 }, ticker: r(0, 161, v.w, 11),
-      schedule: r(x, 179, half, 18), standings: r(x + half + 4, 179, w - half - 4, 18),
-      stats: r(x, 201, half, 18), team: r(x + half + 4, 201, w - half - 4, 18),
-      recruiting: r(x, 223, half, 18), gamePlan: r(x + half + 4, 223, w - half - 4, 18),
-      focusY: 249, focusX: x + 4, focusL: r(x + 42, 246, 16, 12), focusR: r(x + w - 16, 246, 16, 12),
-      gameDay: r(x, 263, w, 30), menu: r(x, 300, 44, 14),
+      banner: 40, left: { x, w }, strip, card: { y: card, h: 52 }, you: { y: you, h: 40 }, ticker: r(0, news, v.w, 11),
+      schedule: tile(0, false), standings: tile(0, true), stats: tile(1, false), team: tile(1, true), recruiting: tile(2, false), gamePlan: tile(2, true),
+      focusX: x + 1, focusL: r(x + 42, py, 16, 12), focusR: r(x + w - 16, py, 16, 12),
+      gameDay: r(x, gy, w, gh), menu: r(x, gy + gh + a + 1, 44, 14),
     };
   }
 
@@ -577,8 +568,8 @@ export class CareerScreens {
     const { x, w } = L.left;
     // the banner: your school's colours, your QB, the poll rank and record
     const fg = inkOn(sc.colors[0]), acc = accentOn(sc.colors);
-    ctx.fillStyle = sc.colors[0]; ctx.fillRect(0, -v.top, v.w, L.banner + v.top);
-    ctx.fillStyle = sc.colors[1]; ctx.fillRect(0, L.banner, v.w, 2);
+    band(ctx, v, 0, L.banner, sc.colors[0]);
+    band(ctx, v, L.banner, 2, sc.colors[1]);
     const bs = land ? 1 : 2, bw = BUST_W * bs + 4, bh = BUST_H * bs + 4;
     box(ctx, r(4, (L.banner - bh) / 2, bw, bh), shade(sc.colors[0], -0.45), sc.colors[1]);
     qbBust(ctx, 6, (L.banner - bh) / 2 + 2, sc.colors, bs);
@@ -587,15 +578,15 @@ export class CareerScreens {
     const nameScale = textWidth(sc.name, 2) <= v.w - tx - rankW - 4 ? 2 : 1;
     const state = STATES.find((q) => q.id === s.state)!.name;
     if (land) {
-      drawText(ctx, sc.name, tx, nameScale === 2 ? 4 : 6, { scale: nameScale, color: fg, shadow: fg === C.white ? shade(sc.colors[0], -0.5) : undefined });
+      drawText(ctx, sc.name, tx, nameScale === 2 ? 4 : 6, { scale: nameScale, color: fg, shadow: under(fg, sc.colors[0]) });
       drawText(ctx, `${sc.mascot} - ${state} - ${CLASS_NAMES[s.year]}`, tx, 17, { color: acc });
     } else {
-      drawText(ctx, sc.name, tx, nameScale === 2 ? 6 : 8, { scale: nameScale, color: fg, shadow: fg === C.white ? shade(sc.colors[0], -0.5) : undefined });
+      drawText(ctx, sc.name, tx, nameScale === 2 ? 6 : 8, { scale: nameScale, color: fg, shadow: under(fg, sc.colors[0]) });
       drawText(ctx, sc.mascot, tx, 19, { color: acc });
       drawText(ctx, `${state} - ${CLASS_NAMES[s.year]}`, tx, 29, { color: fg });
     }
-    const rx = v.w - 5;
-    if (rank) drawText(ctx, `NO.${rank}`, rx, land ? 3 : 6, { scale: 2, align: 'right', color: acc, shadow: fg === C.white ? shade(sc.colors[0], -0.5) : undefined });
+    const rx = v.w - 4;
+    if (rank) drawText(ctx, `NO.${rank}`, rx, land ? 4 : 6, { scale: 2, align: 'right', color: acc, shadow: under(acc, sc.colors[0]) });
     drawText(ctx, c.record().text, rx, land ? 17 : 19, { align: 'right', color: fg });
     if (!land) drawText(ctx, `${st.rw}-${st.rl} REG`, rx, 29, { align: 'right', color: fg });
 
@@ -613,8 +604,8 @@ export class CareerScreens {
       const ab = abilityOf(p), got = hasAbility(p);
       drawText(ctx, got ? ab.name : `${ab.name} AT ${RATING_NAMES[ab.key]} ${ab.at}`, x + 8 + textWidth(archName), Y + 12, { color: got ? C.green : C.darkGrey });
     }
-    drawText(ctx, String(qbOvr(p)), x + w - 5, Y + 4, { scale: 2, align: 'right', color: C.yellow });
-    drawText(ctx, 'OVR', x + w - 30, Y + 7, { align: 'right', color: C.grey });
+    drawText(ctx, String(qbOvr(p)), x + w - 4, Y + 4, { scale: 2, align: 'right', color: C.yellow });
+    drawText(ctx, 'OVR', x + w - 23, Y + 4, { align: 'right', color: C.grey }); // (beside his name: the line under it is long)
     stars(ctx, x + 4, Y + 21, s.recruit.stars);
     if (s.recruit.stars < 5) meter(ctx, r(x + 42, Y + 22, 40, 4), toNextStar(s.recruit.score), C.yellow);
     const rk = c.rank();
@@ -629,12 +620,15 @@ export class CareerScreens {
 
     // the buttons
     const rs = s.recruit, nOff = rs.offers.length;
-    const tile = (rr: Rect, label: string, col: string, tag?: { text: string; fill: string; color: string }) => {
-      button(ctx, rr, label, col);
-      if (!tag) return;
-      const tw = textWidth(tag.text) + 6, tr = r(rr.x + rr.w - tw - 2, rr.y - 4, tw, 9);
-      box(ctx, tr, tag.fill, tag.fill === C.navy ? C.yellow : tag.fill);
-      drawText(ctx, tag.text, tr.x + 3, tr.y + 2, { color: tag.color });
+    const tags: (() => void)[] = []; // (drawn last: they stick out over what's above their button)
+    const tile = (rr: Rect, text: string, col: string, tag?: { text: string; fill: string; color: string }) => {
+      button(ctx, rr, text, col);
+      if (tag) tags.push(() => pin(rr, tag));
+    };
+    const pin = (rr: Rect, tag: { text: string; fill: string; color: string }) => {
+      const tw = textWidth(tag.text) + 6, tr = r(rr.x + rr.w - tw + 1, rr.y - (rr.h < 18 ? 6 : 5), tw, 9), plain = tag.fill === C.navy; // (over the corner, clear of the label)
+      box(ctx, tr, tag.fill, plain ? C.yellow : tag.fill);
+      if (plain) drawText(ctx, tag.text, tr.x + tw / 2, tr.y + 4.5 - 7 / 3, { align: 'center', color: tag.color }); else label(ctx, tr, tag.text, tag.color);
     };
     tile(L.schedule, 'SCHEDULE', C.white);
     tile(L.standings, c.isPlayoffs ? 'PLAYOFFS' : 'STANDINGS', C.white, rank ? { text: `NO.${rank}`, fill: C.navy, color: C.yellow } : undefined);
@@ -643,14 +637,15 @@ export class CareerScreens {
     tile(L.recruiting, 'RECRUITING', C.yellow, rs.committed ? { text: college(rs.committed)!.abbr, fill: C.green, color: C.ink }
       : nOff ? { text: String(nOff), fill: C.red, color: C.white } : undefined);
     tile(L.gamePlan, 'GAME PLAN', C.grey);
-    drawText(ctx, 'PRACTICE', L.focusX, L.focusY, { color: C.grey });
+    drawText(ctx, 'PRACTICE', L.focusX, labelY(L.focusL), { color: C.grey });
     stepper(ctx, L.focusL, L.focusR, FOCUSES.find((f) => f.id === s.focus)!.name, C.yellow);
     const g = c.nextGame, gd = L.gameDay;
     slab(ctx, gd, g ? C.green : '#222c56');
-    drawText(ctx, g ? 'GAME DAY' : 'NO GAME', gd.x + gd.w / 2, gd.y + 5, { scale: 2, align: 'center', color: g ? C.ink : C.darkGrey });
-    if (g) drawText(ctx, backup ? `${c.weekName} - ON THE BENCH` : `${c.weekName} - ${g.home === s.schoolId ? 'HOME' : 'AWAY'}`, gd.x + gd.w / 2, gd.y + gd.h - 11, { align: 'center', color: '#123a24' });
+    drawText(ctx, g ? 'GAME DAY' : 'NO GAME', gd.x + gd.w / 2, gd.y + (gd.h - 3) / 2 - (g ? 9 : 5), { scale: 2, align: 'center', color: g ? C.ink : C.darkGrey });
+    if (g) drawText(ctx, backup ? `${c.weekName} - ON THE BENCH` : `${c.weekName} - ${g.home === s.schoolId ? 'HOME' : 'AWAY'}`, gd.x + gd.w / 2, gd.y + (gd.h - 3) / 2 + 4, { align: 'center', color: '#123a24' });
+    tags.forEach((t) => t());
     button(ctx, L.menu, 'MENU', C.darkGrey);
-    drawText(ctx, DIFFICULTIES.find((d) => d.id === c.difficulty)!.name, land ? L.menu.x + L.menu.w + 6 : v.w - 6, L.menu.y + 4, { align: land ? 'left' : 'right', color: c.difficulty === 'allpro' ? C.orange : C.darkGrey });
+    drawText(ctx, DIFFICULTIES.find((d) => d.id === c.difficulty)!.name, land ? L.menu.x + L.menu.w + 6 : v.w - 5, labelY(L.menu), { align: land ? 'left' : 'right', color: c.difficulty === 'allpro' ? C.orange : C.darkGrey });
   }
 
   /** Your season at a glance: W / L for each week, this week lit, then the playoff rounds. */
@@ -660,12 +655,12 @@ export class CareerScreens {
     const reg = mine.filter((g) => !g.round).sort((a, b) => a.week - b.week);
     const rounds = playoffRounds(s.teams);
     const pw = 14, cw = Math.min(14, Math.floor((w - 4 - rounds.length * pw) / reg.length));
-    const cell = (cx: number, cwid: number, label: string, kind: 'W' | 'L' | 'now' | 'next' | 'off') => {
+    const cell = (cx: number, cwid: number, text: string, kind: 'W' | 'L' | 'now' | 'next' | 'off') => {
       const rr = r(cx, y, cwid - 1, 11);
       const [fill, border, col] = kind === 'W' ? [C.green, C.green, '#0f3a22'] : kind === 'L' ? [C.red, C.red, '#4a0f1c']
         : kind === 'now' ? [C.yellow, C.yellow, C.ink] : kind === 'next' ? ['#222c56', '#222c56', C.grey] : ['#1a2247', '#1a2247', '#4a5890'];
       box(ctx, rr, fill, border);
-      drawText(ctx, label, rr.x + rr.w / 2 + 1, y + 3, { align: 'center', color: col });
+      label(ctx, rr, text, col);
     };
     const res = (g: GameRec) => (winnerOf(g) === me ? 'W' : 'L');
     let cx = x;
@@ -715,7 +710,7 @@ export class CareerScreens {
     if (ev) {
       const tw = textWidth(ev.tag) + 8, er = r(mid - tw / 2, by + 19, tw, 9);
       box(ctx, er, C.red, C.red);
-      drawText(ctx, ev.tag, mid, er.y + 2, { align: 'center', color: C.white });
+      label(ctx, er, ev.tag, C.white);
     }
     const ser = rival ? c.rivalSeries() : null;
     drawText(ctx, `${o.name} ${o.mascot}${ser && ser.w + ser.l ? `  -  SERIES ${ser.w}-${ser.l}` : ''}`, mid, rr.y + rr.h - 8, { align: 'center', color: rival ? C.orange : C.white });
@@ -857,7 +852,7 @@ export class CareerScreens {
     wash(ctx, v, '#16121f');
     let y = this.title(ctx, v, 'AWARDS NIGHT');
     const state = STATES.find((q) => q.id === c.s.state)!.name;
-    drawText(ctx, `${state} HIGH SCHOOL FOOTBALL - ${CLASS_NAMES[sl.year]} SEASON`, v.w / 2, y - (land ? 4 : 2), { align: 'center', color: C.grey });
+    drawText(ctx, `${state} ${land ? 'HIGH SCHOOL ' : ''}FOOTBALL - ${CLASS_NAMES[sl.year]} SEASON`, v.w / 2, y - (land ? 4 : 2), { align: 'center', color: C.grey });
     y += land ? 6 : 10;
     const colW = land ? v.w / 2 - 12 : v.w - 16, x = 8, bottom = this.bottomButton(v).y - 4;
     const card = (cx: number, cy: number, title: string, h: { name: string; pos: string; school: string; you: boolean; line?: string }, gold: boolean) => {
@@ -1057,8 +1052,9 @@ export class CareerScreens {
     y += 3;
     drawText(ctx, `${l.us} - ${l.them}${l.ot ? ' OT' : ''}`, mid, y, { align: 'center', scale: 2, color: won ? C.green : C.red });
     const half = textWidth(`${l.us} - ${l.them}${l.ot ? ' OT' : ''}`, 2) / 2 + 6;
-    drawText(ctx, sc.mascot, mid - half, y + 3, { align: 'right', color: C.white });
-    drawText(ctx, o.mascot, mid + half, y + 3, { color: C.grey });
+    const name = (t: { mascot: string; abbr: string }) => (textWidth(t.mascot) < colW / 2 - half ? t.mascot : t.abbr); // (a long one doesn't fit beside the score)
+    drawText(ctx, name(sc), mid - half, y + 3, { align: 'right', color: C.white });
+    drawText(ctx, name(o), mid + half, y + 3, { color: C.grey });
     y += 15;
     if (l.story) { drawText(ctx, l.story, mid, y, { align: 'center', color: C.grey }); y += 9; }
     if (l.kind === 'none') { drawText(ctx, `${l.label}: YOU DID NOT GET IN`, mid, y, { align: 'center', color: C.grey }); y += 10; }
@@ -1172,7 +1168,8 @@ export class CareerScreens {
       y += rowH;
     }
     y += 4;
-    drawText(ctx, `WHITE = REGION GAME  ORANGE = RIVAL (${c.trophy})`, v.w / 2, y, { align: 'center', color: C.darkGrey });
+    const key = ['WHITE = REGION GAME', `ORANGE = RIVAL (${c.trophy})`];
+    if (y < this.bottomButton(v).y - 8) (v.landscape ? [key.join('  ')] : key).forEach((t, i) => drawText(ctx, t, v.w / 2, y + i * 9, { align: 'center', color: C.darkGrey }));
     button(ctx, this.bottomButton(v), 'BACK');
   }
 
@@ -1225,7 +1222,7 @@ export class CareerScreens {
         y += 4;
       }
       const champ = c.champion;
-      if (champ) drawText(ctx, `${c.classLabel} STATE CHAMPION: ${champ.name} ${champ.mascot}`, v.w / 2, land ? v.h - 30 : y + 2, { align: 'center', color: C.green });
+      if (champ) drawText(ctx, `${c.classLabel} STATE CHAMPION: ${champ.name}`, v.w / 2, land ? v.h - 30 : y + 2, { align: 'center', color: C.green });
     }
     button(ctx, this.bottomButton(v), 'BACK');
   }
@@ -1357,7 +1354,8 @@ export class CareerScreens {
     drawText(ctx, `${CLASS_NAMES[s.year]} SEASON`, x, y, { color: C.yellow });
     y += 9;
     const pct = tot.att ? Math.round((100 * tot.cmp) / tot.att) : 0;
-    drawText(ctx, `${line(tot)}  ${pct}%  RTG ${passerRating(tot).toFixed(1)}`, x, y);
+    drawText(ctx, line(tot).replace(/ +/g, ' '), x, y);
+    drawText(ctx, `${pct}% RTG ${passerRating(tot).toFixed(1)}`, x + w, y - 9, { align: 'right' });
     y += 9;
     drawText(ctx, rushLine(tot) ? `RUSHING  ${rushLine(tot, true)}` : 'RUSHING  NONE YET', x, y, { color: rushLine(tot) ? C.white : C.darkGrey });
     y += 9;
@@ -1366,8 +1364,8 @@ export class CareerScreens {
       drawText(ctx, `ABILITY  ${ab.name}`, x, y, { color: got ? C.green : C.grey });
       drawText(ctx, got ? 'UNLOCKED' : `${RATING_NAMES[ab.key]} ${p.r[ab.key]}/${ab.at}`, x + w, y, { align: 'right', color: got ? C.green : C.darkGrey });
       y += 8;
-      drawText(ctx, ab.note, x, y, { color: C.darkGrey });
-      y += 12;
+      for (const t of wrap(ab.note, Math.floor(w / 4))) { drawText(ctx, t, x, y, { color: C.darkGrey }); y += 8; }
+      y += 4;
     }
     drawText(ctx, 'GAME LOG', x, y, { color: C.grey });
     y += 9;
@@ -1403,9 +1401,9 @@ export class CareerScreens {
     wash(ctx, v, PAPER);
     // the cover band
     const hh = land ? 24 : 26;
-    ctx.fillStyle = sc.colors[0]; ctx.fillRect(0, 0, v.w, hh);
-    ctx.fillStyle = sc.colors[1]; ctx.fillRect(0, hh, v.w, 2);
-    drawText(ctx, 'YEARBOOK', v.w / 2, land ? 2 : 4, { scale: 2, align: 'center', color: accentOn(sc.colors), shadow: shade(sc.colors[0], -0.5) });
+    band(ctx, v, 0, hh, sc.colors[0]);
+    band(ctx, v, hh, 2, sc.colors[1]);
+    drawText(ctx, 'YEARBOOK', v.w / 2, land ? 2 : 4, { scale: 2, align: 'center', color: accentOn(sc.colors), shadow: under(accentOn(sc.colors), sc.colors[0]) });
     drawText(ctx, `${sc.name} HIGH - ${CLASS_NAMES[sl.year]} YEAR`, v.w / 2, land ? 15 : 17, { align: 'center', color: inkOn(sc.colors[0]) });
     const colW = land ? v.w / 2 - 12 : v.w - 16, x = 8;
     // the photo
@@ -1427,11 +1425,11 @@ export class CareerScreens {
     const fw = Math.min(colW - 58, 112), fr = r(ix, y + 45, fw, 13);
     box(ctx, fr, sc.colors[1], sc.colors[0]);
     drawText(ctx, sl.finish, fr.x + fr.w / 2, fr.y + 4, { align: 'center', color: inkOn(sc.colors[1]) });
-    y += 68;
+    y += land ? 65 : 68;
     const section = (title: string, sx: number, sy: number) => {
       ctx.fillStyle = PEN; ctx.fillRect(sx, sy, colW, 1);
       drawText(ctx, title, sx + colW / 2, sy + 4, { align: 'center', color: ink });
-      return sy + 13;
+      return sy + (land ? 12 : 13);
     };
     // the season
     y = section('THE SEASON', x, y);
@@ -1512,7 +1510,7 @@ export class CareerScreens {
     else if (allState.length) items.push({ art: MEDAL, top: 'ALL-STATE', sub: label(allState) });
     else if (allRegion.length) items.push({ art: MEDAL, top: 'ALL-REGION', sub: label(allRegion) });
     if (regions.length && items.length < 4) items.push({ art: PLAQUE, top: 'REGION', sub: label(regions) });
-    items.splice(4);
+    items.splice(colW < 160 ? 3 : 4);
     const s1 = cy + (land ? 50 : 62); // the first shelf
     if (items.length) items.forEach((it, i) => {
       const mx = cx + (colW * (i + 0.5)) / items.length;
@@ -1523,7 +1521,7 @@ export class CareerScreens {
     });
     else drawText(ctx, 'ROOM FOR MORE HARDWARE', cx + colW / 2, s1 - 24, { align: 'center', color: C.darkGrey });
     ctx.fillStyle = WOOD; ctx.fillRect(cx, s1, colW, 5); ctx.fillStyle = WOOD_DARK; ctx.fillRect(cx, s1 + 5, colW, 1);
-    drawText(ctx, 'GAME BALLS', cx + 6, s1 + 9, { color: C.grey });
+    drawText(ctx, 'GAME BALLS', cx + 6, s1 + (land ? 7 : 9), { color: C.grey });
     const balls = p.seasons.flatMap((sl) => (sl.balls ?? []).map((b) => ({ ...b, yr: CLASS_SHORT[sl.year] })))
       .sort((a, b) => b.grade - a.grade).slice(0, 4);
     const s2 = s1 + (land ? 50 : 56);
@@ -1538,7 +1536,8 @@ export class CareerScreens {
     const rv = p.seasons.filter((sl) => sl.rival);
     if (rv.length) {
       const w = rv.filter((sl) => sl.rival === 'W').length, rid = rivalOf(s.teams, s.schoolId, s.seed);
-      drawText(ctx, `${rivalTrophy(s.seed)}: ${w}-${rv.length - w} VS ${c.team(rid).name}`, cx + colW / 2, s2 + 9, { align: 'center', color: C.orange });
+      const them = c.team(rid), record = `${rivalTrophy(s.seed)}: ${w}-${rv.length - w} VS `;
+      drawText(ctx, record + (textWidth(record + them.name) < colW - 4 ? them.name : them.abbr), cx + colW / 2, s2 + 9, { align: 'center', color: C.orange });
     }
     // career numbers and the letter of intent (the right column in landscape)
     let x = cx, y = cy + ch + 6;
@@ -1638,8 +1637,8 @@ export class CareerScreens {
     let y = y0;
     stars(ctx, x, y, rs.stars);
     drawText(ctx, `${rs.stars}-STAR QB`, x + 38, y, { color: C.yellow });
-    meter(ctx, r(x + 82, y, 50, 5), toNextStar(rs.score), C.yellow);
-    if (rs.stars < 5) drawText(ctx, `TO ${rs.stars + 1} STARS`, x + 136, y, { color: C.darkGrey });
+    meter(ctx, r(x + 79, y, 50, 5), toNextStar(rs.score), C.yellow);
+    if (rs.stars < 5) drawText(ctx, `TO ${rs.stars + 1} STARS`, x + 133, y, { color: C.darkGrey });
     y += 10;
     const left = MAX_VISITS - rs.visits.length;
     const status = rs.committed ? `COMMITTED: ${college(rs.committed)!.name}` : c.s.year === 0 ? 'OFFERS START IN YOUR JUNIOR YEAR'
@@ -1648,8 +1647,8 @@ export class CareerScreens {
     y += 10;
     const rk = c.rank();
     const rankText = !rk ? 'STARS MOVE WEEKLY: PLAY WELL AND WIN' : rk.national > 999 ? `${SITE_NAME}: UNRANKED QB` : `${SITE_NAME}: NO.${rk.national} QB NATIONALLY, NO.${rk.state} IN ${c.s.state}`;
-    if (!v.landscape) drawText(ctx, rankText, x, y, { color: rk ? C.white : C.darkGrey });
-    else drawText(ctx, rankText, Math.floor(v.w * 0.6) + 2, y0 + 10, { color: rk ? C.white : C.darkGrey });
+    const rx = v.landscape ? Math.floor(v.w * 0.6) + 2 : x, ry = v.landscape ? y0 : y; // (sideways: over the news, in two lines if it's long)
+    wrap(rankText, Math.floor((v.w - rx - 3) / 4)).forEach((t, i) => drawText(ctx, t, rx, ry + i * 8, { color: rk ? C.white : C.darkGrey }));
     const rows = this.recruitRows(v);
     if (!rows.length) drawText(ctx, 'NO COLLEGES WATCHING YET', x, rows.length ? 0 : (v.landscape ? 44 : 70), { color: C.darkGrey });
     for (const { c: col, r: rr } of rows) {
@@ -1700,8 +1699,9 @@ export class CareerScreens {
     const c = this.career!, rs = c.s.recruit;
     let y = this.title(ctx, v, 'SIGNING DAY', C.green);
     const mid = v.w / 2;
-    stars(ctx, mid - 52, y, rs.stars);
-    drawText(ctx, `${rs.stars}-STAR QB - ${rs.offers.length} OFFER${rs.offers.length === 1 ? '' : 'S'}`, mid - 14, y, { color: C.yellow });
+    const head = `${rs.stars}-STAR QB - ${rs.offers.length} OFFER${rs.offers.length === 1 ? '' : 'S'}`, hx = Math.round(mid - (38 + textWidth(head)) / 2); // (the stars and the line, together in the middle)
+    stars(ctx, hx, y, rs.stars);
+    drawText(ctx, head, hx + 38, y, { color: C.yellow });
     y += 11;
     drawText(ctx, rs.offers.length ? 'TAP A SCHOOL TWICE TO SIGN' : 'NO OFFERS. PREFERRED WALK-ON SPOTS:', mid, y, { align: 'center', color: C.grey });
     y += 9;

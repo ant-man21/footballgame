@@ -7,6 +7,7 @@
 // Usage: npm run build && npx vite preview --port 4173 &  then  npm run test:smoke
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), os = require('os');
+const { watch, PHONES, notch } = require('./textcheck.cjs');
 
 const URL = process.env.GAME_URL || 'http://localhost:4173/';
 const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog.json`;
@@ -1024,7 +1025,8 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.screenshot({ path: `${OUT}/smoke-career-state-leaders.png` });
   await G(() => { window.__careerUI.screen = 'summary'; });
   await page.screenshot({ path: `${OUT}/smoke-career-summary.png` });
-  await tap({ x: 90, y: 312 }); // OFF-SEASON
+  const offs = await G(() => window.__careerUI.bottomButton(window.__game.view));
+  await tap({ x: offs.x + offs.w / 2, y: offs.y + offs.h / 2 }); // OFF-SEASON
   const jr = await G(() => { const c = window.__careerUI.career; return { yr: c.s.year, wk: c.s.week, games: c.s.games.filter((g) => g.hs === undefined).length, scr: window.__careerUI.screen }; });
   check(jr.yr === 1 && jr.wk === 1 && jr.games === 160 && jr.scr === 'hub', 'OFF-SEASON: on to the junior year with a new schedule');
   // events: the junior year has scouts, a recruiting site evaluation and TV games
@@ -1180,6 +1182,42 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await G(() => { window.__game.showTitle(); });
 
   // 8. Landscape: turn the phone sideways; same game, not turned.
+  // an iPhone with a notch and a home bar: the menus stay clear of them, text is in the middle of its button and never runs into other text
+  for (const way of ['upright', 'sideways']) {
+    const [width, height, inset] = PHONES[way], np = await (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, hasTouch: true })).newPage();
+    np.on('pageerror', (e) => errors.push(e.message));
+    await np.goto(URL);
+    await np.waitForFunction(() => window.__game);
+    await notch(np, inset);
+    await np.evaluate(watch);
+    const n = await np.evaluate(() => {
+      const g = window.__game, u = window.__careerUI, bad = [], see = (what) => window.__texts().forEach((t) => bad.push(`${what}: ${t}`));
+      see('title'); u.open(); see('start'); const L = u.startLayout(g.view); u.tap({ x: L.fresh.x + 5, y: L.fresh.y + 5 }, g.view); u.arch = 'dual'; see('create');
+      u.create(); u.toHubForTest(); u.career.s.role = 'starter'; see('hub');
+      for (const s of ['schedule', 'recruiting', 'gameplan', 'standings', 'stats']) { u.screen = s; see(s); }
+      u.screen = 'hub'; g.render(document.getElementById('game').getContext('2d'));
+      // where the label is on the button, in canvas pixels: what's left of it and right of it
+      const v = g.view, H = u.hubLayout(v), c = document.getElementById('game').getContext('2d'), off = [];
+      for (const k of ['schedule', 'stats']) {
+        const b = H[k], w = Math.round(b.w * 3) - 12, h = Math.round(b.h * 3) - 18, d = c.getImageData(Math.round((b.x + v.before) * 3) + 6, Math.round((b.y + v.top) * 3) + 6, w, h).data;
+        let x0 = w, x1 = -1; for (let i = 0; i < w * h; i++) if (d[i * 4] > 240 && d[i * 4 + 1] > 230) { x0 = Math.min(x0, i % w); x1 = Math.max(x1, i % w); }
+        off.push(Math.abs(x0 - (w - 1 - x1)));
+      }
+      const at = (x, y) => window.__toPage({ x, y }), a = at(H.left.x, 0), e = at(v.w - 4, H.menu.y + H.menu.h), b = H.schedule;
+      return { bad, off, left: a.x, top: a.y, right: innerWidth - e.x, under: innerHeight - e.y, tap: at(b.x + b.w / 2, b.y + b.h / 2), color: u.career.school.colors[0] };
+    });
+    const bar = () => np.evaluate(() => document.querySelector('meta[name="theme-color"]').content.toLowerCase());
+    const same = await np.waitForFunction((c) => document.querySelector('meta[name="theme-color"]').content.toLowerCase() === c.toLowerCase(), n.color, { timeout: 2000 }).then(() => true, () => false), seen = await bar(); // (the frame loop sets it)
+    await np.touchscreen.tap(n.tap.x, n.tap.y);
+    const hit = await np.waitForFunction(() => window.__careerUI.screen === 'schedule', null, { timeout: 2000 }).then(() => true, () => false);
+    await np.screenshot({ path: `${OUT}/smoke-notch-${way}.png` });
+    check(!n.bad.length, `iPhone ${way}: no text runs off the page or into other text${n.bad.length ? ` (${n.bad.slice(0, 3).join('; ')})` : ''}`);
+    check(n.off.every((d) => d <= 2), `iPhone ${way}: labels are in the middle of their buttons (off by ${n.off.join(', ')} thirds of a pixel)`);
+    check(hit && (way === 'upright' ? n.top <= 8 && n.under >= 34 : n.left >= 47 && n.right >= 16 && n.under >= 12), `iPhone ${way}: the hub is clear of the notch and the home bar (left ${Math.round(n.left)}, right ${Math.round(n.right)}, top ${Math.round(n.top)}, bottom ${Math.round(n.under)}), and a touch lands on its button`);
+    if (way === 'upright') check(same, `...and the bar with the clock has the school's colour (${seen})`);
+    await np.context().close();
+  }
+
   const lctx = await browser.newContext({ ...devices['Pixel 7 landscape'] });
   const lp = await lctx.newPage();
   lp.on('pageerror', (e) => errors.push(e.message));

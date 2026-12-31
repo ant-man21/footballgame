@@ -91,18 +91,21 @@ export function textWidth(text: string, scale = 1): number {
   return text.length * 4 * scale - scale;
 }
 
+/**
+ * align: center and right go by the letters as drawn (the 5x7 ones are a little narrower than their 4 px cells), to a
+ * third of a pixel, so a label sits in the middle of its button.
+ */
 export function drawText(
   ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
   opts: { scale?: number; color?: string; shadow?: string; align?: 'left' | 'center' | 'right' } = {},
 ): void {
   const scale = opts.scale ?? 1;
   const align = opts.align ?? 'left';
-  const w = textWidth(text, scale);
-  let cx = Math.round(align === 'center' ? x - w / 2 : align === 'right' ? x - w : x);
-  const cy = Math.round(y);
   // the 5x7 font when its pixels land on whole canvas pixels (the HD grid), else the 3x5 one
   const a = ctx.getTransform().a, sub = (2 * scale) / 3, dev = a * sub;
-  const fine = dev >= 1 && Math.abs(dev - Math.round(dev)) < 0.01;
+  const fine = dev >= 1 && Math.abs(dev - Math.round(dev)) < 0.01, snap = (n: number) => (fine ? Math.round(n * a) / a : Math.round(n));
+  const w = fine ? (text.length - 1) * 4 * scale + 5 * sub : textWidth(text, scale);
+  const cx = align === 'left' ? Math.round(x) : snap(align === 'center' ? x - w / 2 : x - w), cy = snap(y);
   const pass = (ox: number, oy: number, color: string) => {
     ctx.fillStyle = color;
     let px = cx;
@@ -130,4 +133,15 @@ export function drawText(
   const sh = fine ? sub : scale; // the shadow: one pixel of whichever font
   if (opts.shadow) pass(sh, sh, opts.shadow);
   pass(0, 0, opts.color ?? '#fff1e8');
+}
+
+/** Text in lines of at most n letters, broken between words. */
+export function wrap(text: string, n: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const w of text.split(' ')) {
+    if (cur && (cur + ' ' + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
+  }
+  if (cur) out.push(cur);
+  return out;
 }

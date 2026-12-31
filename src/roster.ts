@@ -55,7 +55,7 @@ export class RosterView {
     for (const t of tabs) tab(ctx, t.r, t.id.toUpperCase(), t.id === this.tab);
 
     const players = this.team.players.filter((p) => OFFENSE_POS.includes(p.pos) === (this.tab === 'offense'));
-    const rowH = v.landscape ? 9 : 11;
+    const rowH = v.landscape ? 9 : 11 + Math.min(4, Math.floor((v.h - 320) / 11));
     const x0 = Math.round(v.w / 2 - 74);
     players.forEach((p, i) => this.row(ctx, p, x0, listY + i * rowH));
     drawText(ctx, 'OVR', x0 + 60, listY - 8, { color: C.darkGrey });

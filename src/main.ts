@@ -8,7 +8,8 @@ import { HD } from './hd';
 import { PLAYS } from './playbook/plays';
 import { CareerScreens } from './ui/career';
 import { watchForUpdates } from './update';
-import { landscapeView, portraitView } from './view';
+import { bar } from './ui/kit';
+import { landscapePage, landscapeView, portraitView } from './view';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -70,13 +71,18 @@ function fit(): void {
   turned = game.sideways && ih > iw && navigator.maxTouchPoints > 0;
   const w = turned ? ih : iw, h = turned ? iw : ih, pad = getComputedStyle(safe), px = (s: string) => parseFloat(s) || 0;
   const inset = turned // the top of the phone is at the left of the picture
-    ? { left: px(pad.paddingTop) / w, right: px(pad.paddingBottom) / w, bottom: px(pad.paddingLeft) / h }
-    : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h };
-  const v = game.sideways || w > h ? landscapeView(w / h, inset) : portraitView(w / h);
-  const all = v.h + v.top + v.below, scale = Math.min(w / v.w, h / all), cw = Math.floor(v.w * scale), ch = Math.floor(all * scale);
+    ? { left: px(pad.paddingTop) / w, right: px(pad.paddingBottom) / w, bottom: px(pad.paddingLeft) / h, top: 0 }
+    : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h, top: px(pad.paddingTop) / h };
+  if (!game.sideways && w > h) { // a menu: an iPhone keeps the same room on both sides, but the notch is only on one; the other just has round corners
+    const way = (window as unknown as { orientation?: number }).orientation ?? window.screen.orientation?.angle ?? 0, round = 16 / w;
+    if (way === 90) inset.right = Math.min(inset.right, round); else if (way === -90 || way === 270) inset.left = Math.min(inset.left, round);
+  }
+  const v = game.sideways ? landscapeView(w / h, inset) : w > h ? landscapePage(w / h, inset) : portraitView(w / h, inset);
+  const all = v.h + v.top + v.below, wide = v.w + v.before + v.after, scale = Math.min(w / wide, h / all);
+  const cover = (size: number, room: number) => (room - size < 5 ? room : Math.floor(size)), cw = cover(wide * scale, w), ch = cover(all * scale, h); // (no dark line along the edge for a pixel or two)
   if (JSON.stringify(v) !== JSON.stringify(game.view)) game.setView(v); // (only a real change lets go of a finger that's down)
-  if (canvas.width !== v.w * HD || canvas.height !== all * HD) {
-    canvas.width = v.w * HD; // HD: a finer pixel grid; everything draws in logical pixels
+  if (canvas.width !== wide * HD || canvas.height !== all * HD) {
+    canvas.width = wide * HD; // HD: a finer pixel grid; everything draws in logical pixels
     canvas.height = all * HD;
   }
   box.style.width = canvas.style.width = `${cw}px`;
@@ -90,7 +96,7 @@ function fit(): void {
   if (field.width !== fw || field.height !== fh) { field.width = fw; field.height = fh; }
   field.style.width = `${(fw * dot) / dpr}px`;
   field.style.height = `${(fh * dot) / dpr}px`;
-  game.stage.size(fw, fh, (dot / dpr) * (v.w / cw));
+  game.stage.size(fw, fh, (dot / dpr) * (wide / cw));
 }
 fit();
 game.onTurn = fit;
@@ -113,12 +119,12 @@ window.visualViewport?.addEventListener('resize', resized);
 function toLogical(e: PointerEvent) {
   const r = canvas.getBoundingClientRect(), v = game.view;
   if (turned) return { x: ((e.clientY - r.top) / r.height) * v.w, y: ((r.right - e.clientX) / r.width) * v.h };
-  return { x: ((e.clientX - r.left) / r.width) * v.w, y: ((e.clientY - r.top) / r.height) * (v.h + v.top + v.below) - v.top };
+  return { x: ((e.clientX - r.left) / r.width) * (v.w + v.before + v.after) - v.before, y: ((e.clientY - r.top) / r.height) * (v.h + v.top + v.below) - v.top };
 }
 /** Tests: where a logical point is on the page. */
 (window as unknown as { __toPage: unknown }).__toPage = (p: { x: number; y: number }) => {
   const r = canvas.getBoundingClientRect(), v = game.view;
-  return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + (p.x / v.w) * r.width, y: r.top + ((p.y + v.top) / (v.h + v.top + v.below)) * r.height };
+  return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + ((p.x + v.before) / (v.w + v.before + v.after)) * r.width, y: r.top + ((p.y + v.top) / (v.h + v.top + v.below)) * r.height };
 };
 
 let activePointer: number | null = null;
@@ -144,6 +150,15 @@ canvas.addEventListener('pointerup', end);
 canvas.addEventListener('pointercancel', end);
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+/** The strip with the clock and the battery is the phone's own, above our screen: it takes the colour the page starts with. */
+const themeColor = document.querySelector('meta[name="theme-color"]')!;
+function statusBar(): void {
+  const c = game.sideways || game.view.landscape ? '#141a35' : bar.color;
+  if (themeColor.getAttribute('content') === c) return;
+  themeColor.setAttribute('content', c);
+  document.documentElement.style.background = document.body.style.background = c;
+}
+
 let last = performance.now();
 function frame(now: number) {
   const gap = now - last, dt = Math.min(0.05, gap / 1000), start = performance.now();
@@ -158,9 +173,10 @@ function frame(now: number) {
   }
   const steps = Math.ceil(dt / 0.018); // (a phone at 30 frames a second takes two steps a frame: the play goes the same as at 60)
   for (let i = 0; i < steps; i++) game.update(dt / steps);
-  ctx.setTransform(HD, 0, 0, HD, 0, game.view.top * HD);
+  ctx.setTransform(HD, 0, 0, HD, game.view.before * HD, game.view.top * HD);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);
+  statusBar();
   const work = performance.now() - start;
   game.log.tick(game, gap, work);
   keepUp(work);

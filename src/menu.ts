@@ -4,7 +4,7 @@
 import { C } from './config';
 import { drawCallArt } from './defart';
 import { CALLS, type Call, DEF_CATEGORIES, callCategory, rushLabel } from './defense/calls';
-import { drawText } from './font';
+import { drawText, textWidth } from './font';
 import { drawPlayArt } from './playart';
 import { FORMATIONS } from './playbook/formations';
 import { CATEGORIES, PLAYS, type Play } from './playbook/plays';
@@ -115,7 +115,7 @@ export class Menu {
   titleLayout(v: View) {
     const land = v.landscape, w = land ? 136 : 144, x = land ? v.left + 12 : Math.round((v.w - w) / 2);
     const big = land ? 24 : 28, small = land ? 18 : 20, gap = land ? 5 : 6;
-    const play = { x, y: land ? 82 : 196, w, h: big };
+    const play = { x, y: land ? 82 : 196 + Math.round((v.h - 320) * 0.6), w, h: big };
     const career = { x, y: play.y + big + gap, w, h: big };
     const half = Math.floor((w - gap) / 2);
     const team = { x, y: career.y + big + gap, w: half, h: small };
@@ -124,7 +124,7 @@ export class Menu {
 
   /** PLAY NOW's level picker: HIGH SCHOOL / COLLEGE (random schools) / PRO (the classic game), BACK. */
   levelLayout(v: View) {
-    const land = v.landscape, t = this.titleLayout(v).play, h = land ? 22 : 26, gap = 5, y0 = land ? 57 : t.y;
+    const land = v.landscape, t = this.titleLayout(v).play, small = land || v.h < 336, h = small ? 22 : 26, gap = 5, y0 = land ? 57 : t.y; // (a small phone: lower buttons)
     const r = (i: number) => ({ x: t.x, y: y0 + i * (h + gap), w: t.w, h });
     const side = { x: t.x, y: y0 + 3 * (h + gap) + 2, w: t.w, h: land ? 15 : 16 }; // both sides of the ball, or offense only
     const back = { x: Math.round(t.x + t.w / 2 - 30), y: side.y + side.h + (land ? 4 : 6), w: 60, h: 14 };
@@ -136,7 +136,7 @@ export class Menu {
     const title = !!this.o.title;
     const list = title ? [QUARTER_ROW, ...SETTING_ROWS] : SETTING_ROWS;
     const top = title ? (v.landscape ? 25 : 50) : v.landscape ? 28 : 60;
-    const rowH = title ? (v.landscape ? 27 : 45) : v.landscape ? 33 : 44;
+    const rowH = title ? (v.landscape ? 27 : 45 + Math.floor((v.h - 320) / 6)) : v.landscape ? 33 : 44;
     const w = Math.min(160, v.w - 16), x = Math.round((v.w - w) / 2);
     const rows = list.map((row, i) => {
       const y = top + i * rowH;
@@ -199,13 +199,15 @@ export class Menu {
     screenBg(ctx, v);
     if (this.showSettings) { this.renderSettings(ctx, v); return; }
     const offense = this.o.kind === 'offense';
-    drawText(ctx, offense ? 'CALL A PLAY' : 'CALL A DEFENSE', v.w / 2, v.landscape ? 2 : 6, { scale: 2, color: offense ? C.yellow : C.red, shadow: C.navy, align: 'center' });
-    if (this.o.subtitle) drawText(ctx, this.o.subtitle, v.w / 2, v.landscape ? 14 : 21, { align: 'center', color: C.grey });
-
-    const intel = v.landscape ? this.o.intel?.() : undefined;
-    intel?.left.forEach((l, i) => drawText(ctx, l.text, v.left + 5, 4 + i * 8, { color: l.color }));
-    // (left of the PAUSE button)
-    intel?.right.forEach((l, i) => drawText(ctx, l.text, v.w - v.right - 53, 4 + i * 8, { align: 'right', color: l.color }));
+    // the corners: what the defense is up to, and the matchup up front (left of the PAUSE button); the title goes between them, on a short screen without the left one
+    const intel = v.landscape ? this.o.intel?.() : undefined, wide = (l: { text: string }[]) => Math.max(0, ...l.map((t) => textWidth(t.text)));
+    const head = offense ? 'CALL A PLAY' : 'CALL A DEFENSE', need = Math.max(textWidth(head, 2), textWidth(this.o.subtitle ?? ''));
+    const x1 = v.w - v.right - 53, b = intel ? x1 - wide(intel.right) - 6 : v.w, a = intel ? v.left + 5 + wide(intel.left) + 6 : 0, tight = b - a < need;
+    const mid = Math.min(Math.max(v.w / 2, (tight ? v.left : a) + need / 2), b - need / 2);
+    drawText(ctx, head, mid, v.landscape ? 2 : 6, { scale: 2, color: offense ? C.yellow : C.red, shadow: C.navy, align: 'center' });
+    if (this.o.subtitle) drawText(ctx, this.o.subtitle, mid, v.landscape ? 13 : 21, { align: 'center', color: C.grey });
+    if (!tight) intel?.left.forEach((l, i) => drawText(ctx, l.text, v.left + 5, 4 + i * 8, { color: l.color }));
+    intel?.right.forEach((l, i) => drawText(ctx, l.text, x1, 4 + i * 8, { align: 'right', color: l.color }));
 
     const { tabs, cards, quick, prev, next, page, pages } = this.layout(v);
     for (const t of tabs) tab(ctx, t.r, t.cat.name, t.cat.id === this.tab);
@@ -247,7 +249,7 @@ export class Menu {
     const L = this.titleLayout(v), mid = L.play.x + L.play.w / 2;
     if (dark === null) screenBg(ctx, v);
     titlePlate(ctx, v, dark ?? 0, v.landscape ? L.play.x + L.play.w + 14 : L.play.y - 30);
-    if (v.landscape) drawLogo(ctx, mid, this.pickLevel ? 6 : 10, this.pickLevel ? 2 : 3); else drawLogo(ctx, mid, 2, 3);
+    if (v.landscape) drawLogo(ctx, mid, this.pickLevel ? 6 : 10, this.pickLevel ? 2 : 3); else drawLogo(ctx, mid, 2 + Math.round((v.h - 320) * 0.6), 3);
     const btn = (r: Rect, label: string, color: string) => button(ctx, r, label, color, color, 2);
     if (this.pickLevel) {
       const P = this.levelLayout(v), only = this.o.settings.defense === 'sim';

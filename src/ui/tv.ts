@@ -26,14 +26,14 @@ export function badge(ctx: Ctx, r: Rect, text: string, colors: [string, string] 
   ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(r.x, r.y, r.w, Math.round(r.h / 2));
   if (c1 !== c0) { ctx.fillStyle = c1; ctx.fillRect(r.x, r.y + r.h - 2, r.w, 2); }
   const s = scale > 1 && textWidth(text, scale) > r.w - 6 ? 1 : scale;
-  drawText(ctx, text, r.x + r.w / 2, r.y + Math.round((r.h - 5 * s) / 2) - (c1 !== c0 ? 1 : 0), { scale: s, align: 'center', color: inkOn(c0) });
+  drawText(ctx, text, r.x + r.w / 2, r.y + (r.h - (c1 !== c0 ? 2 : 0)) / 2 - (7 / 3) * s, { scale: s, align: 'center', color: inkOn(c0) });
 }
 
 export function smallButton(ctx: Ctx, r: Rect, text: string): void {
   ctx.fillStyle = INK; ctx.fillRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
   ctx.fillStyle = BLUE; ctx.fillRect(r.x, r.y, r.w, r.h);
   ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(r.x, r.y, r.w, 1);
-  drawText(ctx, text, r.x + r.w / 2, r.y + Math.floor((r.h - 5) / 2), { align: 'center', color: C.white });
+  drawText(ctx, text, r.x + r.w / 2, r.y + r.h / 2 - 7 / 3, { align: 'center', color: C.white });
 }
 
 /** From one picture to the next: slanted bands in a team's colours. k: 0..1; out = they leave again. */

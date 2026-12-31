@@ -29,7 +29,7 @@ import { type Level, exhibitionSetup } from './exhibition';
 import { type Vec, clamp, dist } from './util';
 import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, trenches } from './ratings';
 import { RosterView } from './roster';
-import { PORTRAIT, type View } from './view';
+import { PORTRAIT, type View, pageView } from './view';
 import { button, inkOn } from './ui/kit';
 
 export type AimMode = 'pull' | 'aim';
@@ -568,8 +568,8 @@ export class Game {
     const avg = last.reduce((s, g) => s + g, 0) / Math.max(1, last.length), who = mine ? 'THEY' : 'WE';
     return {
       left: [
-        { text: !mine && this.defPack !== 'auto' ? `YOUR PICK: ${this.defPack.toUpperCase()}` : level < 0 ? `${who} SUB IN A CORNER` : level > 0 ? `${who} SUB IN A LINEBACKER` : mine ? 'THEIR USUAL DEFENSE' : 'OUR USUAL DEFENSE', color: level && mine ? (level < 0 ? C.green : C.orange) : C.white },
-        { text: last.length < 2 ? (mine ? 'RUN AND SEE WHAT THEY DO' : 'NO RUNS YET') : `LAST ${last.length} RUNS: ${avg.toFixed(1)} A CARRY`, color: C.grey },
+        { text: !mine && this.defPack !== 'auto' ? `YOUR PICK: ${this.defPack.toUpperCase()}` : level < 0 ? `${who} ADD A CORNER` : level > 0 ? `${who} ADD A LINEBACKER` : mine ? 'THEIR USUAL DEFENSE' : 'OUR USUAL DEFENSE', color: level && mine ? (level < 0 ? C.green : C.orange) : C.white },
+        { text: last.length < 2 ? 'NO RUNS YET' : `LAST ${last.length} RUNS: ${avg.toFixed(1)} YDS`, color: C.grey },
       ],
       right: [
         { text: mine ? `YOUR LINE ${e.line} VS ${e.front}` : `YOUR FRONT ${e.front} VS ${e.line}`, color: C.white },
@@ -694,7 +694,7 @@ export class Game {
   pointerDown(p: Vec): void {
     if (this.screen === 'career' && this.careerScreens && !this.rosterView) { this.careerScreens.tap(p, this.view); return; }
     if (this.rosterView) { // the TEAM screen
-      const a = this.rosterView.tap(p, this.view);
+      const a = this.rosterView.tap({ x: p.x - this.view.left, y: p.y }, pageView(this.view));
       if (a === 'new') { this.team = makeRoster('YOU'); saveRoster(this.team); this.rosterView.team = this.team; }
       if (a === 'back') { this.rosterView = null; if (this.rosterFrom === 'pause') this.pauseOpen = true; }
       return;
@@ -1009,7 +1009,11 @@ export class Game {
   // ---------- drawing ----------
 
   render(ctx: CanvasRenderingContext2D): void {
-    if (this.rosterView) { this.rosterView.render(ctx, this.view); return; }
+    if (this.rosterView) { // (in a game the picture is the whole screen: the page goes between the notch and the other side)
+      const v = this.view;
+      ctx.save(); ctx.translate(v.left, 0); this.rosterView.render(ctx, pageView(v)); ctx.restore();
+      return;
+    }
     if (this.screen === 'career' && this.careerScreens) { this.careerScreens.render(ctx, this.view); return; }
     if (this.screen === 'title' && this.menu) {
       this.renderTitle(ctx, this.menu);
@@ -1085,7 +1089,7 @@ export class Game {
       this.title.update(dt);
       this.film((side, field) => this.title!.draw(side, field, v, this.clock));
     }
-    ctx.clearRect(0, -v.top, v.w, v.h + v.top + v.below);
+    ctx.clearRect(-v.before, -v.top, v.w + v.before + v.after, v.h + v.top + v.below);
     menu.render(ctx, v, this.showTitleGame ? this.title?.dark ?? 1 : null);
   }
 

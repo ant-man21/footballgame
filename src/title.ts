@@ -8,6 +8,7 @@ import type { Shot } from './stage';
 import type { Sideline, Zone } from './sideline';
 import type { TeamColor } from './sprites';
 import { HD } from './hd';
+import { bar } from './ui/kit';
 import type { View } from './view';
 
 export interface TitleGame { teams: Teams; kits: { off: TeamColor; def: TeamColor }; theme: Theme; own: Zone; goal: Zone }
@@ -111,12 +112,13 @@ export function drawLogo(ctx: CanvasRenderingContext2D, mid: number, y: number, 
 
 /** The dark plate the buttons are on, with a slanted edge and two stripes: along the left of a wide screen, along the bottom of a tall one. */
 export function titlePlate(ctx: CanvasRenderingContext2D, v: View, dark: number, edge: number): void {
-  const top = -v.top, bottom = v.h + v.below;
-  if (dark > 0) { ctx.fillStyle = `rgba(14,18,42,${dark.toFixed(2)})`; ctx.fillRect(0, top, v.w, bottom - top); }
+  const top = -v.top, bottom = v.h + v.below, x0 = -v.before, W = v.w + v.before + v.after;
+  bar.color = '#0e122a';
+  if (dark > 0) { ctx.fillStyle = `rgba(14,18,42,${dark.toFixed(2)})`; ctx.fillRect(x0, top, W, bottom - top); }
   if (!v.landscape) for (let i = 0; i < 24; i++) { ctx.fillStyle = `rgba(14,18,42,${(0.85 * (1 - i / 24)).toFixed(2)})`; ctx.fillRect(0, top + i * 5, v.w, 5); } // (darker toward the top, behind the name)
   const strip = (from: number, color: string) => {
     ctx.fillStyle = color; ctx.beginPath();
-    if (v.landscape) { ctx.moveTo(0, top); ctx.lineTo(edge + 26 - from, top); ctx.lineTo(edge - 8 - from, bottom); ctx.lineTo(0, bottom); }
+    if (v.landscape) { ctx.moveTo(x0, top); ctx.lineTo(edge + 26 - from, top); ctx.lineTo(edge - 8 - from, bottom); ctx.lineTo(x0, bottom); }
     else { ctx.moveTo(0, edge + 16 + from); ctx.lineTo(v.w, edge + from); ctx.lineTo(v.w, bottom); ctx.lineTo(0, bottom); }
     ctx.fill();
   };
@@ -124,7 +126,7 @@ export function titlePlate(ctx: CanvasRenderingContext2D, v: View, dark: number,
   ctx.fillStyle = 'rgba(255,255,255,0.03)';
   for (let i = 0; i < 4; i++) {
     ctx.beginPath();
-    if (v.landscape) { const x = i * 48 - 20; ctx.moveTo(x + 34, top); ctx.lineTo(x + 54, top); ctx.lineTo(x + 20, bottom); ctx.lineTo(x, bottom); }
+    if (v.landscape) { const x = x0 + i * 48 - 20; ctx.moveTo(x + 34, top); ctx.lineTo(x + 54, top); ctx.lineTo(x + 20, bottom); ctx.lineTo(x, bottom); }
     else { const y = edge + 40 + i * 44; ctx.moveTo(0, y + 16); ctx.lineTo(v.w, y); ctx.lineTo(v.w, y + 20); ctx.lineTo(0, y + 36); }
     ctx.fill();
   }
