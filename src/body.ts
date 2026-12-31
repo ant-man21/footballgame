@@ -3,7 +3,7 @@
 // other. Sizes are in "life size" dots: a player is about 80 tall, and `k` scales him down.
 import { identity } from './hd';
 import { FINE, GLYPHS } from './font';
-import { type Px, type Tone, pack, shade, tone } from './px';
+import { type Px, pack, shade } from './px';
 import { type TeamColor, deltaE } from './sprites';
 import { clamp, lerp } from './util';
 
@@ -16,7 +16,7 @@ export interface Outfit { jersey: string; trim: string; helmet: string; stripe: 
 /** gloves / sleeve: what he wears on his hands and right (1), left (2) or both (3) arms. */
 export interface Look { fit: Outfit; num: number | null; skin: number; big: boolean; gloves: string | null; sleeve: number }
 
-const SHOE = '#33304a';
+const SHOE = '#3b3858';
 const BLUE: Outfit = { jersey: '#2f7fe8', trim: '#ffffff', helmet: '#24408f', stripe: '#ffffff', pants: '#f2f0ea', sock: '#2f7fe8', num: '#ffffff', shoe: SHOE };
 const RED: Outfit = { jersey: '#e2463f', trim: '#ffd98a', helmet: '#8c2230', stripe: '#ffd98a', pants: '#e9e2d6', sock: '#e2463f', num: '#ffffff', shoe: SHOE };
 const fits = new WeakMap<object, Outfit>();
@@ -55,7 +55,7 @@ export type Bones = number[];
 const B = (hip: number, lean: number, head: number, r: [number, number], l: [number, number], rf: [number, number], lf: [number, number], out: [number, number], wide: number, el: [number, number], roll = 0, twist = 0): Bones =>
   [hip, lean, head, ...r, ...l, ...rf, ...lf, ...out, wide, ...el, roll, twist, 0, 0];
 
-export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe' | 'juke' | 'hurdle' | 'buckle' | 'stumble' | 'back' | 'up' | 'give' | 'pocket';
+export type PoseName = 'idle' | 'hips' | 'stance' | 'split' | 'ready' | 'gun' | 'hold' | 'cock' | 'throw' | 'follow' | 'block' | 'leap' | 'dive' | 'cheer' | 'sad' | 'grab' | 'over' | 'snatch' | 'swat' | 'layout' | 'onehand' | 'onehandL' | 'toe' | 'juke' | 'hurdle' | 'buckle' | 'stumble' | 'back' | 'up' | 'give' | 'pocket' | 'point' | 'flex';
 /** The same legs and lean the other way round (his arms stay: the ball is in one of them). */
 export const otherWay = (b: Bones): Bones => { const q = [...b]; [q[7], q[8], q[9], q[10]] = [b[9], b[10], b[7], b[8]]; q[16] = -b[16]; q[17] = -b[17]; q[18] = -b[19]; q[19] = -b[18]; return q; };
 export const POSES: Record<PoseName, Bones> = {
@@ -65,14 +65,17 @@ export const POSES: Record<PoseName, Bones> = {
   split: B(31, 0.42, -0.3, [4, -22], [10, -20], [-12, 0], [11, 0], [10, -10], 3, [3, 3]),
   ready: B(29, 0.42, -0.4, [11, -17], [12, -17], [-3, 0], [5, 0], [10, -10], 5, [3, 3]),
   gun: B(32, 0.25, -0.2, [17, -10], [19, -9], [-9, 0], [10, 0], [4, -4], 0, [0, 0]),
-  hold: B(34, 0.05, 0, [12, -8], [13, -7], [-9, 0], [9, 0], [3, -3], 0, [0, 0]),
-  cock: B(34, -0.2, 0.1, [-16, 15], [22, 7], [-13, 0], [13, 1], [9, -7], 0, [3, 0]),
-  throw: B(35, 0.25, 0, [19, 19], [2, -16], [-13, 2], [13, 0], [7, -9], 0, [2, 3]),
-  follow: B(33, 0.5, -0.3, [15, -18], [-6, -16], [-16, 7], [12, 0], [-3, -9], 0, [0, 3]),
+  hold: B(32.5, 0.1, -0.05, [11, -5], [12, -4], [-9, 0], [10, 0], [3, -3], 1, [0, 0]),
+  cock: B(33, -0.2, 0.1, [-15, 14], [21, 5], [-12, 0], [14, 2], [9, -7], 1, [3, 0], 0, -0.4),
+  throw: B(34, 0.3, -0.05, [21, 17], [0, -14], [-15, 3], [15, 0], [6, -10], 0, [2, 3], -0.12, 0.35),
+  follow: B(31, 0.62, -0.45, [15, -19], [-8, -14], [-13, 11], [10, 0], [-7, -10], 0, [0, 3], -0.1, 0.55),
   block: B(29, 0.38, -0.25, [21, 3], [22, 5], [-14, 0], [9, 0], [6, -6], 3, [0, 0]),
   leap: B(38, -0.02, -0.4, [9, 26], [9, 26], [-13, 14], [4, 5], [4, -4], 0, [1, 1]),
   dive: B(10, 1.42, -1, [26, 5], [26, 8], [-33, 3], [-30, 8], [6, -6], 0, [0, 0]),
   cheer: B(36, -0.1, -0.2, [1, 24], [1, 24], [0, 0], [0, 0], [14, -14], 2, [3, 1]),
+  // up again after a good one: that way! (first down); a flex over the man he stopped
+  point: B(36, 0.02, -0.15, [17, 17], [4, -14], [-7, 0], [8, 0], [8, -9], 2, [0, 3]),
+  flex: B(33, 0.12, -0.15, [6, 6], [6, 6], [-4, 0], [4, 0], [17, -17], 7, [3, 3]),
   sad: B(33, 0.4, 0.4, [3, -25], [8, -24], [-6, 0], [7, 0], [10, -10], 0, [3, 3]),
   // off his feet, all the way out for it; one hand (his right, his left); up on his toes at the edge of the field, leaning out over the line
   layout: B(20, 1.3, -0.85, [28, 7], [28, 9], [-30, 9], [-23, 17], [5, -5], 1, [0, 0]),
@@ -170,13 +173,36 @@ export function handOnPicture(look: Look, b: Bones, k: number, yaw: number, ball
   const [f, s0, u] = ballSpot(b, look.big ? 1 : 0, ball), s = s0 + u * b[16], sn = Math.sin(yaw), cs = Math.cos(yaw);
   return [(f * sn + s * cs) * k, -(u * UP + (f * cs - s * sn) * AWAY) * k];
 }
-const BROWN = tone('#a9542f'), LACE = pack('#fff6e9'), MASK = tone('#dfe3ee', 0.5), EDGE = pack(INK);
-
-function football(g: Px, x: number, y: number): void {
-  g.limb(x - 3.4, y, x + 3.4, y, 2.5, 2.5, BROWN);
-  g.limb(x - 5.4, y, x + 5.4, y, 1.2, 1.2, BROWN);
-  g.rect(x - 1.5, y - 1.5, 3.5, 1, LACE);
+const EDGE = pack(INK), LACE = pack('#fff6e9');
+/** A colour and its shade, for flat cartoon shapes. */
+type Two = readonly [number, number];
+const twos = new Map<string, Two>();
+/** In its own light (0), or on the far side of him (1: a little darker all over). The shade leans to blue, like ink wash. */
+function two(c: string, far = 0): Two {
+  const key = c + far;
+  let v = twos.get(key);
+  if (!v) {
+    const base = far ? shade(c, -0.14) : c, n = parseInt(shade(base, -0.23).slice(1), 16), cool = (x: number, y: number) => Math.round(x * 0.88 + y * 0.12);
+    const r = cool(n >> 16, 0x2c), g = cool((n >> 8) & 255, 0x2a), b = cool(n & 255, 0x6e);
+    twos.set(key, (v = [pack(base), (0xff000000 | (b << 16) | (g << 8) | r) >>> 0]));
+  }
+  return v;
 }
+const LEATHER = two('#a9542f'), CAGE = pack('#e6e9f2'), EYE = pack('#2a2440');
+
+// The numbers on the shirts, drawn like a varsity jersey's: 6 by 10 with strokes two dots wide.
+const BLOCK = [
+  '.####. ###### ##..## ##..## ##..## ##..## ##..## ##..## ###### .####.',
+  '..##.. .###.. ####.. ..##.. ..##.. ..##.. ..##.. ..##.. ###### ######',
+  '.####. ###### ##..## ....## ...### ..###. .###.. ###... ###### ######',
+  '.####. ###### ##..## ....## ..###. ..###. ....## ##..## ###### .####.',
+  '...### ..#### ..#### .##.## .##.## ##..## ###### ###### ....## ....##',
+  '###### ###### ##.... #####. ###### ....## ....## ##..## ###### .####.',
+  '.####. ###### ##..## ##.... #####. ###### ##..## ##..## ###### .####.',
+  '###### ###### ....## ...### ...##. ..###. ..##.. ..##.. .##... .##...',
+  '.####. ###### ##..## ##..## .####. ###### ##..## ##..## ###### .####.',
+  '.####. ###### ##..## ##..## ###### .##### ....## ##..## ###### .####.',
+].map((d) => d.replace(/ /g, ''));
 
 type P3 = [number, number, number]; // on the picture x, y, and how far from us
 
@@ -184,107 +210,140 @@ type P3 = [number, number, number]; // on the picture x, y, and how far from us
  * Paints a number on the back or the chest, whichever we see, the way print sits on a barrel: as he turns it
  * slides round his body and goes out of sight, but a digit you can see is never squeezed out of shape.
  * spot(q): the middle of his body, q of the way from the hips to the shoulders; round: how thick he is there.
+ * It only sticks to the shirt (its two colours), and lies in its shade.
  */
-function number(g: Px, n: number, c: number, k: number, yaw: number, round: number, spot: (q: number) => P3): void {
+function number(g: Px, n: number, ink: Two, shirt: Two, k: number, yaw: number, round: number, spot: (q: number) => P3): void {
   const cs = Math.cos(yaw), R = round * k, off = -Math.sin(yaw) * Math.sign(cs) * R;
   if (Math.abs(cs) < 0.3) return; // side-on: there is nothing to read
-  const lo = spot(0.2), hi = spot(1), x0 = g.zx(lo[0]), y0 = g.zy(lo[1]), x1 = g.zx(hi[0]), y1 = g.zy(hi[1]), tall = y0 - y1;
-  const s = String(n), small = k < 0.72, F = small ? GLYPHS : FINE, W = small ? 3 : 5, H = small ? 5 : 7, w = s.length * (W + 1) - 1;
-  if (tall < H * 0.9) return; // bent over
-  const top = Math.round(y1 + tall * 0.24 + (tall * 0.62 - H) / 2), slide = Math.round(off - w / 2);
+  const lo = spot(0.15), hi = spot(1), x0 = g.zx(lo[0]), y0 = g.zy(lo[1]), x1 = g.zx(hi[0]), y1 = g.zy(hi[1]), tall = y0 - y1, s = String(n);
+  const size = k >= 0.86 ? 2 : k >= 0.56 ? 1 : 0, W = [3, 5, 6][size], H = [5, 7, 10][size], w = s.length * (W + 1) - 1;
+  if (tall < H * 0.95) return; // bent over
+  const top = Math.round(y1 + tall * (cs > 0 ? 0.2 : 0.3) + Math.max(0, tall * 0.56 - H) / 2), slide = Math.round(off - w / 2);
   for (let j = 0; j < H; j++) {
-    const mid = Math.round(lerp(x1, x0, (top + j + 0.5 - y1) / tall) + 0.01);
+    const mid = Math.round(lerp(x1, x0, (top + j + 0.5 - y1) / tall) + 0.01), y = top + j;
+    if (y < 0 || y >= g.h) continue;
     for (let i = 0; i < w; i++) {
-      const at = i % (W + 1), x = slide + i;
-      if (at < W && Math.abs(x + 0.5) < R && F[s[Math.floor(i / (W + 1))]][j * W + at] === '1') g.over(mid + x, top + j, c);
+      const at = i % (W + 1), x = slide + i, ch = s[Math.floor(i / (W + 1))];
+      if (at >= W || Math.abs(x + 0.5) >= R) continue;
+      if (size === 2 ? BLOCK[+ch][j * W + at] !== '#' : (size ? FINE : GLYPHS)[ch][j * W + at] !== '1') continue;
+      const o = y * g.w + mid + x, was = g.d[o];
+      if (was === shirt[0]) g.d[o] = ink[0]; else if (was === shirt[1]) g.d[o] = ink[1];
     }
   }
 }
 
+function football(g: Px, x: number, y: number, e: number): void {
+  if (e) { g.cel(x - 3.2, y, x + 3.2, y, 2.9, 2.9, EDGE, EDGE, e); g.cel(x - 5.6, y, x + 5.6, y, 1.2, 1.2, EDGE, EDGE, e); }
+  g.cel(x - 3.2, y, x + 3.2, y, 2.9, 2.9, LEATHER[0], LEATHER[1]);
+  g.cel(x - 5.6, y, x + 5.6, y, 1.2, 1.2, LEATHER[0], LEATHER[1]);
+  g.rect(x - 2, y - 1.6, 4, 1, LACE);
+}
+
 /**
  * Draws one player into g with his feet at (g.ox, g.oy). yaw 0 = his back to us, a quarter turn = facing
- * right, half a turn = facing us; gaze is the same for his head.
+ * right, half a turn = facing us; gaze is the same for his head. He's drawn like a cartoon: each arm, each leg,
+ * the shirt and the helmet is inked (a line around it) and filled with one colour and one shade.
  */
 export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, gaze: number, ball: Hold): void {
   const T = look.fit, big = look.big ? 1 : 0, sn = Math.sin(yaw), cs = Math.cos(yaw);
-  const X = g.ox, Y = g.oy;
+  const X = g.ox, Y = g.oy, e = k < 0.62 ? 0 : clamp(k * 1.25, 1, 1.7); // the ink line, in dots (small players only get the one around all of him)
   g.clear();
   g.zoom = k;
   /** Forward, to his right, up: where that is on the picture. */
   const at = (f: number, s: number, u: number): P3 => { s += u * b[16]; const away = f * cs - s * sn; return [X + f * sn + s * cs, Y - u * UP - away * AWAY, away]; };
-  const limb = (p: P3, q: P3, r0: number, r1: number, t: Tone) => g.limb(p[0], p[1], q[0], q[1], r0, r1, t);
   const mid = (p: P3, q: P3, t: number): P3 => [lerp(p[0], q[0], t), lerp(p[1], q[1], t), lerp(p[2], q[2], t)];
-  const lit = (c: string, away: number, m = 1) => tone(away > 2.4 ? shade(c, -0.17) : c, m); // the far side is darker
+  const ink = (p: P3, q: P3, r0: number, r1: number) => { if (e) g.cel(p[0], p[1], q[0], q[1], r0, r1, EDGE, EDGE, e); };
+  const fill = (p: P3, q: P3, r0: number, r1: number, t: Two, lit: readonly number[] | null = null) => g.cel(p[0], p[1], q[0], q[1], r0, r1, t[0], t[1], 0, lit);
+  const far = (away: number) => (away > 2.6 ? 1 : 0);
   const parts: [number, () => void][] = [];
-  const hf = -Math.sin(b[1]) * 6, hu = b[0], [sf, su, armZ] = shoulders(b, big), wide = 7.6 + big * 2.6;
+  const hf = -Math.sin(b[1]) * 6, hu = b[0], [sf, su, armZ] = shoulders(b, big), wide = 9 + big * 2.2;
+  const pants = two(T.pants), hip = [at(hf, 3 + big * 1.6, hu + 1), at(hf, -3 - big * 1.6, hu + 1)] as const, seat = 5.4 + big * 1.7;
 
   const leg = (side: number, fwd: number, up: number) => {
-    const hs = side * (3.6 + big * 1.5), fs = side * (4 + big * 2 + b[13]) + b[side > 0 ? 18 : 19];
+    const hs = side * (3.7 + big * 1.6), fs = side * (4 + big * 2 + b[13]) + b[side > 0 ? 18 : 19];
     const [kf, ku, ef, eu] = bend(hf, -hu, hf + fwd, -(2.5 + up), 18, 18, 1);
-    const hip = at(hf, hs, hu), knee = at(kf, lerp(hs, fs, 0.5) + side, -ku), foot = at(ef, fs, -eu);
-    const tip = ef < kf ? clamp((-eu - 4) / 14, 0, 1) * 1.25 : 0, toe = at(ef + 5.5 * Math.cos(tip), fs + side * 0.8, -eu - 0.8 - 5 * Math.sin(tip)); // kicked up behind him the toes hang down
-    const d = (knee[2] + foot[2]) / 2;
+    const top = at(hf, hs, hu), knee = at(kf, lerp(hs, fs, 0.5) + side, -ku), foot = at(ef, fs, -eu);
+    const tip = ef < kf ? clamp((-eu - 4) / 14, 0, 1) * 1.25 : 0, toe = at(ef + 6 * Math.cos(tip), fs + side * 0.8, -eu - 1 - 5.4 * Math.sin(tip)), heel = at(ef - 1.6 * Math.cos(tip), fs, -eu - 0.6 + 1.4 * Math.sin(tip)); // kicked up behind him the toes hang down
+    const d = (knee[2] + foot[2]) / 2, ankle = mid(knee, foot, 0.86), cuff = mid(top, knee, 0.9), r = 5.3 + big * 1.7, rk = 3.9 + big;
     parts.push([d + 40, () => {
-      limb(knee, mid(knee, foot, 0.84), 4 + big, 2.9 + big * 0.6, lit(T.sock, d));
-      limb(foot, toe, 2.9, 2.2, lit(T.shoe, d));
-      limb(hip, knee, 5.6 + big * 1.8, 4.5 + big * 1.1, lit(T.pants, d, 0.8));
+      const f = far(d);
+      ink(knee, ankle, 3.6 + big * 0.9, 2.6 + big * 0.5); ink(heel, toe, 2.7, 2.2); ink(top, knee, r, rk);
+      fill(knee, ankle, 3.6 + big * 0.9, 2.6 + big * 0.5, two(T.sock, f));
+      fill(heel, toe, 2.7, 2.2, two(T.shoe, f));
+      if (e) ink(cuff, knee, rk, rk - 0.6); // the end of the pants
+      fill(top, knee, r, rk, two(T.pants, f));
+      if (side * sn > 0.45 && k > 0.62) { const w = side * r * 0.35, a = mid(top, knee, 0.12), z = mid(top, knee, 0.92); fill([a[0] + w * cs, a[1], 0], [z[0] + w * cs * 0.7, z[1], 0], 1, 0.9, two(T.pants === T.trim ? T.jersey : T.trim, f)); } // a stripe down the side we see
     }]);
   };
   const arm = (side: number, fwd: number, up: number, out: number, way: number) => {
-    const z = armZ, tf = sf + side * wide * Math.sin(b[17]), sh = at(tf, side * wide * Math.cos(b[17]), su - 3);
+    const z = armZ, tf = sf + side * wide * Math.sin(b[17]), sh = at(tf, side * wide * Math.cos(b[17]), su - 3.2);
     const [jf, ju, ef, eu] = bend(tf, -(su - 3), sf + fwd * z, -(su - 3 + up * z), 14 * z, 14 * z, way);
-    const el = at(jf, side * (wide + 3.4) + (out - side * wide) * 0.3, -ju), hand = at(ef, out + side * big * 1.6, -eu);
-    const d = (el[2] + hand[2]) / 2, skin = lit(SKIN[look.skin], d), fore = look.sleeve & (side > 0 ? 1 : 2) ? lit(T.trim, d) : skin, glove = look.gloves ? lit(look.gloves, d) : skin, c0 = mid(sh, el, 0.72), c1 = mid(sh, el, 0.86);
+    const el = at(jf, side * (wide + 3) + (out - side * wide) * 0.3, -ju), hand = at(ef, out + side * big * 1.6, -eu);
+    const d = (el[2] + hand[2]) / 2, cuff = mid(sh, el, 0.62), in0 = mid(sh, el, 0.3), wrist = mid(el, hand, 0.84), r = 4.7 + big * 1.1, rc = 4.1 + big, re = 3.1 + big * 0.9, rh = 2.6 + big * 0.5;
+    const has = !!ball && side > 0 === (ball !== 'left' && ball !== 'tuckL');
     parts.push([d - (up > 8 ? 1 : 0), () => {
-      limb(el, hand, 3 + big * 0.9, 2.4 + big * 0.6, fore);
-      if (ball && side > 0 === (ball !== 'left' && ball !== 'tuckL')) { const q = at(...ballSpot(b, big, ball)); football(g, q[0], q[1]); }
-      g.oval(hand[0], hand[1], 2.9 + big * 0.4, 2.9 + big * 0.4, glove);
-      limb(c0, c1, 3.9 + big, 3.7 + big, tone(T.trim, 0.5));
-      limb(sh, c0, 4.5 + big * 1.2, 3.9 + big, lit(T.jersey, d));
+      const f = far(d), skin = two(SKIN[look.skin], f), fore = look.sleeve & (side > 0 ? 1 : 2) ? two(T.trim, f) : skin, glove = look.gloves ? two(look.gloves, f) : skin;
+      ink(el, wrist, re, rh); ink(hand, hand, 3 + big * 0.4, 3 + big * 0.4); ink(cuff, el, re + 0.5, re); ink(in0, cuff, rc, rc);
+      fill(cuff, el, re + 0.4, re, fore); fill(el, wrist, re, rh, fore);
+      if (has) { const q = at(...ballSpot(b, big, ball)); football(g, q[0], q[1], e); }
+      if (has && e) ink(hand, hand, 2.8, 2.8);
+      fill(hand, hand, 3 + big * 0.4, 3 + big * 0.4, glove);
+      if (e) ink(mid(sh, el, 0.55), cuff, rc - 0.9, rc - 1); // the end of the sleeve
+      fill(sh, cuff, r, rc, two(T.jersey, f));
+      fill(mid(sh, el, 0.53), cuff, rc, rc, two(T.trim === T.jersey ? T.num : T.trim, f));
+      fill(sh, mid(sh, el, 0.46), r, rc + 0.1, two(T.jersey, f));
     }]);
   };
+  if (e) parts.push([90, () => ink(hip[0], hip[1], seat, seat)]);
   leg(1, b[7], b[8]);
   leg(-1, b[9], b[10]);
   arm(1, b[3], b[4], b[11], b[14]);
   arm(-1, b[5], b[6], b[12], b[15]);
 
-  // the body: seat, a shirt that narrows to the waist, shoulders
-  const front = Math.sin(b[1]) * 6 * cs, jer = tone(T.jersey);
+  // the body: the seat of his pants, then one shirt: broad over the pads, narrow at the waist
+  const front = Math.sin(b[1]) * 6 * cs, jer = two(T.jersey);
   parts.push([front, () => {
-    limb(at(hf, 2.6 + big * 1.6, hu), at(hf, -2.6 - big * 1.6, hu), 5.9 + big * 1.6, 5.9 + big * 1.6, tone(T.pants, 0.8));
-    limb(at(lerp(hf, sf, 0.3), 0, lerp(hu, su, 0.3)), at(sf, 0, su - 3), 6.5 + big * 3, 7.6 + big * 2.4, jer);
-    for (const s of [1, -1]) limb(at(lerp(hf, sf, 0.4), s * (1.4 + big), lerp(hu, su, 0.4)), at(sf, s * (wide - 3), su - 4), 5.6 + big * 1.6, 5.6 + big, jer);
-    const tw = (wide - 0.6) * Math.sin(b[17]), tc = (wide - 0.6) * Math.cos(b[17]);
-    limb(at(sf + tw, tc, su - 1.4), at(sf - tw, -tc, su - 1.4), 4.7 + big * 0.8, 4.7 + big * 0.8, jer);
-    limb(at(sf - 4, 0, su - 1.6), at(sf + 4, 0, su - 1.6), 4.8 + big, 4.8 + big, jer);
+    fill(hip[0], hip[1], seat, seat, pants);
+    const tw = wide * Math.sin(b[17]), tc = wide * Math.cos(b[17]), S0 = at(sf + tw, tc, su - 2.6), S1 = at(sf - tw, -tc, su - 2.6), ws = 3 + big * 2.2, lo = lerp(hf, sf, 0.24), lu = lerp(hu, su, 0.24), W0 = at(lo, ws, lu), W1 = at(lo, -ws, lu), N0 = at(sf - 3, 0, su - 0.6), N1 = at(sf + 3, 0, su - 0.6), M = at(lerp(hf, sf, 0.62), 0, lerp(hu, su, 0.62));
+    const rs = 5.6 + big * 0.9, rw = 4.8 + big * 1.3, rm = 6.6 + big * 2.2;
+    const shapes: [P3, P3, number, number][] = [[W0, S0, rw, rs], [W1, S1, rw, rs], [S0, S1, rs, rs], [N0, N1, 4.6 + big, 4.6 + big], [M, at(sf, 0, su - 3), rm, rm + 0.6], [W0, W1, rw, rw]];
+    for (const q of shapes) ink(...q);
+    const half = Math.abs(S0[0] - S1[0]) / 2 + rs, cx = (S0[0] + S1[0]) / 2, cy = (S0[1] + W0[1] + W1[1] + S1[1]) / 4, tall = Math.abs((W0[1] + W1[1]) / 2 - (S0[1] + S1[1]) / 2) / 2 + rs;
+    const lit = [cx - half * 0.42, cy - tall * 0.3, half * 1.16, tall * 1.42]; // the light comes over his left shoulder
+    for (const q of shapes) fill(q[0], q[1], q[2], q[3], jer, lit);
   }]);
   // his number lies on the shirt: it turns, leans and narrows with his back (or chest), and his arms go over it
-  if (look.num !== null && b[1] <= 1.1 && k > 0.3) parts.push([front - 0.01, () => number(g, look.num!, pack(T.num), k, yaw - b[17] * 0.6, 9.5 + big * 3, (q) => at(lerp(hf, sf, q), 0, lerp(hu, su, q)))]);
+  if (look.num !== null && b[1] <= 1.1 && k > 0.3) parts.push([front - 0.01, () => number(g, look.num!, two(T.num), jer, k, yaw - b[17] * 0.6, 11 + big * 2.6, (q) => at(lerp(hf, sf, q), 0, lerp(hu, su, q)))]);
   // the head turns on its own
   parts.push([-6, () => {
-    const up = b[1] * 0.45 + b[2], h = at(sf + 2 + Math.sin(up) * 11, 0, su - 0.5 + Math.cos(up) * 11), hx = h[0], hy = h[1], hs = Math.sin(gaze), hc = Math.cos(gaze);
+    const up = b[1] * 0.45 + b[2], h = at(sf + 2 + Math.sin(up) * 11, 0, su - 0.2 + Math.cos(up) * 11), hx = h[0], hy = h[1], hs = Math.sin(gaze), hc = Math.cos(gaze), shell = two(T.helmet), r = 8.3;
     const on = (f: number, s: number, u: number): P3 => { const away = f * hc - s * hs; return [hx + f * hs + s * hc, hy - u - away * 0.2, away]; };
-    g.oval(hx, hy, 9.2, 9.2, tone(T.helmet));
-    const line = (pts: P3[], seen: (p: P3) => boolean, r: number, t: Tone) => { let was: P3 | null = null; for (const p of pts) { const s = seen(p); if (s && was) limb(was, p, r, r, t); was = s ? p : null; } };
+    const crown = on(0, 0, 0.8), jaw = on(1.6, 0, -2.6); // the shell comes down over his ears and jaw
+    ink(crown, crown, r, r); ink(jaw, jaw, r - 0.9, r - 0.9);
+    const lit = [hx - 2.8, hy - 3, 9.6, 10];
+    fill(jaw, jaw, r - 0.9, r - 0.9, shell, lit); fill(crown, crown, r, r, shell, lit);
+    const line = (pts: P3[], seen: (p: P3) => boolean, w: number, c: number, grow = 0) => { let was: P3 | null = null; for (const p of pts) { const s = seen(p); if (s && was) g.cel(was[0], was[1], p[0], p[1], w, w, c, c, grow); was = s ? p : null; } };
     // the stripe runs over the top, front to back
-    let was: P3 | null = null;
-    const st = tone(T.stripe, 0.4);
-    for (let i = 0; i <= 12; i++) {
-      const a = 0.75 + (i / 12) * 2.6, f = Math.cos(a) * 8.2, u = Math.sin(a) * 8.2, p = on(f, 0, u);
-      const s = u * 0.45 - f * hc > -1.4;
-      if (s && was) limb(was, p, 0.9, 0.9, st);
-      was = s ? p : null;
-    }
+    const arc: P3[] = [];
+    for (let i = 0; i <= 12; i++) { const a = 0.7 + (i / 12) * 2.75; arc.push(on(Math.cos(a) * 7.8, 0, 0.8 + Math.sin(a) * 7.8)); }
+    const stripe = two(T.stripe), over = (p: P3) => (hy - p[1]) * 0.45 - p[2] > -1.2;
+    line(arc, over, 1.25, stripe[0]);
+    if (k > 0.62) { const s = on(-1, 0, 0); g.cel(s[0] - 4.4, hy - 5.2, s[0] - 3.4, hy - 6, 0.9, 0.9, pack(shade(T.helmet, 0.42))); } // the shine
     if (hc >= 0.62) return; // facing away: no face
-    const open = clamp((0.62 - hc) / 0.6, 0, 1), f = on(5.4, 0, -2.2), sk = pack(SKIN[look.skin]);
-    g.oval(f[0], f[1], (hc < -0.4 ? 5.4 : 4.7) * lerp(0.5, 1, open), 5, [sk, sk, sk]);
-    if (open > 0.5) for (const s of [2.7, -2.7]) { const e = on(6.6, s, -0.6); if (e[2] < 1.4) g.rect(e[0] - 1, e[1] - 1.2, 2, 2.6, EDGE); }
-    for (const u of [-5.4, -8.4]) line([-5.6, -2.8, 0, 2.8, 5.6].map((s) => on(9.6 - Math.abs(s) * 0.55, s, u)), (p) => p[2] < 2.5, 0.6, MASK);
-    if (hc > -0.55) limb(on(9.8, 0, 0.6), on(9.6, 0, -7.6), 0.6, 0.6, MASK);
+    const open = clamp((0.62 - hc) / 0.6, 0, 1), f = on(4.6, 0, -4.2), g0 = on(5.6, 0, -4.4), sk = two(SKIN[look.skin]), rw = (hc < -0.4 ? 5.3 : 4.6) * lerp(0.5, 1, open);
+    g.cel(f[0] - rw * 0.2, f[1], f[0], f[1] - 3.4, rw * 0.95, rw * 0.8, EDGE, EDGE, e * 0.5); // the opening of the helmet
+    g.cel(g0[0], g0[1] - 0.2, g0[0], g0[1] - 3.4, rw * 0.86, rw * 0.7, sk[1], sk[1]);
+    g.cel(g0[0], g0[1], g0[0], g0[1] - 1.4, rw * 0.86, rw * 0.8, sk[0], sk[0]);
+    if (open > 0.5) for (const s of [2.4, -2.4]) { const q = on(6.6, s, -0.9); if (q[2] < 1.4) g.rect(q[0] - 0.8, q[1] - 1.1, 1.7, 2.3, EYE); }
+    // the cage: thin bars bowed around his jaw
+    const bar = (u: number, w: number) => [-1, -0.7, -0.35, 0, 0.35, 0.7, 1].map((q) => on(9.2 - q * q * 3.8, q * w, u)), front = (p: P3) => p[2] < 2.4;
+    if (k > 0.62) line(bar(-8.6, 5.4), front, 0.8, EDGE, 0.8);
+    line(bar(-8.4, 5.4), front, 0.62, CAGE); line(bar(-4.9, 6.4), front, 0.62, CAGE);
+    if (Math.abs(hs) > 0.35) for (const q of [-1, 1]) { const m0 = on(5.4, q * 6.4, -4.9), m1 = on(5.4, q * 5.4, -8.4); if (m0[2] < 0) g.cel(m0[0], m0[1], m1[0], m1[1], 0.62, 0.62, CAGE); }
   }]);
   parts.sort((p, q) => q[0] - p[0]);
   for (const p of parts) p[1]();
-  g.outline(EDGE);
+  if (e < 1.2) g.outline(EDGE);
 }
 
 /** The ball in the air: a little football pointing along (dx, dy), r half its length. */
@@ -292,10 +351,10 @@ export function drawBall(g: Px, r: number, angle: number): void {
   const x = g.ox, y = g.oy, dx = Math.cos(angle) * r, dy = -Math.sin(angle) * r;
   g.clear();
   g.zoom = 1;
-  g.limb(x - dx * 0.55, y - dy * 0.55, x + dx * 0.55, y + dy * 0.55, r * 0.6, r * 0.6, BROWN);
-  g.limb(x - dx * 1.1, y - dy * 1.1, x + dx * 1.1, y + dy * 1.1, r * 0.26, r * 0.26, BROWN);
-  g.limb(x - dx * 0.25, y - dy * 0.25, x + dx * 0.25, y + dy * 0.25, 0.5, 0.5, [LACE, LACE, LACE]);
-  g.outline(EDGE);
+  const e = clamp(r * 0.22, 1, 1.7);
+  for (const [q, w] of [[0.55, 0.6], [1.1, 0.26]]) g.cel(x - dx * q, y - dy * q, x + dx * q, y + dy * q, r * w, r * w, EDGE, EDGE, e);
+  for (const [q, w] of [[1.1, 0.26], [0.55, 0.6]]) g.cel(x - dx * q, y - dy * q, x + dx * q, y + dy * q, r * w, r * w, LEATHER[0], LEATHER[1]);
+  g.cel(x - dx * 0.25, y - dy * 0.25, x + dx * 0.25, y + dy * 0.25, Math.max(0.5, r * 0.1), Math.max(0.5, r * 0.1), LACE);
 }
 
 export const turnTo = (a: number, b: number): number => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };

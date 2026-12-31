@@ -80,10 +80,10 @@ const grassOf = (t: Theme): [string, string] => (t.snow ? [shade(AIR[t.light].gr
 
 function turf(box: Box, r: () => number, [a, b]: [string, string], from: number, to: number, snow: boolean): void {
   box(-HALF, from, HALF * 2, to - from, shade(b, -0.1));
-  const n = Math.round((to - from) * 110);
+  const n = Math.round((to - from) * 42);
   for (let i = 0; i < n; i++) {
     const q = r();
-    box(-HALF + r() * HALF * 2, from + r() * (to - from), 0.12 + r() * 0.5, 0.1, q < 0.5 ? shade(b, -0.12) : q < 0.9 ? shade(a, 0.12) : shade(a, snow ? 0.7 : 0.24));
+    box(-HALF + r() * HALF * 2, from + r() * (to - from), 0.2 + r() * 0.45, 0.08, q < 0.55 ? shade(b, -0.07) : q < 0.94 ? shade(a, 0.07) : shade(a, snow ? 0.6 : 0.16));
   }
 }
 
@@ -93,11 +93,11 @@ export function paintField(t: Theme): Strip {
   return strip(0, 100, (box) => {
     box(-HALF, 0, HALF * 2, 100, shade(b, -0.1));
     for (let y = 0; y < 100; y += 5) box(-SIDE, y, SIDE * 2, 5, (y / 5) & 1 ? a : b);
-    for (let i = 0; i < 11500; i++) {
+    for (let i = 0; i < 4200; i++) { // (a few blades here and there: the players have to stand out)
       const q = r();
-      box(-HALF + r() * HALF * 2, r() * 100, 0.12 + r() * 0.5, 0.1, q < 0.5 ? shade(b, -0.12) : q < 0.9 ? shade(a, 0.12) : shade(a, t.snow ? 0.7 : 0.24));
+      box(-HALF + r() * HALF * 2, r() * 100, 0.2 + r() * 0.45, 0.08, q < 0.55 ? shade(b, -0.07) : q < 0.94 ? shade(a, 0.07) : shade(a, t.snow ? 0.6 : 0.16));
     }
-    if (!t.snow) for (let i = 0; i < 110; i++) box(-5 + r() * 10, r() * 100, 0.5 + r() * 0.8, 0.12, '#959f53'); // worn between the hashes
+    if (!t.snow) for (let i = 0; i < 40; i++) box(-5 + r() * 10, r() * 100, 0.4 + r() * 0.6, 0.1, '#7fa350'); // worn between the hashes
     if (t.logo) { // the home team's letters at midfield
       const n = t.logo.length * 6 - 1, d = Math.min(1.5, 27 / n), u = (-n * d) / 2, ink = deltaE(t.home[0], a) > 28 ? t.home[0] : t.home[1];
       paintWord(box, t.logo, u, 50 - 3.5 * d, d, d, WHITE, 0.24);
@@ -115,7 +115,7 @@ export function paintEnd(t: Theme, name: string, color: string, far: boolean): S
   return strip(from, to, (box) => {
     turf(box, r, grassOf(t), from, to, t.snow);
     box(-SIDE, y0, SIDE * 2, 10, color);
-    for (let i = 0; i < 1100; i++) box(-SIDE + r() * SIDE * 2, y0 + r() * 9.8, 0.3, 0.1, t.snow && r() < 0.3 ? '#e8edf2' : shade(color, r() < 0.5 ? 0.12 : -0.14));
+    for (let i = 0; i < 420; i++) box(-SIDE + r() * SIDE * 2, y0 + r() * 9.8, 0.35, 0.09, t.snow && r() < 0.3 ? '#e8edf2' : shade(color, r() < 0.5 ? 0.07 : -0.09));
     const n = name.length * 6 - 1, d = Math.min(1.5, 47 / n), h = clamp(d * 0.9, 0.7, 1.05);
     paintWord(box, name, (-n * d) / 2, y0 + 5 - 3.5 * h, d, h, WHITE);
     for (const u of [-SIDE - 1.2, SIDE]) box(u, y0, 1.2, 10, WHITE);

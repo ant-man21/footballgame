@@ -43,9 +43,13 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    The owner doesn't want the run game overpowered: measure with `runs.cjs`.
 7. Asked next (Dec 31): "How does ratings affect run game. If run is stuffed, how
    does defense adjust": personnel packages (`defense/subs.ts`), SUBS on your own
-   defense, the matchup up front in the huddle, TACKLE FOR LOSS. Same message:
-   "animation and player art. Need more tape to tape style. Cleaner art and
-   designs".
+   defense, the matchup up front in the huddle, TACKLE FOR LOSS.
+8. Same message: "animation and player art. Need more tape to tape style. Cleaner
+   art and designs": twice as many dots in the picture, players redrawn like an
+   inked cartoon (flat colours, one light, block numbers), calmer grass, clean
+   rings and routes; a QB who stands side-on and bounces, a shoulder turn in the
+   throw, a punch when a block hits, heads that look around before the snap,
+   men who get up, signal a first down, or flex over a stop.
 
 **Ideas that came up while building it** (not asked for yet): option runs (the
 QB reads the end), jet sweeps, under-center and I-formation looks, a second
@@ -233,6 +237,6 @@ effects:
 Plays are drawn from the Madden angle with the phone sideways: `src/stage.ts` (camera, animation, drawing), `body.ts` (players), `arena.ts` (stadium), `px.ts`. The simulation did not change. First feedback (Dec 29): it lagged on throws, the ball never hit the ground, catches looked wrong; fixed by drawing the field in memory, flying the ball into the hands, and letting incompletions fall and bounce. Then ("huge progress", "it just needs upgrades and polish"): balls that looked too low were caught and balls that looked catchable went by; fixed (the arc is chest high at the spot, break-ups show the defender's hand, INCOMPLETE says why), and the play log was added so they can send how it plays. Still wanted: better players and animations ("not there but close"), and the sideline-style art for the pregame and halftime. The mock-up it came from, and what the owner liked and turned down, is in `docs/concept/`.
 
 Next, asked for by the owner ("it needs more quality to the animations and the players; it's not there but close"):
-- **Art and animation pass**: more poses and in-between frames (throwing motion, cuts, stiff arms, different tackles, getting up, blocking with footwork, one-handed and diving catches), more detail on the bodies and gear, plays that end with some life (celebrations, helping a man up).
+- **Art and animation pass**: done Dec 31 (see 8 above). Ideas left: more kinds of touchdown celebrations, a man helped up, different body types, sleeves and visors by player.
 - **The old look that is left**: the title, the pregame show and the halftime show still use `hd.ts` / `stadium.ts` / `blimp.ts` seen from above. The owner wants the sideline view (`docs/concept/scene.js`) for these. `hd.ts` can go once they're redrawn.
 - Upright layouts of the huddle, pregame and halftime screens (`v.landscape ? .. : ..`) are never shown now and can be removed with them.

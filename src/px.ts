@@ -43,6 +43,8 @@ export function tone(c: string, k = 1): Tone {
 
 const edge: number[] = []; // (outline() reuses it)
 
+const LEFT = new Float64Array(4096), RIGHT = new Float64Array(4096); // (quad's rows)
+
 export class Px {
   /** Everything is drawn around (ox, oy), zoom times life size. */
   zoom = 1;
@@ -132,6 +134,49 @@ export class Px {
     this.touch(x0, y0, x1, y1);
   }
 
+  /**
+   * A capsule in flat colours, the way a cartoon is inked and filled. Lit by itself (a crescent of shade along the
+   * side away from the light), or, with `lit` (an oval: x, y, half its width and height), as part of a bigger shape
+   * that is in the light inside it. c = its colour, s = its shade; grow makes it fatter (the ink line under it).
+   * Filled a row at a time: there are a few hundred of these in every frame.
+   */
+  cel(ax: number, ay: number, bx: number, by: number, r0: number, r1: number, c: number, s = c, grow = 0, lit: readonly number[] | null = null): void {
+    ax = this.zx(ax); ay = this.zy(ay); bx = this.zx(bx); by = this.zy(by);
+    r0 = Math.max(0.7, r0 * this.zoom + grow); r1 = Math.max(0.7, r1 * this.zoom + grow);
+    // its outline: two circles and the two straight lines that touch both
+    const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy), R = Math.max(r0, r1), d = this.d;
+    let px = ax, py = ay, pm = 0, pe = ay, qx = ax, qy = ay, qm = 0, qe = ay; // (each line: where it starts, its slope, the y it ends at)
+    if (L > Math.abs(r0 - r1) + 0.01) {
+      const ux = dx / L, uy = dy / L, sn = (r0 - r1) / L, cs = Math.sqrt(1 - sn * sn), mx = ux * sn - uy * cs, my = uy * sn + ux * cs, nx = ux * sn + uy * cs, ny = uy * sn - ux * cs;
+      px = ax + mx * r0; py = ay + my * r0; pe = by + my * r1; pm = pe === py ? 0 : (bx + mx * r1 - px) / (pe - py);
+      qx = ax + nx * r0; qy = ay + ny * r0; qe = by + ny * r1; qm = qe === qy ? 0 : (bx + nx * r1 - qx) / (qe - qy);
+    }
+    const y0 = Math.max(0, Math.ceil(Math.min(ay - r0, by - r1))), y1 = Math.min(this.h - 1, Math.floor(Math.max(ay + r0, by + r1))), wide = this.w - 1;
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - R)), x1 = Math.min(wide, Math.ceil(Math.max(ax, bx) + R));
+    if (x1 < x0 || y1 < y0) return;
+    const flat = c === s, off = lit || flat ? 0 : R * 0.42;
+    let lx = 0, ly = 0, lw = 0, lh = 1;
+    if (lit) { lx = this.zx(lit[0]); ly = this.zy(lit[1]); lw = lit[2] * this.zoom; lh = 1 / (lit[3] * this.zoom); }
+    for (let y = y0; y <= y1; y++) {
+      let lo = 1e9, hi = -1e9, a = 1e9, b = -1; // the row, and the part of it that's in the light
+      for (let pass = 0; pass < (off ? 2 : 1); pass++) { // (in the light: the same shape again, moved towards it)
+        const Y = pass ? y + off : y;
+        let v = Y - ay, q = r0 * r0 - v * v, l = 1e9, h = -1e9;
+        if (q >= 0) { q = Math.sqrt(q); l = ax - q; h = ax + q; }
+        v = Y - by; q = r1 * r1 - v * v;
+        if (q >= 0) { q = Math.sqrt(q); if (bx - q < l) l = bx - q; if (bx + q > h) h = bx + q; }
+        if (py < pe ? Y >= py && Y <= pe : Y >= pe && Y <= py) { q = px + (Y - py) * pm; if (q < l) l = q; if (q > h) h = q; }
+        if (qy < qe ? Y >= qy && Y <= qe : Y >= qe && Y <= qy) { q = qx + (Y - qy) * qm; if (q < l) l = q; if (q > h) h = q; }
+        if (pass) { a = Math.ceil(l - off); b = Math.floor(h - off); } else { lo = Math.max(0, Math.ceil(l)); hi = Math.min(wide, Math.floor(h)); }
+      }
+      if (lit) { const v = (y - ly) * lh, q = 1 - v * v; if (q > 0) { const w = lw * Math.sqrt(q); a = Math.ceil(lx - w); b = Math.floor(lx + w); } }
+      const o = y * this.w;
+      if (flat) for (let x = lo; x <= hi; x++) d[o + x] = c;
+      else for (let x = lo; x <= hi; x++) d[o + x] = x >= a && x <= b ? c : s;
+    }
+    this.touch(x0, y0, x1, y1);
+  }
+
   /** A one-dot edge around everything drawn so far. */
   outline(c: number): void {
     const { d, w: stride } = this, add = edge;
@@ -186,21 +231,20 @@ export class Px {
 
   /** Fills a four-sided shape with no dents: x, y of each corner in turn. */
   quad(p: number[], c: number): void {
-    const y0 = Math.max(0, Math.ceil(Math.min(p[1], p[3], p[5], p[7]))), y1 = Math.min(this.h - 1, Math.floor(Math.max(p[1], p[3], p[5], p[7])));
-    const [ax, ay, bx, by, cx, cy, dx, dy] = p;
-    let a = 0, b = 0;
-    const side = (x0: number, m: number, x1: number, n: number, y: number) => {
-      if (m === n ? m !== y : y < Math.min(m, n) || y > Math.max(m, n)) return;
-      const x = m === n ? x1 : x0 + ((x1 - x0) * (y - m)) / (n - m);
-      if (x < a) a = x;
-      if (x > b) b = x;
-      if (m === n) { if (x0 < a) a = x0; if (x0 > b) b = x0; }
-    };
-    for (let y = y0; y <= y1; y++) {
-      a = 1e9; b = -1e9;
-      side(ax, ay, bx, by, y); side(bx, by, cx, cy, y); side(cx, cy, dx, dy, y); side(dx, dy, ax, ay, y);
-      const l = Math.max(0, Math.round(a)), r = Math.min(this.w, Math.round(b) + 1);
-      if (r > l) this.d.fill(c, y * this.w + l, y * this.w + r);
+    const { d, w, h } = this, y0 = Math.max(0, Math.ceil(Math.min(p[1], p[3], p[5], p[7]))), y1 = Math.min(h - 1, Math.floor(Math.max(p[1], p[3], p[5], p[7])));
+    if (y1 < y0) return;
+    const n = y1 - y0 + 1;
+    LEFT.fill(1e9, 0, n); RIGHT.fill(-1e9, 0, n);
+    for (let e = 0; e < 8; e += 2) { // each side marks how far left and right the rows reach
+      let ax = p[e], ay = p[e + 1], bx = p[(e + 2) & 7], by = p[(e + 3) & 7];
+      if (ay > by) { let t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+      if (ay === by) { const i = ay - y0; if (i >= 0 && i < n && i === Math.floor(i)) { LEFT[i] = Math.min(LEFT[i], ax, bx); RIGHT[i] = Math.max(RIGHT[i], ax, bx); } continue; }
+      const m = (bx - ax) / (by - ay), a = Math.max(y0, Math.ceil(ay)), b = Math.min(y1, Math.floor(by));
+      for (let y = a, x = ax + (a - ay) * m; y <= b; y++, x += m) { const i = y - y0; if (x < LEFT[i]) LEFT[i] = x; if (x > RIGHT[i]) RIGHT[i] = x; }
+    }
+    for (let i = 0, o = y0 * w; i < n; i++, o += w) {
+      const l = Math.max(0, Math.round(LEFT[i])), r = Math.min(w, Math.round(RIGHT[i]) + 1);
+      if (r - l > 24) d.fill(c, o + l, o + r); else for (let x = l; x < r; x++) d[o + x] = c;
     }
   }
 }

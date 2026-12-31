@@ -114,7 +114,7 @@ export class PlayLog {
     const f = document.getElementById('field') as HTMLCanvasElement | null, rows = this.data.rows.slice(-COPY);
     return JSON.stringify({
       game: 'footballgame plays', v: 1, build: __BUILD__, copied: new Date().toISOString(), settings: g.settings,
-      screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, field: f && `${f.width}x${f.height}`, device: navigator.userAgent },
+      screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, field: f && `${f.width}x${f.height}${g.stage.sparing ? ' sparing' : ''}`, device: navigator.userAgent },
       fields: FIELDS, rows: rows.map((r) => FIELDS.map((k) => r[k] ?? null)),
       tapes: this.data.tapes.filter((t) => rows.some((r) => r.n === t.n)),
     });

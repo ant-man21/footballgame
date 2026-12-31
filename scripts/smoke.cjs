@@ -715,9 +715,11 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     // blocks move people: a man who is double-teamed goes back further than one who isn't, and the guard who pulls hits somebody
     const push = { two: 0, one: 0, n2: 0, n1: 0, hits: 0 };
     for (let k = 0; k < 40; k++) {
-      sim.forceCall = 'c3'; set('counter'); sim.snap(); const dl = sim.defense.filter((d) => d.kind === 'dl'), y0 = dl.map((d) => d.y), two = new Set(); let hit = false;
-      for (let i = 0; i < 130 && sim.phase !== 'done'; i++) { sim.update(1 / 60); for (const q of sim.hand.blocks) { if (q.two) two.add(q.d); if (q.hit && (q.on || q.jolt > 0)) hit = true; } }
-      dl.forEach((d, i) => { const v = (y0[i] - d.y) / 3.15; if (two.has(d)) { push.two += v; push.n2++; } else { push.one += v; push.n1++; } }); if (hit) push.hits++;
+      for (const [team, pos] of [[g.cpuTeam, 'DL'], [g.team, 'OL']]) { const line = team.players.filter((q) => q.pos === pos), r = line.map((q) => q.r); line.forEach((q, i) => { q.r = r[(i + 1) % r.length]; }); } // everybody gets his turn at every spot (40 plays: twice round): one great lineman says nothing
+      sim.forceCall = 'c3'; set('counter'); sim.snap(); const dl = sim.defense.filter((d) => d.kind === 'dl'), y0 = dl.map((d) => d.y), two = new Set(); let hit = false, y1 = null;
+      for (let i = 0; i < 130 && sim.phase !== 'done'; i++) { sim.update(1 / 60); if (i === 70) y1 = dl.map((d) => d.y); // (later on whoever is free runs after the back, and that isn't being moved)
+        for (const q of sim.hand.blocks) { if (q.two) two.add(q.d); if (q.hit && (q.on || q.jolt > 0)) hit = true; } }
+      dl.forEach((d, i) => { const v = (y0[i] - (y1 ? y1[i] : d.y)) / 3.15; if (two.has(d)) { push.two += v; push.n2++; } else { push.one += v; push.n1++; } }); if (hit) push.hits++;
     }
     sim.forceCall = null; out.push = { two: push.two / Math.max(1, push.n2), one: push.one / Math.max(1, push.n1), n: push.n2, hits: push.hits };
     // his yards are his, not the QB's
@@ -740,7 +742,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(rg.got === 'all' && rg.ids, `handoffs: the back gets the ball on every run, and the finger that snapped it steers him (${rg.got})`);
   check(rg.apart > 6, `...dragging left or right takes him there (${rg.apart.toFixed(1)} px apart)`);
   check(rg.worst < 11.5 && rg.zig < 1.5, `...nobody jumps (fastest anybody moved: ${rg.worst.toFixed(1)} yards a second), and on his own he doesn't zigzag (${rg.zig.toFixed(1)} changes of direction a run)`);
-  check(rg.push.n >= 20 && rg.push.two > rg.push.one + 0.2 && rg.push.hits >= 12, `blocking moves people: a double-teamed lineman ends up ${rg.push.two.toFixed(1)} yds off the ball (others ${rg.push.one.toFixed(1)}), and the pulling guard hits somebody on ${rg.push.hits} of 40 COUNTERs`);
+  check(rg.push.n >= 20 && rg.push.two > rg.push.one + 0.4 && rg.push.hits >= 12, `blocking moves people: a double-teamed lineman ends up ${rg.push.two.toFixed(1)} yds off the ball (others ${rg.push.one.toFixed(1)}), and the pulling guard hits somebody on ${rg.push.hits} of 40 COUNTERs`);
   // the defense changes who's on the field: it stuffs the run -> an extra back; it gets run over -> an extra linebacker
   const pk = await page.evaluate(() => {
     const g = window.__game, s = g.sim, plays = window.__plays, was = g.update; g.update = () => {}; g.level = 'pro'; g.newGame();
@@ -1142,6 +1144,16 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await lp.setViewportSize({ width: 412, height: 915 });
   await lp.waitForTimeout(200);
   check(await LG(() => { const r = document.getElementById('game').getBoundingClientRect(); return window.__game.view.landscape && r.height > r.width; }), 'turning the phone upright mid-game keeps the game sideways (the picture turns)');
+  // a phone that can't keep up gets less to draw, a step at a time and only between plays; and the players are flat, clean colours
+  const slow = await LG(() => {
+    const g = window.__game, F = document.getElementById('field'), was = g.screen, out = [], step = (ms) => { g.screen = 'play'; for (let i = 0; i < 250; i++) window.__keepUp(ms); const during = F.width; g.screen = 'huddle'; window.__keepUp(ms); g.screen = was; out.push([g.stage.sparing, F.width, during]); };
+    const from = F.width; let most = 0; for (const c of g.stage.cells) { const seen = new Set(c.d); if (seen.size > 1) most = Math.max(most, seen.size - 1); }
+    step(4); step(20); step(20); step(20); step(20);
+    return { from, out, most };
+  });
+  check(slow.most > 6 && slow.most <= 40, `players are drawn in flat colours (at most ${slow.most} in one player)`);
+  const [fast, first, second, third, fourth] = slow.out;
+  check(!fast[0] && fast[1] === slow.from && first[0] && first[1] === slow.from && second[1] < first[1] && second[2] === first[1] && third[1] < second[1] && fourth[1] === third[1], `a slow phone gets a coarser picture between plays (${slow.out.map((o) => o[1]).join(', ')} dots wide), a fast one doesn't`);
   await LG(() => { window.__game.showTitle(); });
   check(await LG(() => !window.__game.view.landscape && document.getElementById('game').width === 180 * 3), '...and the title screen is upright again (canvas at 3x for HD)');
 

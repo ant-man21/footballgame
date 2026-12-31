@@ -27,7 +27,22 @@ game.onCareer = () => careerScreens.open();
 const box = document.getElementById('screen')!, safe = document.getElementById('safe')!;
 const field = document.getElementById('field') as HTMLCanvasElement; // the play itself, under the HUD
 game.fieldCtx = field.getContext('2d', { alpha: false });
-const ART = 680; // about how many art dots wide the field is; each is a whole number of screen pixels
+const ART = 1266; // about how many art dots wide the field is; each is a whole number of screen pixels
+/**
+ * A phone that can't keep up gets less to do, a step at a time and only between plays: first most players are drawn
+ * anew every second frame, then the dots get bigger. `load` = ms of work a frame lately, during plays.
+ */
+let ease = 0, load = 0, seen = 0;
+const TOO_MUCH = 11.5;
+function keepUp(work: number): void {
+  if (game.screen === 'play') { load += (work - load) / Math.min(++seen, 120); return; }
+  if (game.screen !== 'huddle' || seen < 200) return;
+  seen = 0;
+  if (load < TOO_MUCH || ease >= 3) return;
+  game.stage.sparing = ++ease > 0;
+  if (ease > 1) fit();
+}
+(window as unknown as { __keepUp: unknown }).__keepUp = keepUp;
 
 /** The picture is turned a quarter: a game on a phone held upright. */
 let turned = false;
@@ -55,7 +70,7 @@ function fit(): void {
   box.style.transform = turned ? 'rotate(90deg)' : '';
   ctx.imageSmoothingEnabled = false;
   if (!v.landscape) return;
-  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((cw * dpr) / ART)); // screen pixels per art dot
+  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((cw * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
   const fw = Math.ceil((cw * dpr) / dot), fh = Math.ceil((ch * dpr) / dot);
   if (field.width !== fw || field.height !== fh) { field.width = fw; field.height = fh; }
   field.style.width = `${(fw * dot) / dpr}px`;
@@ -110,7 +125,9 @@ function frame(now: number) {
   ctx.setTransform(HD, 0, 0, HD, 0, 0);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);
-  game.log.tick(game, gap, performance.now() - start);
+  const work = performance.now() - start;
+  game.log.tick(game, gap, work);
+  keepUp(work);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

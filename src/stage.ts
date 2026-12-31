@@ -28,7 +28,7 @@ const FALL = 19; // yards a second, every second: a loose ball drops fast
 const GAP = 5; // yards from the end line to the wall
 const WALL_U = 33.4, WALL_Z = 1.7;
 
-const CELL = 128, FOOT_X = 64, FOOT_Y = 104;
+const CELL_W = 248, CELL_H = 220, FOOT_X = 124, FOOT_Y = 170, BIGGEST = 1.5; // a player's own picture, where his feet are on it, and the most he's ever blown up
 const EDGE = pack(INK), WHITE = pack('#fbf8ef'), YELLOW = pack('#ffe14a'), ORANGE = pack('#ff9a3c'), SHADE = pack('#142832'), PALE = pack('#fffaeb'), DUST = pack('#f0f8d6');
 
 /** Everything the stage needs to know to draw a moment of the game. */
@@ -73,14 +73,19 @@ export class Stage {
   H = 292;
   /** Logical (HUD) pixels per art dot. */
   unit = 0.6;
+  /** How fine the dots are: 1 = the picture 640 dots wide. Marks, dust and the ball are sized with it. */
+  fine = 1;
+  /** The phone is struggling: save work where it shows least. */
+  sparing = false;
+  private o(n: number): number { return Math.max(1, R(n * this.fine)); }
   cam = { u: 0, d: 0, zoom: 1 };
   private rest = { u: 0, d: 0, zoom: 1 };
   private f = 0;
   private img = new ImageData(1, 1);
   private scr = new Px(1, 1); // the picture being made (the dots of img)
-  private cells = Array.from({ length: 24 }, () => { const c = new Px(CELL, CELL); c.ox = FOOT_X; c.oy = FOOT_Y; return c; });
-  private side = Array.from({ length: 16 }, () => { const c = new Px(96, 96); c.ox = 48; c.oy = 80; return c; });
-  private ballPx = Object.assign(new Px(40, 40), { ox: 20, oy: 20 });
+  private cells = Array.from({ length: 24 }, () => { const c = new Px(CELL_W, CELL_H); c.ox = FOOT_X; c.oy = FOOT_Y; return c; });
+  private side = Array.from({ length: 16 }, () => { const c = new Px(150, 150); c.ox = 75; c.oy = 128; return c; });
+  private ballPx = Object.assign(new Px(64, 64), { ox: 32, oy: 32 });
   private bodies = new WeakMap<Actor, Body>();
   private bench: { u: number; look: Look; b: Bones; pose: PoseName; k: number }[] = [];
   private benchFor: TeamColor | null = null;
@@ -121,6 +126,7 @@ export class Stage {
     if (w === this.W && h === this.H && this.f) return;
     this.W = w; this.H = h;
     this.f = (w / WIDTH) * BACK;
+    this.fine = w / 640;
     this.img = new ImageData(w, h);
     this.scr = new Px(w, h, new Uint32Array(this.img.data.buffer));
     this.bg = null; this.sky = null;
@@ -249,10 +255,11 @@ export class Stage {
     const qb = sim.qb;
 
     if (sim.phase === 'presnap') {
-      if (p === qb) return { pose: 'gun', yaw: 0 };
+      const scan = Math.sin(this.clock * 0.9 + i * 2.1) * Math.min(1, 1.5 * Math.abs(Math.sin(this.clock * 0.35 + i))); // looking around
+      if (p === qb) return { pose: 'gun', yaw: 0, gaze: scan * 0.95 };
       if (line || (p.kind === 'te' && d > -1.6 && Math.abs(u - sim.ballX) < 9)) return { pose: 'stance', yaw: front };
-      if (p.kind === 'lb' || p.kind === 'db') return speed > 1 ? { pose: 'run', arms: 'ready', yaw: front } : { pose: p.kind === 'db' && i % 2 ? 'split' : 'ready', yaw: front };
-      return { pose: 'split', yaw: 0 };
+      if (p.kind === 'lb' || p.kind === 'db') return speed > 1 ? { pose: 'run', arms: 'ready', yaw: front } : { pose: p.kind === 'db' && i % 2 ? 'split' : 'ready', yaw: front, gaze: front + scan * 0.6 };
+      return { pose: 'split', yaw: 0, gaze: p.kind === 'rb' ? scan * 0.5 : turnTo(0, Math.sign(sim.ballX - u) * 0.5) };
     }
     if (sim.phase === 'done') {
       const down = sim.result === 'sack' ? qb : (sim.result === 'catch' || sim.result === 'run') && !sim.touchdown && (!sim.outOfBounds || sim.wrap) ? sim.carrier : null;
@@ -261,12 +268,20 @@ export class Stage {
       if (m?.grip?.full === 'toe' && ago < 0.3) return this.gripAct(m, has && 'hold');
       if (m?.grip?.full === 'toe' && has && !sim.touchdown && ago < 1.2) return { pose: 'dive', yaw: m.grip.yaw, ball: 'hold', rate: 13, stiff: true }; // and over the line he goes
       if (m?.grip && p !== down && (has ? this.clock - this.caughtAt < 0.3 : sim.result === 'inc' && ago < 0.2)) return this.gripAct(m, has && inHand(m.grip)); // still coming down with it, or it went through his hands
+      const flat = sim.hit === 'big' ? 1.35 : 0.85; // how long he stays down
+      if (p === down && ago > flat && !sim.actors.some((q) => q === sim.tackler && sim.hit === 'wrap' && ago < 1.1)) { // up again; and if that moved the chains, he says so
+        const first = d > s.lineToGain - s.ballOn - 0.2 && s.lineToGain < 100;
+        return ago < flat + 0.26 ? { pose: 'up', yaw: m?.yaw ?? 0, ball: has, rate: 12, stiff: true } : { pose: first ? 'point' : 'idle', yaw: first ? 0 : m?.yaw ?? 0, ball: first ? 'tuckL' : has, rate: first ? 20 : 12, stiff: true };
+      }
       if (p === down) {
         if (sim.hit === 'big') return { pose: 'back', yaw: m?.yaw ?? 0, ball: has, rate: 24, stiff: true, lift: ago < 0.3 ? Math.sin((ago / 0.3) * Math.PI) * 0.55 : 0 }; // off his feet and onto his back
         if (sim.hit === 'wrap' && ago < 0.13) return { pose: 'buckle', yaw: m?.yaw ?? 0, ball: has, rate: 26, stiff: true };
         return { pose: sim.hit === 'wrap' && i % 3 === 0 ? 'back' : 'dive', yaw: m?.yaw ?? 0, ball: has, rate: 15, stiff: true };
       }
-      if (down && !off && (p === sim.tackler || Math.hypot(p.x - down.x, p.y - down.y) < (sim.tackler ? 1.3 : 2.6) * YD)) return { pose: 'dive', yaw: toward(down.x, down.y), rate: 16, stiff: true, lift: p === sim.tackler && sim.hit !== 'trip' ? 0.3 : 0 }; // on top of him
+      const up = 0.6 + (i % 4) * 0.07, stop = !!down && !off && (sim.result === 'sack' || dOf(down.y) < -0.4); // they threw him for a loss
+      if (stop && p === (sim.tackler ?? null) && ago > up + 0.24) return { pose: 'flex', yaw: Math.PI, gaze: Math.PI, hop: ago < 1.7 ? 0.22 : 0, rate: 22 };
+      if (down && !off && ago > up && m && (m.pose === 'dive' || m.pose === 'up')) return ago < up + 0.24 ? { pose: 'up', yaw: m.yaw, rate: 13, stiff: true } : { pose: 'idle', yaw: m.yaw, rate: 11, stiff: true };
+      if (down && !off && ago < up && (p === sim.tackler || Math.hypot(p.x - down.x, p.y - down.y) < (sim.tackler ? 1.3 : 2.6) * YD)) return { pose: 'dive', yaw: toward(down.x, down.y), rate: 16, stiff: true, lift: p === sim.tackler && sim.hit !== 'trip' ? 0.3 : 0 }; // on top of him
       const happy = sim.touchdown ? off : sim.result === 'int' ? !off : sim.result === 'sack' && !off && p.kind === 'dl';
       if (!down && speed > 2.4) return { pose: 'run', arms: has ? 'carry' : '', yaw: going, ball: has }; // running it out
       if (happy) return { pose: 'cheer', yaw: Math.PI + ((i % 5) - 2) * 0.35, ball: has && 'high', hop: 0.5 };
@@ -292,7 +307,7 @@ export class Stage {
         const to = toward(h.back.x, h.back.y), near = Math.hypot(h.back.x - p.x, h.back.y - p.y) < 3.2 * YD, toss = h.h.scheme === 'toss';
         if (h.h.scheme !== 'draw' || near) return { pose: near || toss ? 'give' : 'hold', yaw: clamp(to, -2, 2), ball: toss && !h.fake && sim.t >= TOSSED ? null : 'hold', rate: 24 };
       }
-      const roll = Math.abs(vu) > 2.4, yaw = roll ? Math.sign(vu) * 1.15 : speed > 1.2 && vd < 0 ? 0.9 : 0.4;
+      const roll = Math.abs(vu) > 2.4, yaw = roll ? Math.sign(vu) * 1.15 : 0.85; // side-on, his left shoulder to where he'll throw
       if (sim.t < 0.2 && sim.play.run !== 'sneak') return { pose: 'gun', yaw: 0 }; // the snap is on its way
       if (s.windup) {
         const a = s.aim ? toward(s.aim.to.x, s.aim.to.y) : 0;
@@ -399,11 +414,20 @@ export class Stage {
       } else {
         goal = a.flip ? otherWay(POSES[a.pose]) : [...POSES[a.pose]];
         if (a.pose === 'idle' || a.pose === 'ready' || a.pose === 'split' || a.pose === 'gun' || a.pose === 'hips') goal[0] += Math.sin(this.clock * 3.6 + i * 1.3) * 0.9; // breathing
+        if (p === sim.qb && sim.phase === 'live' && (a.pose === 'hold' || a.pose === 'cock')) { // on the balls of his feet, never still
+          const q = this.clock * 10.5, busy = a.pose === 'hold' ? 1 : 0.45;
+          goal[0] -= Math.abs(Math.cos(q)) * 1.3 * busy; goal[8] += Math.max(0, Math.sin(q)) * 3.4 * busy; goal[10] += Math.max(0, -Math.sin(q)) * 3.4 * busy; goal[4] += Math.sin(q * 0.5) * 1.2 * busy; goal[6] += Math.sin(q * 0.5) * 1.2 * busy;
+        }
+        if (a.pose === 'flex') { const q = Math.max(0, Math.sin(this.clock * 13)) * 3; goal[4] -= q; goal[6] -= q; }
         if (a.pose === 'cheer') { goal[4] += Math.sin(this.clock * 9 + i) * 2; goal[6] += Math.cos(this.clock * 9 + i) * 2; }
       }
       if (a.arms && a.side !== undefined) { // his hands for the ball, whatever his legs do
         if (a.pose !== 'run' && a.pose !== a.arms && a.arms !== 'snatch' && a.arms !== 'grab' && a.pose !== 'layout') { const q = POSES[a.arms as PoseName]; for (const n of [3, 4, 5, 6, 11, 12]) goal[n] = q[n]; }
         goal[11] += a.side; goal[12] += a.side;
+      }
+      if (a.arms === 'push' && since < 0.5) { // the punch: he comes out of his stance into the man, then settles
+        const q = Math.exp(-since * 9);
+        goal[1] += 0.24 * q; goal[0] -= 2.5 * q; goal[3] += 4 * q; goal[5] += 4 * q; goal[2] -= 0.2 * q;
       }
       const e = Math.exp(-(a.rate ?? 18) * dt);
       for (let n = 0; n < 20; n++) {
@@ -421,7 +445,7 @@ export class Stage {
       m.gaze += turnTo(m.gaze, m.yaw + clamp(watch, -1.25, 1.25)) * (1 - Math.exp(-9 * dt));
       m.ball = a.ball ?? null;
       if (sim.phase === 'presnap' || sim.phase === 'live') m.grip = null;
-      if ((a.pose === 'dive' || a.pose === 'back' || a.pose === 'stumble') && speed > 2.5 && Math.random() < dt * 26) this.puffs.push({ u, d: d - 0.2, a: 0.1, s: 1 }); // slides through the grass
+      if ((a.pose === 'dive' || a.pose === 'back' || a.pose === 'stumble') && speed > 2.5 && Math.random() < dt * 16) this.puffs.push({ u, d: d - 0.2, a: 0.1, s: 1 }); // slides through the grass
       if ((a.pose === 'dive' || a.pose === 'back' || a.pose === 'juke') && since < 0.02 + dt) for (let q = 0; q < 3; q++) this.puffs.push({ u: u + q * 0.6 - 0.6, d, a: 0, s: 1.4 });
       else if (speed > 6.3 && Math.random() < dt * 3) this.puffs.push({ u, d: d - 0.2, a: 0, s: 0.9 });
     });
@@ -436,7 +460,7 @@ export class Stage {
   // ---------- the ball ----------
   /** Where his hands are on the picture (or, tucked, where he has the ball). */
   private hands(m: Body, ball: Hold = 'hold'): Spot {
-    const k = this.scale(m.d) * TALL, [x, y] = handOnPicture(m.look, m.b, Math.min(k, 1), m.yaw, ball), X = this.px(m.u, m.d) + x, Y = this.py(m.d) - m.z * this.scale(m.d) + y;
+    const k = this.scale(m.d) * TALL, [x, y] = handOnPicture(m.look, m.b, Math.min(k, BIGGEST), m.yaw, ball), X = this.px(m.u, m.d) + x, Y = this.py(m.d) - m.z * this.scale(m.d) + y;
     const z = this.heightOf(Y, m.d);
     return { x: X, y: Y, u: this.cam.u + (X - this.W / 2) / this.scale(m.d, z), d: m.d, z };
   }
@@ -569,13 +593,13 @@ export class Stage {
     const end = 110 - s.ballOn;
     for (const d of [end - 10, end]) for (const u of [-SIDE, SIDE]) jobs.push([d, () => this.pylon(u, d)]);
     jobs.push([end + 0.1, () => this.goalpost(end)]);
+    for (const q of this.puffs) jobs.push([q.d - 0.15, () => {
+      const X = this.px(q.u, q.d), Y = this.py(q.d), r = ((0.1 + q.a * 0.26) * this.scale(q.d) * q.s) / this.fine;
+      for (const [m, n, w] of [[-1, 0, 1], [0.9, -0.3, 0.8], [0, -0.9, 0.7]]) this.dab(X + m * r * this.fine, Y + n * r * this.fine * 0.7, Math.max(0.7, r * w), DUST, 0.27 * (1 - q.a), 0);
+    }]);
     jobs.sort((p, q) => q[0] - p[0]);
     for (const j of jobs) j[1]();
 
-    for (const q of this.puffs) {
-      const k = this.scale(q.d), X = this.px(q.u, q.d), Y = this.py(q.d), r = (0.12 + q.a * 0.3) * k * q.s;
-      for (const [m, n] of [[-1, 0], [0.9, -0.3], [0, -0.9]]) scr.mix(R(X + m * r), R(Y + n * r * 0.7), Math.max(2, R(r)), Math.max(2, R(r * 0.8)), DUST, 0.42 * (1 - q.a));
-    }
     if (s.players) this.marker(s);
     if (s.players && s.aim) this.arcDots(s);
     if (s.party) this.confetti(s); else this.partyAt = -1;
@@ -640,15 +664,17 @@ export class Stage {
       }
     }
 
-    // the grass, one row of the screen at a time
-    for (let Y = Math.max(0, wall); Y < H; Y++) {
-      const q = (H * LOW - Y) / F, dx = (q * BACK) / (SN - q * CS), depth = BACK + dx * CS, k = F / depth, along = (F * SN * BACK) / (depth * depth);
+    // the grass, one row of the screen at a time (two when the dots are small: nobody can tell, and it's half the work)
+    const rows = this.fine > 1.4 ? 2 : 1;
+    for (let Y = Math.max(0, wall); Y < H; Y += rows) {
+      const q = (H * LOW - Y - (rows - 1) / 2) / F, dx = (q * BACK) / (SN - q * CS), depth = BACK + dx * CS, k = F / depth, along = (F * SN * BACK) / (depth * depth);
       const yard = s.ballOn + cam.d + dx, st = yard >= 100 ? far : yard < 0 ? near : this.field!;
       const z = st.sizes[along > 6.5 ? 0 : along > 3.2 ? 1 : along > 1.7 ? 2 : 3], src = z.p.d;
       const row = (clamp(Math.floor((st.to - yard) * z.along), 0, z.p.h - 1) * z.p.w) | 0, step = z.across / k, at = (HALF + cam.u) * z.across - (W / 2) * step + step / 2;
       const x0 = Math.max(0, Math.ceil(-at / step)), x1 = Math.min(W, Math.floor((z.p.w - at) / step));
       const dv = R(step * 65536) | 0, o = Y * W, out = g.d;
       for (let x = x0, v = R((at + x0 * step) * 65536) | 0; x < x1; x++, v = (v + dv) | 0) out[o + x] = src[row + (v >> 16)];
+      if (rows > 1 && Y + 1 < H) out.copyWithin(o + W, o, o + W);
     }
     // the yard lines, then the line of scrimmage and the line to gain
     const line = (yard: number, wide: number, color: number) => {
@@ -707,17 +733,17 @@ export class Stage {
     if (s.onOffense && (before || live)) {
       const seen = before ? 0.95 : lerp(0.95, 0.34, ease(sim.t / 1.1)); // they stay, faintly, so you can lead your man
       for (const r of sim.receivers) this.route(r, seen);
-      for (const r of sim.receivers) this.ring(uOf(r.x), dOf(r.y), 1.15, 1.15, pack(r.color));
+      for (const r of sim.receivers) this.ring(uOf(r.x), dOf(r.y), 1.15, pack(r.color));
       if (sim.play.run === 'hand') this.runWay(sim, seen);
     }
     const me = s.onOffense ? null : sim.user;
-    if (me) this.ring(uOf(me.x), dOf(me.y), 1.3, 1.3, YELLOW);
+    if (me) this.ring(uOf(me.x), dOf(me.y), 1.3, YELLOW);
     if (s.aim) {
       const a = s.aim, u = uOf(a.to.x), d = dOf(a.to.y), q = sim.qb, dir = Math.atan2(uOf(q.x) - u, dOf(q.y) - d), c = a.pressured ? ORANGE : YELLOW;
-      this.ring(u, d, Math.max(0.9, a.lat / YD), Math.max(0.9, a.along / YD), c, dir, Math.min(a.lat, a.along) * a.inner > 0.8 * YD ? 0.5 : 1);
-      if (Math.min(a.lat, a.along) * a.inner > 0.8 * YD) this.ring(u, d, (a.lat / YD) * a.inner, (a.along / YD) * a.inner, c, dir);
+      this.oval(u, d, Math.max(0.9, a.lat / YD), Math.max(0.9, a.along / YD), c, dir, Math.min(a.lat, a.along) * a.inner > 0.8 * YD ? 0.5 : 1);
+      if (Math.min(a.lat, a.along) * a.inner > 0.8 * YD) this.oval(u, d, (a.lat / YD) * a.inner, (a.along / YD) * a.inner, c, dir);
       else this.spot(u, d, c, 1);
-    } else if (s.onOffense && sim.phase === 'air' && sim.ball) this.ring(uOf(sim.ball.aim.x), dOf(sim.ball.aim.y), 1.6, 1.6, pack('#ffffff'));
+    } else if (s.onOffense && sim.phase === 'air' && sim.ball) this.ring(uOf(sim.ball.aim.x), dOf(sim.ball.aim.y), 1.6, pack('#ffffff'));
     if (s.eyes && live) { // where he's looking: dots on the grass, orange when he's about to let go
       const u = uOf(sim.qb.x), d = dOf(sim.qb.y), du = Math.cos(s.eyes.angle), dd = -Math.sin(s.eyes.angle), f = s.eyes.hot ? ORANGE : YELLOW;
       for (let i = 2; i < 10; i += s.eyes.hot ? 0.5 : 1) this.spot(u + du * i, d + dd * i, f, 1);
@@ -729,14 +755,12 @@ export class Stage {
   private runWay(sim: Sim, alpha: number): void {
     const m = sim.mirror ? -1 : 1, rb = sim.offense.find((a) => a.kind === 'rb'), pts = runPath(sim.play).map(([x, d]) => [(sim.ballX + x * m), d]);
     if (!rb) return;
-    if (sim.phase === 'presnap') this.ring(uOf(rb.x), dOf(rb.y), 1.15, 1.15, ORANGE);
+    if (sim.phase === 'presnap') this.ring(uOf(rb.x), dOf(rb.y), 1.15, ORANGE);
     let X0 = -99, Y0 = -99;
     for (let i = 1; i < pts.length; i++) for (let k = 0; k <= 40; k++) {
       const u = lerp(pts[i - 1][0], pts[i][0], k / 40), d = lerp(pts[i - 1][1], pts[i][1], k / 40), X = this.px(u, d), Y = this.py(d), last = i === pts.length - 1 && k === 40;
-      if (!last && Math.hypot(X - X0, Y - Y0) < 7) continue;
-      const w = last ? 2 : 1;
-      this.scr.mix(R(X) - w - 1, R(Y) - w, w * 2 + 3, w * 2 + 2, EDGE, alpha);
-      this.scr.mix(R(X) - w, R(Y) - w + 1, w * 2 + 1, w * 2, ORANGE, alpha);
+      if (!last && Math.hypot(X - X0, Y - Y0) < 6.5 * this.fine) continue;
+      this.dab(X, Y, last ? 3 : 1.8, ORANGE, alpha);
       X0 = X; Y0 = Y;
     }
   }
@@ -745,26 +769,44 @@ export class Stage {
   private marker(s: Shot): void {
     const c = s.sim.phase === 'run' ? s.sim.carrier : null, m = c && this.bodies.get(c);
     if (!m) return;
-    const X = R(this.px(m.u, m.d)), Y = R(this.py(m.d) - (m.z + MAN * 1.06) * this.scale(m.d) + Math.sin(this.clock * 7) * 1.2), f = s.onOffense ? YELLOW : ORANGE;
-    this.scr.rect(X - 7, Y - 9, 15, 3, EDGE);
-    for (let i = 0; i < 7; i++) this.scr.rect(X - 7 + i, Y - 7 + i, 15 - i * 2, 2, EDGE);
-    for (let i = 0; i < 6; i++) this.scr.rect(X - 5 + i, Y - 8 + i, 11 - i * 2, 1, f);
+    this.pointer(R(this.px(m.u, m.d)), R(this.py(m.d) - (m.z + MAN * 1.06) * this.scale(m.d) + Math.sin(this.clock * 7) * 1.2 * this.fine), 6, s.onOffense ? YELLOW : ORANGE);
   }
 
-  private spot(u: number, d: number, f: number, r: number): void {
-    const X = R(this.px(u, d)), Y = R(this.py(d));
-    this.scr.rect(X - r - 1, Y - r, r * 2 + 3, r * 2 + 2, EDGE);
-    this.scr.rect(X - r, Y - r + 1, r * 2 + 1, r * 2, f);
+  /** A triangle over somebody's head, its tip at (X, Y). */
+  private pointer(X: number, Y: number, size: number, f: number): void {
+    const h = R(size * this.fine), ink = this.o(1);
+    for (const [g, c] of [[ink, EDGE], [0, f]]) for (let i = -g; i <= h + g; i++) { const w = R(i * 0.86 + g * 1.4); if (w >= 0) this.scr.rect(X - w, Y - i, w * 2 + 1, 1, c); }
   }
 
-  /** A dotted ring on the grass: ru yards across, rd yards along (turned by dir). */
-  private ring(u: number, d: number, ru: number, rd: number, f: number, dir = 0, alpha = 1): void {
-    const s = this.scale(d), n = clamp(R((ru + rd) * s * 0.42), 14, 64), sn = Math.sin(dir), cs = Math.cos(dir);
-    for (const q of [2, 0]) {
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * TAU, x = Math.cos(a) * ru, y = Math.sin(a) * rd, U = u + x * cs + y * sn, D = d - x * sn + y * cs;
-        this.scr.mix(R(this.px(U, D)) - 1 - q / 2, R(this.py(D)) - 1 - q / 2, 2 + q, 2 + q, q ? EDGE : f, alpha);
+  /** A dot lying on the grass, r wide (in dots of the coarse picture), with an ink edge. */
+  private dab(x: number, y: number, r: number, f: number, alpha = 1, edge = 1): void {
+    const X = R(x), Y = R(y), a = r * this.fine, e = edge * this.fine * 0.9;
+    for (const [q, c] of edge ? [[a + e, EDGE], [a, f]] : [[a, f]]) {
+      const h = Math.max(1, R(q * 0.72));
+      for (let j = -h; j <= h; j++) { const w = R(q * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - w, Y + j, w * 2 + 1, 1, c, alpha); }
+    }
+  }
+  private spot(u: number, d: number, f: number, r: number): void { this.dab(this.px(u, d), this.py(d), r + 0.8, f); }
+
+  /** A ring on the grass around somebody's feet. */
+  private ring(u: number, d: number, r: number, f: number): void {
+    const s = this.scale(d), X = this.px(u, d), Y = this.py(d), t = 1.5 * this.fine, e = 0.8 * this.fine, flat = (this.py(d - r) - this.py(d + r)) / 2 / (r * s);
+    const band = (a: number, b: number, c: number) => { // between two ovals, a and b dots wide
+      for (let y = Math.ceil(Y - b * flat); y <= Y + b * flat; y++) {
+        const v = (y - Y) / flat, w = R(Math.sqrt(Math.max(0, b * b - v * v))), n = Math.abs(v) < a ? R(Math.sqrt(a * a - v * v)) : 0, x = R(X);
+        if (!n) this.scr.mix(x - w, y, w * 2 + 1, 1, c, 1); else { this.scr.mix(x - w, y, w - n, 1, c, 1); this.scr.mix(x + n + 1, y, w - n, 1, c, 1); }
       }
+    };
+    band(r * s - t - e, r * s + e, EDGE);
+    band(r * s - t, r * s, f);
+  }
+
+  /** A dotted oval on the grass, where a ball may land: ru yards across, rd yards along (turned by dir). */
+  private oval(u: number, d: number, ru: number, rd: number, f: number, dir = 0, alpha = 1): void {
+    const s = this.scale(d) / this.fine, n = clamp(R((ru + rd) * s * 0.4), 14, 60), sn = Math.sin(dir), cs = Math.cos(dir);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU, x = Math.cos(a) * ru, y = Math.sin(a) * rd, U = u + x * cs + y * sn, D = d - x * sn + y * cs;
+      this.dab(this.px(U, D), this.py(D), 1.5, f, alpha);
     }
   }
 
@@ -776,10 +818,8 @@ export class Stage {
       for (let k = 1; k <= n; k++) {
         const u = uOf(lerp(x, q.x, k / n)), d = dOf(lerp(y, q.y, k / n)), X = this.px(u, d), Y = this.py(d);
         const last = i === pts.length - 1 && k === n;
-        if (!last && Math.hypot(X - X0, Y - Y0) < 7) continue;
-        const w = last ? 2 : 1;
-        this.scr.mix(R(X) - w - 1, R(Y) - w, w * 2 + 3, w * 2 + 2, EDGE, alpha);
-        this.scr.mix(R(X) - w, R(Y) - w + 1, w * 2 + 1, w * 2, f, alpha);
+        if (!last && Math.hypot(X - X0, Y - Y0) < 6.5 * this.fine) continue;
+        this.dab(X, Y, last ? 3 : 1.8, f, alpha);
         X0 = X; Y0 = Y;
       }
       x = q.x; y = q.y;
@@ -796,14 +836,13 @@ export class Stage {
     const q = s.sim.qb, a = s.aim!, from = { x: q.x, y: q.y - 3 }, n = clamp(R(dist(a.to, q) / YD / 1.4), 6, 24), march = (this.clock * 2) % 1;
     for (let i = 1; i < n; i++) {
       const [u, d, z] = this.arc(from, a.to, 0.3, (i + march) / n), X = R(this.px(u, d, z)), Y = R(this.py(d, z));
-      this.scr.rect(X - 2, Y - 2, 5, 5, EDGE);
-      this.scr.rect(X - 1, Y - 1, 3, 3, YELLOW);
+      this.dab(X, Y, 1.4, YELLOW);
     }
   }
 
   private shadow(u: number, d: number, w: number): void {
     const X = R(this.px(u, d)), Y = R(this.py(d)), h = Math.max(1, R(w * 0.36));
-    for (let j = -h; j <= h; j++) { const q = R(w * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - q + 2, Y + j, q * 2, 1, SHADE, 0.32); }
+    for (let j = -h; j <= h; j++) { const q = R(w * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); this.scr.mix(X - q + this.o(2), Y + j, q * 2, 1, SHADE, 0.32); }
   }
 
   /** The 22 players and the ball. */
@@ -813,15 +852,14 @@ export class Stage {
       const m = this.bodies.get(p);
       if (!m) continue;
       const k = this.scale(m.d) * TALL, X = this.px(m.u, m.d), Y = this.py(m.d);
-      if (Y < -50 || Y > this.H + 90 || X < -50 || X > this.W + 50) { m.drawn = false; continue; }
+      if (Y < -50 || Y > this.H + 90 * this.fine || X < -50 * this.fine || X > this.W + 50 * this.fine) { m.drawn = false; continue; }
       this.shadow(m.u, m.d, (m.look.big ? 16 : 13) * k * (1 - m.z * 0.18) * (m.b[1] > 1.2 ? 2 : 1));
-      const c = this.cells[m.cell]; // whoever matters is drawn anew every frame, the others every second one
-      if (!m.drawn || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, 1), m.yaw, m.gaze, m.ball); }
+      const c = this.cells[m.cell]; // (when the phone can't keep up: whoever matters is drawn anew every frame, the others every second one)
+      if (!m.drawn || !this.sparing || hot.includes(p) || (!s.still && !((m.cell + this.tick) & 1))) { m.drawn = true; drawBody(c, m.look, m.b, Math.min(k, BIGGEST), m.yaw, m.gaze, m.ball); }
       jobs.push([m.d, () => {
         this.scr.stamp(c, R(X), R(Y) - R(m.z * this.scale(m.d)));
         if (!p.user || s.onOffense) return; // your man: a marker over his head
-        const y = R(Y) - R(88 * k), x = R(X);
-        for (const [e, f] of [[1, EDGE], [0, YELLOW]]) for (let i = 0; i < 4; i++) this.scr.rect(x - 4 + i - e, y - 5 + i - e, 9 - i * 2 + e * 2, 1 + e * 2, f);
+        this.pointer(R(X), R(Y) - R(86 * k), 4, YELLOW);
       }]);
     }
     const b = this.shown = this.ballAt(s);
@@ -850,18 +888,18 @@ export class Stage {
 
   private ball(s: Shot, b: Spot): void {
     const { sim } = s, { scr } = this, k = this.scale(b.d, b.z), c = this.ballPx, t = sim.phase === 'air' ? sim.ball : null;
-    { const w = clamp(R(k * 0.42) - R(b.z * 0.3), 2, 6), y = R(this.py(b.d)); scr.mix(R(this.px(b.u, b.d)) - w, y - 1, w * 2, 3, SHADE, 0.45); } // right under it: how high it is
+    { const w = clamp((k * 0.42) / this.fine - b.z * 0.3, 2, 6); this.dab(this.px(b.u, b.d), this.py(b.d), w, SHADE, 0.45, 0); } // right under it: how high it is
     let angle = this.loose ? this.loose.angle : 0.2;
     if (t) {
       const f = clamp(t.t / t.dur, 0, 1), n = this.flight(t, Math.min(1, f + 0.03)), was = f > 0.97 ? this.flight(t, f - 0.03) : b;
       angle = f > 0.97 ? Math.atan2(was.y - b.y, b.x - was.x) : Math.atan2(b.y - n.y, n.x - b.x);
       for (let i = 1; i < 10; i++) { // a fading trail
         const q = f - i * 0.028; if (q < 0) break;
-        const p = this.flight(t, q), w = Math.max(1, 5 - (i >> 1));
-        scr.mix(R(p.x) - (w >> 1), R(p.y) - (w >> 1), w, w, PALE, 0.55 - i * 0.055);
+        const p = this.flight(t, q), w = Math.max(0.7, 2.6 - i * 0.22);
+        this.dab(p.x, p.y, w, PALE, 0.5 - i * 0.05, 0);
       }
     }
-    drawBall(c, clamp(k * 0.31, 3.2, 7), angle);
+    drawBall(c, clamp(k * 0.21, 2.7 * this.fine, 5 * this.fine), angle); // (as big as the one in his hands; far away it's kept big enough to see)
     scr.stamp(c, R(b.x), R(b.y));
   }
 
@@ -879,8 +917,8 @@ export class Stage {
     const cheer = s.sim.phase === 'done' && s.players && (s.party || s.sim.result === 'int');
     this.bench.forEach((m, i) => {
       const yard = (first + (i >> 1)) * 3.7 + (i % 3) * 0.4, d = yard - s.ballOn, mine = !(i & 1), up = cheer && mine === (s.party || !s.onOffense);
-      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 0.7), c = this.side[i];
-      if (yard > 108 || X < -30 || X > this.W + 30 || Y < -10 || Y > this.H + 60) return;
+      const X = this.px(m.u, d), Y = this.py(d), k = Math.min(this.scale(d) * TALL, 1.1), c = this.side[i];
+      if (yard > 108 || X < -30 * this.fine || X > this.W + 30 * this.fine || Y < -10 || Y > this.H + 60 * this.fine) return;
       if (Math.abs(k - m.k) > 0.03 || (this.tick + i) % 8 === 0) { // a new drawing now and then
         const goal = POSES[up ? 'cheer' : m.pose], yaw = m.u < 0 ? 1.9 : -1.9;
         for (let n = 0; n < 16; n++) m.b[n] = lerp(m.b[n], goal[n] + (n ? 0 : Math.sin(this.clock * 3 + i) * 0.8), 0.6);
@@ -915,8 +953,8 @@ export class Stage {
     if (this.partyAt < 0) this.partyAt = this.clock;
     const k = this.clock - this.partyAt, r = rng(3), cols = [s.theme.home[0], '#ffcb2e', '#ffffff', '#ff7d6b', '#7be08a'].map(pack);
     for (let i = 0; i < 90; i++) {
-      const x = r() * this.W + Math.sin(k * 3 + i) * 8, y = -20 - r() * this.H * 0.5 + k * (110 + r() * 60);
-      this.scr.rect(R(x), R(y), 3, Math.abs(Math.sin(k * 7 + i)) > 0.5 ? 4 : 2, cols[i % 5]);
+      const x = r() * this.W + Math.sin(k * 3 + i) * 8 * this.fine, y = -20 - r() * this.H * 0.5 + k * (110 + r() * 60) * this.fine;
+      this.scr.rect(R(x), R(y), this.o(3), this.o(Math.abs(Math.sin(k * 7 + i)) > 0.5 ? 4 : 2), cols[i % 5]);
     }
   }
 }
