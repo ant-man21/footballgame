@@ -177,6 +177,7 @@ export class Stage {
     } else if (sim.carrier) {
       want.d = Math.max(this.rest.d, dOf(sim.carrier.y) - 5);
       want.u = lerp(this.rest.u, uOf(sim.carrier.x), 0.75);
+      if (sim.handed) secs = 0.6;
       want.zoom = Math.max(this.rest.zoom, sim.handed ? 1.16 : 1.03); // (a run: closer, the holes are small)
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));

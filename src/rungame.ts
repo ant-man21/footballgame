@@ -182,7 +182,7 @@ export class RunGame {
       d.x += k.way * Math.max(k.out, -0.3) * YD * tire * dt;
       d.y -= (k.up * tire - (rush ? 0 : 0.2)) * YD * dt;
       d.mv = { x: k.way * k.out * YD * tire, y: -k.up * YD * tire };
-      moveToward(b, { x: d.x - k.way * 3, y: d.y + 5 }, b.speed * 1.4 * dt); // between him and the hole
+      moveToward(b, { x: d.x - k.way * 3, y: d.y + 5 }, b.speed * 1.1 * dt); // between him and the hole
     }
     for (const d of sim.defense) { // nobody on him yet: he comes off the ball
       if (d.job !== 'rush' || sim.held(d) || sim.carrier || sim.steering(d)) continue;
@@ -247,12 +247,12 @@ export class RunGame {
   }
 
   /** Squeezing past his own linemen costs him speed. */
-  bump(c: Actor): number {
+  bump(c: Actor, dt: number): number {
     let slow = 1;
     for (const b of this.sim.offense) {
       if (b === c || b === this.sim.qb) continue;
       const d = dist(b, c);
-      if (d < 3.4 && d > 1e-6) { c.x += ((c.x - b.x) / d) * (3.4 - d) * 0.5; slow = 0.88; }
+      if (d < 3.4 && d > 1e-6) { c.x += ((c.x - b.x) / d) * Math.min((3.4 - d) * 0.5, 1.6 * YD * dt); slow = 0.88; } // (slides by, he isn't thrown aside)
     }
     return slow;
   }

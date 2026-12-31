@@ -63,6 +63,7 @@ const SCREEN_DIST = 6; // a receiver this close to a pursuer slows him down
 const USER_SPEED = 1.15; // your linebacker gets a little extra jump
 
 // Running: nobody is at full speed at once, and nobody turns on a dime
+const CUT_YOU = 80 * YD, CUT_OWN = 36 * YD; // the same for the man with the ball: steered by you (he answers your thumb), on his own
 const DRIVE = 34 * YD; // px a second, every second: how hard a man can push off to speed up or change direction
 const MIRROR = 100 * YD, BREAK = 60 * YD; // a man defender on his toes in front of his receiver; a zone defender breaking on the ball, or anybody closing in on the runner
 const CUT = 0.55, REGAIN = 2.2; // a receiver's cut: how much speed a full turn back costs him, and how much of it he gets back a second
@@ -70,6 +71,7 @@ const CUT = 0.55, REGAIN = 2.2; // a receiver's cut: how much speed a full turn 
 // Line play
 const ENGAGE_DIST = 7.5;
 const SACK_DIST = 6;
+const SHOVE = 9 * YD; // px a second: how fast two men in each other's way get pushed apart
 const BODY = 5; // players closer than this get pushed apart
 
 export interface Actor {
@@ -251,6 +253,8 @@ export class Sim {
   private released = false; // screen linemen have released
   hand: RunGame | null = null; // a handoff, or the fake of one (from the snap on)
   handed = false; // the back has it
+  private laneAt = 0; // when he looks for the best way next, and the one he's on
+  private laneWas: Vec = { x: 0, y: -1 };
   private lean = 0; // how much the defense expects a run (Tendency)
   private known = 0; // how well they know this play
   private qbSpot: Vec | null = null; // rollouts: where the QB is sprinting to
@@ -333,6 +337,7 @@ export class Sim {
     const td = opts.tendency;
     this.hand = null;
     this.handed = false;
+    this.laneAt = 0;
     this.lean = td?.run ?? 0;
     this.known = recognition;
     this.squat = td ? clamp((td.short - 0.45) / 0.4, 0, 1) : 0; // more than ~half your throws short: they start sitting on them
@@ -775,6 +780,22 @@ export class Sim {
     const dt = dtReal * TIME_SCALE * this.speedFactor;
     if (this.phase === 'presnap') { this.updateUser(dt); return; } // you can line up before the snap
     if (this.phase !== 'live' && this.phase !== 'air' && this.phase !== 'run') return;
+    const was = this.actors.map((a) => ({ x: a.x, y: a.y }));
+    this.step(dt);
+    this.limit(was, dt);
+  }
+
+  /** Whatever pushed or pulled him, a man covers only as much ground as a man can: nobody jumps. (Going up for the ball aside.) */
+  private limit(was: Vec[], dt: number): void {
+    if (this.phase === 'done') return;
+    this.actors.forEach((a, i) => {
+      if (this.phase === 'air' && (a === this.ball?.off?.p || a === this.ball?.def?.p || a === this.intended)) return;
+      const most = Math.max(a.speed * (a.user ? 1.5 : 1.2), 7.8 * YD) * dt, d = dist(was[i], a);
+      if (d > most) { a.x = lerp(was[i].x, a.x, most / d); a.y = lerp(was[i].y, a.y, most / d); }
+    });
+  }
+
+  private step(dt: number): void {
     this.t += dt;
     if (this.phase === 'run') { this.updateUser(dt); this.hand?.line(dt); this.updateLead(dt); this.updateRun(dt); return; }
     if (this.phase === 'air') this.airT += dt;
@@ -789,7 +810,7 @@ export class Sim {
     if (!handing || h!.h.scheme === 'draw') this.updateLine(dt);
     this.updateLead(dt);
     this.updateCoverage(dt);
-    this.separate();
+    this.separate(dt);
 
     if (this.phase === 'live' && !(handing && h!.h.scheme !== 'draw') && this.passRushers.some((r) => dist(r, this.qb) < SACK_DIST)) {
       this.finish('sack', this.qb.y);
@@ -959,7 +980,7 @@ export class Sim {
         r.x += u.x * push * dt;
         r.y += u.y * push * dt;
         // blockers slide into position in front of him (no snapping)
-        const slide = b.speed * 2.5 * dt;
+        const slide = b.speed * 1.4 * dt;
         moveToward(b, { x: r.x + u.x * 6, y: r.y + u.y * 6 }, slide);
         helpers.forEach((h, i) => {
           const ang = (i % 2 ? -1 : 1) * 0.8;
@@ -1115,7 +1136,7 @@ export class Sim {
   }
 
   /** Keep bodies from overlapping. Engaged blocks and the QB are left alone. */
-  private separate(): void {
+  private separate(dt: number): void {
     const a = this.actors;
     for (let i = 0; i < a.length; i++) {
       for (let j = i + 1; j < a.length; j++) {
@@ -1128,7 +1149,7 @@ export class Sim {
         if (this.phase === 'air' && (p === this.intended || q === this.intended)) continue;
         const d = dist(p, q);
         if (d >= BODY || d < 1e-6) continue;
-        const push = (BODY - d) / d;
+        const push = Math.min(BODY - d, SHOVE * dt) / d;
         const dx = (q.x - p.x) * push, dy = (q.y - p.y) * push;
         // The QB doesn't get moved. While routes are being run, defenders give
         // way to receivers (no shoving a man off his route); once the ball is
@@ -1357,18 +1378,15 @@ export class Sim {
     if (steer) { want.x = this.userMove.x; want.y = this.handed && this.runT < 0.6 ? Math.min(this.userMove.y, 0.1) : this.userMove.y; } // (a pull back, as if to throw, doesn't send the back the wrong way)
     else if (!seen) want.y = Math.min(want.y, -0.35); // always keep going forward
     const wl = Math.hypot(want.x, want.y);
-    const turn = Math.min(1, (steer || this.handed ? 9 : 5) * dt);
     const tr = this.trick && this.t < this.trick.until ? this.trick : null, mv = tr && MOVES[tr.kind];
-    const speed = c.speed * (c.kind === 'qb' ? 1 : this.handed ? 0.97 : 0.9) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1) * (seen && !steer ? seen.pace : 1) * (this.handed ? this.hand!.bump(c) : 1); // gathers himself after the catch, or after a hit
-    c.vel = {
-      x: lerp(c.vel.x, (want.x / wl) * speed, turn),
-      y: lerp(c.vel.y, (want.y / wl) * speed, turn),
-    };
-    const vl = Math.hypot(c.vel.x, c.vel.y) || 1;
+    const speed = c.speed * (c.kind === 'qb' ? 1 : this.handed ? 0.97 : 0.93) * clamp(this.runStart + this.runT / 0.5, 0, 1) * (steer ? clamp(wl, 0.5, 1) : 1) * (mv ? mv.pace : 1) * (this.t < this.slowed ? 0.62 : 1) * (seen && !steer ? seen.pace : 1) * (this.handed ? this.hand!.bump(c, dt) : 1); // gathers himself after the catch, or after a hit
+    // he has to push off to change direction, like everybody else: a hard cut costs him a step
+    const ax = (want.x / wl) * speed - c.vel.x, ay = (want.y / wl) * speed - c.vel.y, need = Math.hypot(ax, ay), push = Math.min(1, ((steer ? CUT_YOU : CUT_OWN) * dt) / (need || 1));
+    c.vel = { x: c.vel.x + ax * push, y: c.vel.y + ay * push };
     const x0 = c.x, y0 = c.y;
-    c.x += (c.vel.x / vl) * speed * dt;
-    c.y += (c.vel.y / vl) * speed * dt;
-    if (tr && mv!.side) c.x += tr.side * mv!.side * YD * dt; // the cut
+    c.x += c.vel.x * dt;
+    c.y += c.vel.y * dt;
+    if (tr && mv!.side) c.x += tr.side * mv!.side * YD * dt * 1.45 * Math.sin(clamp((this.t - tr.at) / mv!.secs, 0, 1) * Math.PI); // the cut: out and gathered again
     if (!steer) this.ownMove(c, active);
 
     // Out of bounds the moment his foot touches the sideline; a touchdown only
@@ -1422,7 +1440,7 @@ export class Sim {
       if (this.held(d) && !(this.handed && this.hand!.reachesFor(c, d))) continue; // blocked: can't make the tackle
       if (dist(d, c) < TACKLE_DIST && this.contact(c, d)) return;
     }
-    this.separate();
+    this.separate(dt);
   }
 
 
@@ -1537,8 +1555,8 @@ export class Sim {
   }
   /** Stays on him, between him and the ball. */
   private stayOn(b: Actor, d: Actor, focus: Actor, dt: number): void {
-    const u = unit(d, focus);
-    moveToward(b, { x: d.x + u.x * 5, y: d.y + u.y * 5 }, b.speed * 2 * dt);
+    const at = Math.atan2(b.y - d.y, b.x - d.x), to = Math.atan2(focus.y - d.y, focus.x - d.x), off = Math.atan2(Math.sin(to - at), Math.cos(to - at)), a = at + clamp(off, -0.45, 0.45); // (he works his way around him, he doesn't whip around)
+    moveToward(b, { x: d.x + Math.cos(a) * 5, y: d.y + Math.sin(a) * 5 }, b.speed * 1.15 * dt);
   }
 
   /**
@@ -1547,8 +1565,10 @@ export class Sim {
    * can still get to him (blocked ones count far less), leaning upfield.
    */
   private lane(c: Actor, active: Actor[]): Vec {
+    if (this.t < this.laneAt) return this.laneWas;
     let best = { x: 0, y: -1 }, bestScore = -Infinity;
-    for (const deg of [-75, -50, -30, -12, 0, 12, 30, 50, 75]) {
+    const going = Math.hypot(c.vel.x, c.vel.y) > YD ? Math.atan2(c.vel.x, -c.vel.y) : 0;
+    for (const deg of [-75, -60, -45, -32, -20, -10, 0, 10, 20, 32, 45, 60, 75]) {
       const a = (deg * Math.PI) / 180, dir = { x: Math.sin(a), y: -Math.cos(a) };
       let room = 12 * YD;
       for (const d of active) {
@@ -1558,10 +1578,11 @@ export class Sim {
         room = Math.min(room, off * (this.held(d) ? 2.5 : 1));
       }
       if (c.x + dir.x * 8 * YD < FIELD_LEFT + 3 || c.x + dir.x * 8 * YD > FIELD_RIGHT - 3) room -= 6; // don't run out of room
-      const score = Math.min(room, 3.5 * YD) + Math.cos(a) * 2.5 * YD; // a hole big enough is enough: then the most upfield one
+      const score = Math.min(room, 3.5 * YD) + Math.cos(a) * 2.5 * YD - Math.min(Math.abs(a - going), 1.4) * 1.3 * YD; // a hole big enough is enough: then the most upfield one, and the one he's already running to
       if (score > bestScore) { bestScore = score; best = dir; }
     }
-    return best;
+    this.laneAt = this.t + 0.09; // (he looks up ten times a second, not every instant)
+    return (this.laneWas = best);
   }
 
   /** A run after the catch counts as a catch; a handoff or a QB run is a run. */
