@@ -18,7 +18,7 @@ export interface Outfit { jersey: string; trim: string; helmet: string; stripe: 
 export interface Look {
   fit: Outfit; num: number | null; skin: number; big: boolean; gloves: string | null; sleeve: number;
   /** Not a player: a cap (the referee, in stripes; a coach), a band hat with a plume, or just hair (the cheer squad). */
-  hat?: 'cap' | 'shako' | 'hair'; stripes?: boolean; horn?: boolean; poms?: string;
+  hat?: 'cap' | 'shako' | 'hair'; stripes?: boolean; horn?: boolean; poms?: string; skirt?: boolean;
 }
 
 const SHOE = '#3b3858';
@@ -270,30 +270,30 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
   const fill = (p: P3, q: P3, r0: number, r1: number, t: Two, lit: readonly number[] | null = null) => g.cel(p[0], p[1], q[0], q[1], r0, r1, t[0], t[1], 0, lit);
   const far = (away: number) => (away > 2.6 ? 1 : 0);
   const parts: [number, () => void][] = [];
-  const hf = -Math.sin(b[1]) * 6, hu = b[0], [sf, su, armZ] = shoulders(b, big), wide = look.hat ? 7.6 : 9 + big * 2.2;
-  const pants = two(T.pants), hip = [at(hf, 3 + big * 1.6, hu + 1), at(hf, -3 - big * 1.6, hu + 1)] as const, seat = 5.4 + big * 1.7;
+  const hf = -Math.sin(b[1]) * 6, hu = b[0], [sf, su, armZ] = shoulders(b, big), slim = look.skirt ? 1 : look.hat ? 0.5 : 0, wide = 9 + big * 2.2 - slim * 3.3; // (no pads)
+  const pants = two(T.pants), hip = [at(hf, 3 + big * 1.6, hu + 1), at(hf, -3 - big * 1.6, hu + 1)] as const, seat = 5.4 + big * 1.7 - slim;
 
   const leg = (side: number, fwd: number, up: number) => {
     const hs = side * (3.7 + big * 1.6), fs = side * (4 + big * 2 + b[13]) + b[side > 0 ? 18 : 19];
     const [kf, ku, ef, eu] = bend(hf, -hu, hf + fwd, -(2.5 + up), 18, 18, 1);
     const top = at(hf, hs, hu), knee = at(kf, lerp(hs, fs, 0.5) + side, -ku), foot = at(ef, fs, -eu);
     const tip = ef < kf ? clamp((-eu - 4) / 14, 0, 1) * 1.25 : 0, toe = at(ef + 6 * Math.cos(tip), fs + side * 0.8, -eu - 1 - 5.4 * Math.sin(tip)), heel = at(ef - 1.6 * Math.cos(tip), fs, -eu - 0.6 + 1.4 * Math.sin(tip)); // kicked up behind him the toes hang down
-    const d = (knee[2] + foot[2]) / 2, ankle = mid(knee, foot, 0.86), cuff = mid(top, knee, 0.9), r = 5.3 + big * 1.7, rk = 3.9 + big;
+    const d = (knee[2] + foot[2]) / 2, ankle = mid(knee, foot, 0.86), cuff = mid(top, knee, 0.9), r = 5.3 + big * 1.7 - slim * 1.3, rk = 3.9 + big - slim * 0.8;
     parts.push([d + 40, () => {
       const f = far(d);
       ink(knee, ankle, 3.6 + big * 0.9, 2.6 + big * 0.5); ink(heel, toe, 2.7, 2.2); ink(top, knee, r, rk);
       fill(knee, ankle, 3.6 + big * 0.9, 2.6 + big * 0.5, two(T.sock, f));
       fill(heel, toe, 2.7, 2.2, two(T.shoe, f));
-      if (e) ink(cuff, knee, rk, rk - 0.6); // the end of the pants
+      if (e && !look.skirt) ink(cuff, knee, rk, rk - 0.6); // the end of the pants
       fill(top, knee, r, rk, two(T.pants, f));
-      if (side * sn > 0.45 && k > 0.62) { const w = side * r * 0.35, a = mid(top, knee, 0.12), z = mid(top, knee, 0.92); fill([a[0] + w * cs, a[1], 0], [z[0] + w * cs * 0.7, z[1], 0], 1, 0.9, two(T.pants === T.trim ? T.jersey : T.trim, f)); } // a stripe down the side we see
+      if (side * sn > 0.45 && k > 0.62 && !look.skirt) { const w = side * r * 0.35, a = mid(top, knee, 0.12), z = mid(top, knee, 0.92); fill([a[0] + w * cs, a[1], 0], [z[0] + w * cs * 0.7, z[1], 0], 1, 0.9, two(T.pants === T.trim ? T.jersey : T.trim, f)); } // a stripe down the side we see
     }]);
   };
   const arm = (side: number, fwd: number, up: number, out: number, way: number) => {
     const z = armZ, tf = sf + side * wide * Math.sin(b[17]), sh = at(tf, side * wide * Math.cos(b[17]), su - 3.2);
     const [jf, ju, ef, eu] = bend(tf, -(su - 3), sf + fwd * z, -(su - 3 + up * z), 14 * z, 14 * z, way);
     const el = at(jf, side * (wide + 3) + (out - side * wide) * 0.3, -ju), hand = at(ef, out + side * big * 1.6, -eu);
-    const d = (el[2] + hand[2]) / 2, cuff = mid(sh, el, 0.62), in0 = mid(sh, el, 0.3), wrist = mid(el, hand, 0.84), r = 4.7 + big * 1.1, rc = 4.1 + big, re = 3.1 + big * 0.9, rh = 2.6 + big * 0.5;
+    const d = (el[2] + hand[2]) / 2, cuff = mid(sh, el, 0.62), in0 = mid(sh, el, 0.3), wrist = mid(el, hand, 0.84), r = 4.7 + big * 1.1 - slim * 1.3, rc = 4.1 + big - slim * 1.1, re = 3.1 + big * 0.9 - slim * 0.6, rh = 2.6 + big * 0.5 - slim * 0.4;
     const has = !!ball && side > 0 === (ball !== 'left' && ball !== 'tuckL');
     parts.push([d - (up > 8 ? 1 : 0), () => {
       const f = far(d), skin = two(SKIN[look.skin], f), fore = look.sleeve & (side > 0 ? 1 : 2) ? two(T.trim, f) : skin, glove = look.gloves ? two(look.gloves, f) : skin;
@@ -320,7 +320,12 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
   parts.push([front, () => {
     fill(hip[0], hip[1], seat, seat, pants);
     const tw = wide * Math.sin(b[17]), tc = wide * Math.cos(b[17]), S0 = at(sf + tw, tc, su - 2.6), S1 = at(sf - tw, -tc, su - 2.6), ws = 3 + big * 2.2, lo = lerp(hf, sf, 0.24), lu = lerp(hu, su, 0.24), W0 = at(lo, ws, lu), W1 = at(lo, -ws, lu), N0 = at(sf - 3, 0, su - 0.6), N1 = at(sf + 3, 0, su - 0.6), M = at(lerp(hf, sf, 0.62), 0, lerp(hu, su, 0.62));
-    const rs = 5.6 + big * 0.9, rw = 4.8 + big * 1.3, rm = 6.6 + big * 2.2;
+    const rs = 5.6 + big * 0.9 - slim * 1.7, rw = 4.8 + big * 1.3 - slim * 0.9, rm = 6.6 + big * 2.2 - slim * 2;
+    if (look.skirt) { // pleats, all the way round
+      const pleats = Array.from({ length: 11 }, (_, i) => { const a = (i / 11) * TAU + 0.2, c = Math.cos(a), s = Math.sin(a); return { i, p: at(hf + c * 2.6, s * 3.6, hu + 3.4), q: at(hf + c * 6.4, s * 7.6, hu - 8.6) }; }).sort((x, y) => y.q[2] - x.q[2]);
+      for (const { p, q } of pleats) ink(p, q, 2.1, 2.4);
+      for (const { i, p, q } of pleats) fill(p, q, 2.1, 2.4, two(i & 1 ? T.trim : T.jersey));
+    }
     const shapes: [P3, P3, number, number][] = [[W0, S0, rw, rs], [W1, S1, rw, rs], [S0, S1, rs, rs], [N0, N1, 4.6 + big, 4.6 + big], [M, at(sf, 0, su - 3), rm, rm + 0.6], [W0, W1, rw, rw]];
     for (const q of shapes) ink(...q);
     const half = Math.abs(S0[0] - S1[0]) / 2 + rs, cx = (S0[0] + S1[0]) / 2, cy = (S0[1] + W0[1] + W1[1] + S1[1]) / 4, tall = Math.abs((W0[1] + W1[1]) / 2 - (S0[1] + S1[1]) / 2) / 2 + rs;
@@ -340,12 +345,17 @@ export function drawBody(g: Px, look: Look, b: Bones, k: number, yaw: number, ga
     const on = (f: number, s: number, u: number): P3 => { const away = f * hc - s * hs; return [hx + f * hs + s * hc, hy - u - away * 0.2, away]; };
     if (look.hat) { // no helmet
       const c = on(0.4, 0, -0.4), sk = two(SKIN[look.skin]), hair = two(HAIR[look.skin]), front = clamp((0.75 - hc) / 0.6, 0, 1), cap = two(look.hat === 'shako' ? T.helmet : T.stripe), dome = (p: P3, q: P3, r0: number, r1: number, t: Two) => { ink(p, q, r0, r1); fill(p, q, r0, r1, t); };
-      if (look.hat === 'hair') { const p = on(-6, 0, 3), q = on(-10, 0, -8), d = () => dome(p, q, 2.7, 1.5, hair); if (hc < 0) d(); else parts.push([-7, d]); }
+      // a high ponytail with a bow, swinging
+      if (look.skirt) { const sw = Math.sin(b[4] * 0.35) * 2, p = on(-5, 0, 6.4), m = on(-10, sw, 4), q = on(-11, sw * 1.6, -8), d = () => { ink(p, m, 3, 3.4); ink(m, q, 3.4, 1.4); fill(m, q, 3.4, 1.4, hair); fill(p, m, 3, 3.4, hair); for (const s of [-1, 1]) { const w = on(-4.6, s * 3.4, 8.2); dome(p, w, 0.9, 2, two(look.poms ?? T.trim)); } }; if (hc < 0.2) d(); else parts.push([-7, d]); }
       ink(c, c, 7, 7); fill(c, c, 7, 7, hair);
       if (front > 0) { const f = on(2.6, 0, -1.3), w = 5.7 * lerp(0.6, 1, front); g.cel(f[0], f[1] - 0.4, f[0], f[1] + 0.6, w, w * 0.94, sk[0], sk[1]); }
       if (hc < 0.35) {
         for (const s of [2.3, -2.3]) { const q = on(6.6, s, -0.6); if (q[2] < 1.4) g.rect(q[0] - 0.8, q[1] - 1.1, 1.7, 2.3, EYE); }
         const m = on(6.6, 0, -4.4); if (hc < -0.2) g.rect(m[0] - 1.7, m[1] - 0.4, 3.4, 1, pack(shade(SKIN[look.skin], -0.45)));
+      }
+      if (look.hat === 'hair') { // his hair on top, hers parted, with a strand on both sides of her face
+        const l = on(0.4, -3.4, 4.3), r = on(0.4, 3.4, 4.3); fill(l, r, 3.5, 3.5, hair);
+        if (look.skirt) for (const s of [-1, 1]) { const t = on(2, s * 6.2, 2), u = on(2.4, s * 6, -4.4); if (t[2] < 4) fill(t, u, 1.7, 0.9, hair); }
       }
       if (look.hat === 'cap') { dome(on(-1.6, 0, 4), on(1.6, 0, 4), 5.4, 5.4, cap); dome(on(5.2, 0, 2.4), on(9, 0, 1.6), 1.5, 1.3, cap); }
       if (look.hat === 'shako') {

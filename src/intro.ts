@@ -2,7 +2,7 @@
 // down to the sideline with the matchup up; the home team bursts through its banner and runs right at you (smoke,
 // flames, fireworks, the band and the cheer squad); then the coin toss at midfield, and who gets the ball.
 import type { Theme } from './arena';
-import { type Look, type Outfit, lookOf, outfit } from './body';
+import { type Look, type Outfit, SKIN, lookOf, outfit } from './body';
 import { C } from './config';
 import { drawText, textWidth } from './font';
 import type { Side } from './match';
@@ -48,10 +48,10 @@ export function bandsman(i: number, kit: TeamColor, colors: [string, string]): L
   const fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' });
   return { ...plain(lookOf(`BAND${i}`, 'wr', kit)), hat: 'shako', gloves: '#fbf8ef', horn: i % 3 !== 2, fit: { ...fit, sock: fit.pants } };
 }
-/** One of the cheer squad. */
-export function cheerer(i: number, kit: TeamColor, colors: [string, string]): Look {
-  const fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: i & 1 ? '#fff1e8' : colors[0] });
-  return { ...plain(lookOf(`SPIRIT${i}`, 'wr', kit)), hat: 'hair', poms: i & 1 ? colors[1] : '#fbf8ef', fit: { ...fit, sock: '#f2f0ea' } };
+/** One of the cheer squad: every fifth is a guy. */
+export function cheerer(i: number, colors: [string, string]): Look {
+  const l = plain(lookOf(`SPIRIT${i * 3}`, 'wr', 'blue')), guy = i % 5 === 3, fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' }), legs = SKIN[l.skin];
+  return { ...l, hat: 'hair', skirt: !guy, poms: i & 1 ? fit.trim : '#fbf8ef', fit: guy ? { ...fit, sock: fit.pants } : { ...fit, pants: legs, sock: legs, shoe: '#fbf8ef' } };
 }
 
 interface Bit { x: number; f: number; z: number; vx: number; vf: number; vz: number; life: number; color: number; size: number; fire?: boolean }
@@ -156,7 +156,7 @@ export class Intro {
     this.runners.forEach((r, i) => { const at = this.runner(i); if (at.on && at.f < ARCH_F) people.push({ look: r.look, x: at.x, f: at.f, yaw: at.yaw, pose: 'run', speed: SPEED }); else people.push({ look: r.look, x: -99, f: 0, yaw: 0, pose: 'run' }); });
     for (let i = 0; i < 10; i++) { // the cheer squad lines the way
       const s = i & 1 ? 1 : -1, n = i >> 1, up = Math.abs(Math.sin(this.t * 6 + n * 0.9 + (s > 0 ? 1.5 : 0)));
-      people.push({ look: this.crew(i, () => cheerer(i, kit, own)), x: MID + s * (7.4 + n * 1.5), f: 21 - n * 5.2, z: up * 0.55, yaw: Math.PI + s * 0.45, pose: up > 0.45 ? 'cheer' : 'spread' });
+      people.push({ look: this.crew(i, () => cheerer(i, own)), x: MID + s * (7.4 + n * 1.5), f: 21 - n * 5.2, z: up * 0.55, yaw: Math.PI + s * 0.45, pose: up > 0.45 ? 'cheer' : 'spread' });
     }
     if (college) for (let i = 0; i < 20; i++) { // the band, along the wall
       const s = i & 1 ? 1 : -1, n = i >> 1, step = Math.floor(this.t * 4 + i * 0) & 1;
