@@ -73,8 +73,8 @@ function fit(): void {
   const inset = turned // the top of the phone is at the left of the picture
     ? { left: px(pad.paddingTop) / w, right: px(pad.paddingBottom) / w, bottom: px(pad.paddingLeft) / h, top: 0 }
     : { left: px(pad.paddingLeft) / w, right: px(pad.paddingRight) / w, bottom: px(pad.paddingBottom) / h, top: px(pad.paddingTop) / h };
-  if (!game.sideways && w > h) { // a menu: an iPhone keeps the same room on both sides, but the notch is only on one; the other just has round corners
-    const way = (window as unknown as { orientation?: number }).orientation ?? window.screen.orientation?.angle ?? 0, round = 16 / w;
+  if (!turned && w > h) { // an iPhone keeps the same room on both sides, but the notch is only on one; the other just has round corners
+    const way = (window as unknown as { orientation?: number }).orientation ?? window.screen.orientation?.angle ?? 0, round = (game.sideways ? 22 : 16) / w;
     if (way === 90) inset.right = Math.min(inset.right, round); else if (way === -90 || way === 270) inset.left = Math.min(inset.left, round);
   }
   const v = game.sideways ? landscapeView(w / h, inset) : w > h ? landscapePage(w / h, inset) : portraitView(w / h, inset);

@@ -247,6 +247,19 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(cam.worst < 0.01 && cam.up, `the camera maps the field to the screen and back (off by ${cam.worst.toExponential(0)} px)`);
   check(cam.inView && cam.colours > 60, `the whole offense is in the picture (${cam.w}x${cam.h}, ${cam.colours} colours)`);
+  // from the middle and from both hashes, on a phone with a notch: every receiver stays where you can see him, beside the notch and under the score strip
+  const sees = await G(() => {
+    const g = window.__game, v0 = g.view, d = g.match.drive, was = { off: g.match.offense, ballOn: d.ballOn, ballX: d.ballX, play: g.play }; let n = 0, out = 0, score = 0, wide = 0; g.paused = true;
+    g.setView({ ...v0, left: 22, right: 10 }); const v = g.view;
+    for (const X of [-6.67, 0, 6.67]) for (const play of window.__plays.filter((p) => !p.run)) {
+      g.history = []; g.throws = []; g.match.offense = 'you'; Object.assign(d, { ballOn: 40, ballX: X, down: 1, toGo: 10 }); g.sim.forceCall = 'c3'; g.startHuddle(); g.pickPlay(play);
+      const s = g.sim; s.snap(); wide = Math.max(wide, g.stage.cam.zoom);
+      while (s.phase === 'live' && s.t < 2.8) { s.update(1 / 30); for (const r of s.receivers) { const q = g.stage.project(r, 1); n++; if (q.x < v.left || q.x > v.w - v.right) out++; else if (q.y < 15) score++; } }
+    }
+    g.setView(v0); g.paused = false; g.sim.forceCall = null; g.match.offense = was.off; Object.assign(d, { ballOn: was.ballOn, ballX: was.ballX }); g.startHuddle(); g.pickPlay(was.play);
+    return { out: (100 * out) / n, score: (100 * score) / n, n };
+  });
+  check(sees.out < 1.5 && sees.score < 1, `from the middle and both hashes the receivers stay in the picture (${sees.out.toFixed(1)}% of the time outside it, ${sees.score.toFixed(1)}% under the score)`);
 
   // 3d. Throwing: a pull goes where the finger points, a ball nobody catches comes down on the grass, a caught
   // one ends up in his hands, and the field still goes to the screen in one piece (that's what keeps it smooth).
@@ -350,13 +363,13 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await throwPlay('aim', { x: 200, y: 130 }, { x: 150, y: 105 }, 'smoke-aim.png');
 
   // 4b2. No two snaps are the same: the same play against the same call doesn't always leave the same man open.
-  // (from the middle of the field, not wherever the last throw ended: on a hash it's ~10% more)
+  // (one call from the middle, one from each hash: the defense has to hold up on the wide side too)
   const vary = await G(() => {
     const g = window.__game, { readReceiver } = window.__cpu; g.paused = true; let top = 0, all = 0, jammed = 0, snaps = 0; const keyed = new Set();
     for (const id of ['smash', 'y-cross', 'flood', 'double-post', 'slants', 'four-verts']) for (const call of ['c3', 'c1-press', 'c4']) {
       const by = {}; let n = 0;
       for (let i = 0; i < 16; i++) {
-        g.history = []; g.throws = []; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.match.drive.ballX = 0; g.match.drive.down = 1; g.sim.forceCall = call; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id));
+        g.history = []; g.throws = []; g.match.offense = 'you'; g.match.kickoffBy = null; g.match.tryChoice = false; g.match.drive.ballOn = 35; g.match.drive.ballX = call === 'c3' ? 6.67 : call === 'c4' ? -6.67 : 0; g.match.drive.down = 1; g.sim.forceCall = call; g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === id));
         const s = g.sim; s.snap(); snaps++; if (s.keyed) keyed.add(s.keyed.id); if (s.receivers.some((r) => r.jam > 0)) jammed++; while (s.phase === 'live' && s.t < 1.8) s.update(1 / 40); if (s.phase !== 'live') continue;
         const best = s.receivers.map((q) => [readReceiver(s, q).margin, q.id]).sort((a, b) => b[0] - a[0])[0][1]; by[best] = (by[best] || 0) + 1; n++;
       }
@@ -489,6 +502,12 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const fb = await G(() => window.__game.flipButton);
   await tap({ x: fb.x + fb.w / 2, y: fb.y + fb.h / 2 });
   check(await G((c) => !window.__game.sim.mirror && window.__game.flipped && window.__game.sim.call.id === c, hashes.call), 'FLIP mirrors the play at the line (same defensive look)');
+  const strong = await G(() => { // the nickel back and the strong safety play the side where most receivers are, whichever that is
+    const g = window.__game, keep = { X: g.match.drive.ballX, play: g.play, call: g.sim.forceCall }, out = [];
+    for (const X of [-6.67, 6.67]) { g.match.drive.ballX = X; g.sim.forceCall = 'c3'; let n = 0; for (let i = 0; i < 12; i++) { g.startHuddle(); g.pickPlay(window.__plays.find((p) => p.id === 'flood')); const s = g.sim, z = s.actors.find((a) => a.id === 'SS').zone; if (Math.sign(z.x) === -Math.sign(X)) n++; } out.push(n); }
+    g.match.drive.ballX = keep.X; g.sim.forceCall = keep.call; g.startHuddle(); g.pickPlay(keep.play); return out;
+  });
+  check(strong[0] === 12 && strong[1] === 12, `on either hash the strong safety plays the wide side, where the receivers are (${strong.join(' and ')} of 12)`);
   await G(new Function(offense + ' g.match.drive.ballX = 0; g.startHuddle();'));
 
   // 6. Hold the ball against an all-out blitz: should get sacked (a tap with no drag just snaps).

@@ -159,6 +159,11 @@ export interface Tendency { short: number; focus: string | null; focusShare: num
 
 /** Hash marks: yards either side of the middle of the field. */
 export const HASH_YD = 6.67;
+/** How often the corner on the wide side stays down in the flat when the ball is on a hash (cloudy()). */
+const CLOUD = 0.42;
+/** A defensive call turned round: the men who play a side, and the zones. */
+const OTHER_SIDE: Partial<Record<DefId, DefId>> = { CB_L: 'CB_R', CB_R: 'CB_L', DE_L: 'DE_R', DE_R: 'DE_L', DT_L: 'DT_R', DT_R: 'DT_L' };
+const otherZone = (z: ZoneKey): ZoneKey => z.replace(/[LR](?=\d?$)/, (s) => (s === 'L' ? 'R' : 'L')) as ZoneKey;
 const NO_TUNING = { speed: 1, react: 0, catchBonus: 0 };
 
 export interface Ball {
@@ -442,17 +447,24 @@ export class Sim {
   private def(id: DefId): Actor { return this.actors.find((x) => x.id === id)!; }
 
   private applyCall(): void {
-    const call = this.call;
-    for (const id of call.rush) this.def(id).job = 'rush';
+    const call = this.call, eligible = this.eligible, ballPx = fx(this.ballX); // sides and strength are measured from the ball
+    const sideRecs = (side: number) => eligible.filter((r) => (r.x - ballPx) * side > 0).sort((p, q) => Math.abs(q.x - ballPx) - Math.abs(p.x - ballPx));
+    const strength = Math.sign(sideRecs(1).length - sideRecs(-1).length); // +1 = more receivers to the right
+    // The calls are drawn up with the offense's strong side on the right: if it's on the left they're turned round, so
+    // the nickel back and the strong safety are where the receivers are.
+    const turn = strength < 0, flip = turn ? -1 : 1, man = (id: DefId): DefId => (turn ? OTHER_SIDE[id] ?? id : id);
+    if (turn) for (const id of ['WILL', 'SAM', 'FS', 'SS'] as const) this.def(id).x = fx(-DEF_BASE[id].x + this.ballX * (DEF_BASE[id].kind === 'db' ? 0.3 : 1));
+    for (const id of call.rush) this.def(man(id)).job = 'rush';
     for (const [id, z] of Object.entries(call.zones)) {
-      const d = this.def(id as DefId);
+      const d = this.def(man(id as DefId));
       d.job = 'zone';
-      d.zone = ZONES[z];
+      d.zone = ZONES[turn ? otherZone(z) : z];
     }
+    this.cloudy();
 
     // Man-to-man: corners take the widest receiver on their side, then the
     // rest are matched by position (DBs on wideouts, linebackers on backs/TEs).
-    const pool = call.man.map((id) => this.def(id)), eligible = this.eligible;
+    const pool = call.man.map((id) => this.def(man(id)));
     const recs = [...eligible].sort((p, q) => Math.abs(q.x - fx(this.ballX)) - Math.abs(p.x - fx(this.ballX)));
     const take = (d: Actor, r: Actor) => {
       d.job = 'man';
@@ -473,7 +485,7 @@ export class Sim {
       if (!pool.length) break;
       const cost = (d: Actor) => {
         const mismatch = r.kind === 'wr' ? (d.kind === 'db' ? 0 : 20) : d.kind === 'lb' ? 0 : 8;
-        return mismatch + Math.abs(fx(DEF_BASE[d.id as DefId].x + this.ballX) - r.x) / YD;
+        return mismatch + Math.abs(fx(DEF_BASE[d.id as DefId].x * flip + this.ballX) - r.x) / YD;
       };
       take(pool.reduce((best, d) => (cost(d) < cost(best) ? d : best)), r);
     }
@@ -493,9 +505,6 @@ export class Sim {
       ? (Math.random() < 0.5 ? 'zero' : 'one')
       : Math.random() < 0.35 ? (call.shell === 'one' ? 'two' : 'one') : call.shell;
     this.shell = shown;
-    const ballPx = fx(this.ballX); // sides and strength are measured from the ball
-    const sideRecs = (side: number) => eligible.filter((r) => (r.x - ballPx) * side > 0).sort((p, q) => Math.abs(q.x - ballPx) - Math.abs(p.x - ballPx));
-    const strength = Math.sign(sideRecs(1).length - sideRecs(-1).length); // +1 = more receivers to the right
     for (const d of this.defense) {
       if (d.job === 'man' && d.man) {
         const r = d.man;
@@ -528,7 +537,7 @@ export class Sim {
           d.x = two ? lerp(two.x, fx(zside * 4.6 + this.ballX), 0.4) : fx(z.x * 0.7 + this.ballX * 0.6);
           d.y = fy(two ? 5 : 6);
         } else if (!z.deep && d.kind === 'lb') {
-          d.x = fx(DEF_BASE[d.id as DefId].x + strength * 1.5 + this.ballX); // slide toward the strength
+          d.x = fx(DEF_BASE[d.id as DefId].x * flip + strength * 1.5 + this.ballX); // slide toward the strength
         }
       }
       if (d.id === 'SS' && d.kind === 'lb' && !d.zone?.deep) { // the fourth linebacker: on the edge of the box, over the tight end
@@ -582,9 +591,26 @@ export class Sim {
     }
   }
 
+  /**
+   * On a hash there's a lot of grass to the wide side, and the man in the flat over there would be open every time.
+   * So now and then the corner stays down in it and somebody else takes the deep part behind him: the short throw is
+   * gone, but there's room over the corner's head.
+   */
+  private cloudy(): void {
+    const side = -Math.sign(this.ballX);
+    if (!side || Math.random() > CLOUD * Math.min(1, Math.abs(this.ballX) / 5)) return;
+    const S = side < 0 ? 'L' : 'R', cb = this.def(`CB_${S}`), at = (z: ZoneKey) => this.defense.find((d) => d.zone === ZONES[z]), under = at(`curlFlat${S}`);
+    if (cb.zone === ZONES[`deep3${S}`] && under?.kind === 'db') under.zone = cb.zone;
+    else if (cb.zone === ZONES[`deep4${S}1`]) {
+      at(`deep4${S}2`)!.zone = ZONES[`deepHalf${S}`];
+      if (under) under.zone = ZONES[`hook${S}`];
+    } else return;
+    cb.zone = ZONES[`flat${S}`];
+  }
+
   /** Where a safety stands before the snap for the shell being shown. */
   private alignSafety(d: Actor, shell: Shell, strength: number): void {
-    const fsSide = d.id === 'FS' ? -1 : 1;
+    const fsSide = (d.id === 'FS') === (strength >= 0) ? -1 : 1;
     const bx = this.ballX * 0.4;
     if (shell === 'two') { d.x = fx(fsSide * rand(8, 11) + bx); d.y = fy(rand(11, 13)); return; }
     if (shell === 'one' && d.id === 'FS') { d.x = fx(rand(-2, 2) + bx); d.y = fy(rand(12, 14)); return; }
@@ -1131,7 +1157,8 @@ export class Sim {
 
   private zoneTarget(z: ZoneDef, d: Actor): Vec {
     if (z.spy) return { x: this.qb.x, y: Math.min(this.qb.y - 6 * YD, LOS_Y - 2 * YD) }; // mirror the QB from 6 yards
-    const shift = this.ballX * (z.deep || z.wide ? 0.35 : 0.9); // zones slide toward the ball (deep and flat ones less)
+    // zones slide toward the ball (deep and flat ones less, and hardly at all on the wide side: that's where the grass is)
+    const field = z.x * this.ballX < 0, shift = this.ballX * (z.deep ? (field ? 0.15 : 0.35) : z.wide ? (field ? 0.1 : 0.35) : field ? 0.7 : 0.9);
     const x0 = fx(z.x - z.wx + shift), x1 = fx(z.x + z.wx + shift);
     // sitting on short throws: underneath zones play shallower; deep zones creep up (and leave room over the top)
     const sq = this.squat * (z.deep ? 4 : 2.5);

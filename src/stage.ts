@@ -21,6 +21,7 @@ const ease = (t: number) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
 // the camera: tilted down PITCH, BACK yards from the spot it looks at; that spot sits at LOW of the picture's height
 const PITCH = 0.62, SN = Math.sin(PITCH), CS = Math.cos(PITCH), BACK = 35, LOW = 0.715, WIDTH = 43.5;
+const CLOSEST = 1.04, FARTHEST = 0.8, DEEP = 24, ROOM = 1.7, ON = 11, WIDEST = 25; // framing a play: the zoom, how deep the routes that have to fit go, the yards kept clear beside a man, how far he runs on past his route, and how near the sideline still counts
 const MAN = 2.9, TALL = MAN / 80; // yards: players are drawn a little bigger than life (2 yards) so you can read them; and yards per life-size dot
 const HAND = MAN * 0.8, CHEST = MAN * 0.665, GRASS = 0.18; // yards: how high the ball leaves the QB's hand, is caught, and lies on the grass
 const FALL = 19; // yards a second, every second: a loose ball drops fast
@@ -81,6 +82,8 @@ export class Stage {
   protected o(n: number): number { return Math.max(1, R(n * this.fine)); }
   cam = { u: 0, d: 0, zoom: 1 };
   protected rest = { u: 0, d: 0, zoom: 1 };
+  /** What the notch and the round corners take at the left and the right of the picture (logical pixels): the play is framed between them. */
+  safe = { l: 0, r: 0 };
   protected f = 0;
   /** The camera: how far back, how it's tilted (sine and cosine), where the spot it looks at sits in the picture, yards it sees across there. */
   protected lens = { back: BACK, sn: SN, cs: CS, low: LOW, wide: WIDTH };
@@ -166,15 +169,25 @@ export class Stage {
     return { x: CX + u * YD, y: LOS_Y - (this.cam.d + dx) * YD };
   }
 
-  /** Frames the coming play: everybody and every short route in the picture, as close as that allows. */
+  /**
+   * Frames the coming play: everybody and every route up to DEEP yards in the part of the picture you can see (not behind
+   * the notch), as close as that allows. From a hash that means looking toward the wide side.
+   */
   frame(sim: Sim): void {
     const pts: [number, number][] = sim.actors.filter((a) => a.team === 'off').map((a) => [uOf(a.x), dOf(a.y)]);
-    const lo = Math.min(...pts.map((p) => p[0])), hi = Math.max(...pts.map((p) => p[0]));
-    for (const r of sim.receivers) for (const q of r.path) if (dOf(q.y) < 14) pts.push([uOf(q.x), dOf(q.y)]);
-    const u = (lo + hi) / 2, d = sim.play?.screen ? -3 : sim.play?.rollout ? -1.2 : 0;
-    let zoom = 1.04;
-    for (const [pu, pd] of pts) zoom = Math.min(zoom, ((WIDTH / 2) * (BACK + (pd - d) * CS)) / BACK / (Math.abs(pu - u) + 1.7));
-    this.rest = { u, d, zoom: clamp(zoom, 0.8, 1.04) };
+    for (const r of sim.receivers) {
+      for (const q of r.path) if (dOf(q.y) < DEEP) pts.push([uOf(q.x), dOf(q.y)]);
+      const a = r.path.at(-2) ?? r, z = r.path.at(-1), n = z ? Math.hypot(z.x - a.x, z.y - a.y) : 0; // he runs on past the end of his route: a flat goes all the way to the sideline
+      if (z && n && r.end === 'continue' && dOf(z.y) < DEEP) pts.push([clamp(uOf(z.x + ((z.x - a.x) / n) * ON * YD), -WIDEST, WIDEST), dOf(z.y)]);
+    }
+    const d = sim.play?.screen ? -3 : sim.play?.rollout ? -1.2 : 0, half = this.W / 2, left = half - this.safe.l / this.unit, right = half - this.safe.r / this.unit;
+    for (let zoom = CLOSEST; ; zoom -= 0.01) { // the closest look that has room for all of them, and where to look then
+      let from = -99, to = 99;
+      for (const [pu, pd] of pts) { const yds = (BACK + (pd - d) * CS) / (this.f * zoom); from = Math.max(from, pu + ROOM - right * yds); to = Math.min(to, pu - ROOM + left * yds); }
+      if (from > to && zoom > FARTHEST) continue;
+      this.rest = { u: (from + to) / 2, d, zoom };
+      return;
+    }
   }
 
   /** Frames the play and goes straight there: the next snap. */
@@ -199,7 +212,7 @@ export class Stage {
       want.d = Math.max(this.rest.d, dOf(sim.carrier.y) - 5);
       want.u = lerp(this.rest.u, uOf(sim.carrier.x), 0.75);
       if (sim.handed) secs = 0.6;
-      want.zoom = Math.max(this.rest.zoom, sim.handed ? 1.16 : 1.03); // (a run: closer, the holes are small)
+      want.zoom = Math.max(this.rest.zoom, sim.handed ? 1.12 : 0.97); // (a run: closer, the holes are small)
     } else if (sim.phase === 'done') { want.d = this.cam.d; want.u = this.cam.u; }
     want.d = Math.min(want.d, Math.max(this.rest.d, goal - 5));
     want.u = clamp(want.u, -12, 12);
