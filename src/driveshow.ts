@@ -7,11 +7,11 @@ import type { PlayLine } from './career/quicksim';
 import { jerseyOf } from './ratings';
 import type { Sim } from './sim';
 import { type Rect, hit, inkOn } from './ui/kit';
+import { BLUE, INK, PLATE, lowerThird, smallButton, wipe } from './ui/tv';
 import { type Vec, clamp, lerp } from './util';
 import type { View } from './view';
 
 const SET = 0.6, HOLD = 1.35, CARD = 1.15; // seconds: lined up, the caption, the card before the first play
-const DARK = 'rgba(17,24,48,0.94)', LINE = '#23233a';
 
 export interface DriveInfo {
   log: PlayLine[];
@@ -108,11 +108,7 @@ export class DriveShow {
     // the plays still to come are looked for a little every frame, so nothing stutters
     this.clips.find((c, i) => i > this.at && !c.ready)?.work(this.part === 'play' && this.snapped ? 2.5 : 6);
     this.score(ctx, v);
-    const k = this.skipButton(v);
-    ctx.fillStyle = LINE; ctx.fillRect(k.x - 1, k.y - 1, k.w + 2, k.h + 2);
-    ctx.fillStyle = '#2f3f74'; ctx.fillRect(k.x, k.y, k.w, k.h);
-    ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(k.x, k.y, k.w, 1);
-    drawText(ctx, 'SKIP', k.x + k.w / 2, k.y + 5, { align: 'center', color: C.white });
+    smallButton(ctx, this.skipButton(v), 'SKIP');
     if (this.part === 'card') this.card(ctx, v);
     if (this.part === 'between' || (this.part === 'play' && this.t < 0.28)) this.wipe(ctx, v);
     this.bar(ctx, v);
@@ -129,33 +125,26 @@ export class DriveShow {
     const cell = (text: string, bg: string, ink: string, pad = 4) => { const w = textWidth(text) + pad * 2; ctx.fillStyle = bg; ctx.fillRect(x, 4, w, 13); drawText(ctx, text, x + pad, 8, { color: ink }); x += w; };
     const total = [you.abbr, `${l.score.you}`, them.abbr, `${l.score.cpu + extra}`, when, `${down}  ${spot}`].reduce((s, t) => s + textWidth(t) + 8, 0);
     this.right = x0 + total;
-    ctx.fillStyle = LINE; ctx.fillRect(x0 - 1, 3, total + 2, 15);
-    cell(you.abbr, you.color, inkOn(you.color)); cell(`${l.score.you}`, DARK, C.white);
-    cell(them.abbr, them.color, inkOn(them.color)); cell(`${l.score.cpu + extra}`, DARK, C.white);
-    cell(when, '#2f3f74', C.white);
-    cell(`${down}  ${spot}`, DARK, C.yellow);
+    ctx.fillStyle = INK; ctx.fillRect(x0 - 1, 3, total + 2, 15);
+    cell(you.abbr, you.color, inkOn(you.color)); cell(`${l.score.you}`, PLATE, C.white);
+    cell(them.abbr, them.color, inkOn(them.color)); cell(`${l.score.cpu + extra}`, PLATE, C.white);
+    cell(when, BLUE, C.white);
+    cell(`${down}  ${spot}`, PLATE, C.yellow);
   }
 
   private card(ctx: CanvasRenderingContext2D, v: View): void {
     const { them, log } = this.info, w = Math.max(150, textWidth(them.name, 2) + 40), slide = 1 - Math.pow(1 - clamp(this.t / 0.3, 0, 1), 3), x = Math.round(lerp(-w, v.w / 2 - w / 2, slide)), y = 62, l = log[0];
-    ctx.fillStyle = LINE; ctx.fillRect(x - 1, y - 1, w + 2, 40);
+    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, 40);
     ctx.fillStyle = them.color; ctx.fillRect(x, y, w, 21);
-    ctx.fillStyle = DARK; ctx.fillRect(x, y + 21, w, 17);
+    ctx.fillStyle = PLATE; ctx.fillRect(x, y + 21, w, 17);
     drawText(ctx, them.name, x + w / 2, y + 6, { scale: 2, align: 'center', color: inkOn(them.color) });
     drawText(ctx, `BALL ON ${l.ballOn === 50 ? 'THE 50' : l.ballOn < 50 ? `THEIR ${l.ballOn}` : `YOUR ${100 - l.ballOn}`}`, x + w / 2, y + 27, { align: 'center', color: C.white });
   }
 
   /** From one play to the next: slanted bands in their colours. */
   private wipe(ctx: CanvasRenderingContext2D, v: View): void {
-    const { them } = this.info, out = this.part === 'play', k = out ? clamp(this.t / 0.28, 0, 1) : clamp(this.t / 0.25, 0, 1), W = v.w + 90;
-    const from = out ? k * W : 0, to = out ? W : k * W;
-    for (const [lag, color] of [[0, LINE], [10, them.color], [16, '#18244a']] as const) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      const a = from + (out ? lag : 0) - 45, b = to - (out ? 0 : lag) - 45;
-      if (b <= a) continue;
-      ctx.moveTo(a + 40, 0); ctx.lineTo(b + 40, 0); ctx.lineTo(b, v.h); ctx.lineTo(a, v.h); ctx.fill();
-    }
+    const { them } = this.info, out = this.part === 'play', k = clamp(this.t / (out ? 0.28 : 0.25), 0, 1);
+    wipe(ctx, v, them.color, k, out);
     if (out || k < 1) return;
     ctx.fillStyle = 'rgba(255,255,255,0.035)'; // broad stripes, sliding along
     for (let i = -2; i < v.w / 44 + 2; i++) { const x = i * 44 + ((this.t * 26) % 44); ctx.beginPath(); ctx.moveTo(x + 60, 0); ctx.lineTo(x + 82, 0); ctx.lineTo(x + 22, v.h); ctx.lineTo(x, v.h); ctx.fill(); }
@@ -172,7 +161,7 @@ export class DriveShow {
     const full = Math.floor(this.seen), part = this.seen - full, start = this.spots[0], now = lerp(this.spots[full] ?? start, this.spots[full + 1] ?? this.spots[full] ?? start, part);
     const n = Math.min(this.plays.length, Math.round(this.seen)), yds = Math.round((this.spots[Math.min(n, this.spots.length - 1)] ?? start) - start), sofar = `${n} PLAY${n === 1 ? '' : 'S'}, ${yds} YD${Math.abs(yds) === 1 ? '' : 'S'}`;
     if (w < 60) return; // (a very narrow screen)
-    ctx.fillStyle = LINE; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
     ctx.fillStyle = you.color; ctx.fillRect(x, y, z, h);
     ctx.fillStyle = them.color; ctx.fillRect(x + w - z, y, z, h);
     for (let i = 0; i < 10; i++) { ctx.fillStyle = i & 1 ? '#4ba85a' : '#55b563'; const r = Math.round(X(i * 10)), l = Math.round(X(i * 10 + 10)); ctx.fillRect(l, y, r - l, h); }
@@ -184,7 +173,7 @@ export class DriveShow {
       ctx.fillRect(Math.round(Math.min(X(a), X(b))), by, Math.max(1, Math.round(Math.abs(X(a) - X(b)))), band);
     }
     const a = this.acting, at = Math.round(X(this.part === 'play' && a && !a.done ? clamp(a.line.ballOn + (LOS_Y - (a.sim.carrier ?? a.sim.qb).y) / YD, 0, 100) : now)), r = big ? 6 : 3, my = y + Math.floor(h / 2); // the ball, live
-    ctx.fillStyle = LINE; ctx.fillRect(at - r, my - r + 1, r * 2 + 1, r * 2 - 1); ctx.fillRect(at - r + 1, my - r, r * 2 - 1, r * 2 + 1);
+    ctx.fillStyle = INK; ctx.fillRect(at - r, my - r + 1, r * 2 + 1, r * 2 - 1); ctx.fillRect(at - r + 1, my - r, r * 2 - 1, r * 2 + 1);
     ctx.fillStyle = '#b5602c'; ctx.fillRect(at - r + 1, my - r + 1, r * 2 - 1, r * 2 - 1);
     ctx.fillStyle = C.white; ctx.fillRect(at - r + 2, my, r * 2 - 3, 1);
     if (big) drawText(ctx, sofar, x + w / 2, y + h + 8, { align: 'center', color: C.white, shadow: '#000' });
@@ -199,11 +188,6 @@ export class DriveShow {
     else if (line.kind === 'inc') { head = line.down === 4 ? 'STOPPED!' : 'INCOMPLETE'; color = C.green; detail = sim.miss?.text ?? 'NOBODY THERE'; }
     else if (line.kind === 'run' && n < 0) { head = 'TACKLE FOR LOSS!'; color = C.green; detail = `${sim.tackler ? who(sim.tackler) : who(sim.carrier)} - LOSS OF ${yd(-n)}`; }
     else { head = line.first ? 'FIRST DOWN' : line.down === 4 ? 'STOPPED SHORT!' : line.down === 3 ? 'SHORT ON 3RD DOWN' : `${line.kind === 'run' ? 'RUN' : 'CATCH'} FOR ${n}`; color = line.first ? C.orange : line.down >= 3 ? C.green : C.white; detail = `${who(sim.carrier)} ${line.kind === 'run' ? 'RUNS' : 'CATCHES IT'} FOR ${yd(n)}`; }
-    const w = Math.max(textWidth(head, 2), textWidth(detail)) + 18, since = this.t - this.doneAt, x = Math.round(lerp(-w, v.left + 4, 1 - Math.pow(1 - clamp(since / 0.22, 0, 1), 3))), y = v.h - Math.min(v.bottom, 8) - 38;
-    ctx.fillStyle = LINE; ctx.fillRect(x - 1, y - 1, w + 2, 30);
-    ctx.fillStyle = DARK; ctx.fillRect(x, y, w, 28);
-    ctx.fillStyle = color; ctx.fillRect(x, y, 3, 28);
-    drawText(ctx, head, x + 9, y + 4, { scale: 2, color });
-    drawText(ctx, detail, x + 9, y + 19, { color: C.white });
+    lowerThird(ctx, v, head, detail, color, color, this.t - this.doneAt);
   }
 }

@@ -12,31 +12,38 @@ import { clamp, lerp } from './util';
 
 const TALL = 2.9 / 80, WALL = SIDE + 6.6, NEAR = -SIDE - 5, INK = pack('#23233a'), WHITE = pack('#fbf8ef');
 const R = Math.round;
-interface Zone { name: string; color: string }
+export interface Zone { name: string; color: string }
 
 /** Somebody in a scene (not a play): where he stands (x yards along the field from the left goal line, f yards away from the middle), and what he does. */
 export interface Extra { look: Look; x: number; f: number; z?: number; yaw: number; pose: PoseName | 'run'; arms?: Parameters<typeof running>[2]; ball?: Hold; speed?: number; big?: number }
 /** A picture that isn't a play. */
 export interface Scene {
   clock: number; theme: Theme; left: Zone; right: Zone; hype: number;
-  cam: { x: number; f: number; zoom: number };
+  /** up: 0 = beside the field, 1 = high over the stadium (a crane in between). */
+  cam: { x: number; f: number; zoom: number; up?: number };
+  /** A new shot: nobody moves over from the last one. */
+  shot: number;
   people: Extra[];
   /** Anything else that stands on the field, far to near with the people: how far away, and how to draw it. */
   props?: [number, (g: Px, v: Sideline) => void][];
   over?: (g: Px, v: Sideline) => void; // on top of everything
 }
 
+/** How the camera stands beside the field. */
+const PITCH = 0.3, BESIDE = { back: 42, sn: Math.sin(PITCH), cs: Math.cos(PITCH), low: 0.6, wide: 35 };
+
 export class Sideline extends Stage {
   /** Which way the offense goes: 1 = to the right, -1 = to the left. */
   way: 1 | -1 = 1;
   private grass: SideField | null = null;
   private grassKey = '';
+  private shotAt = -1;
   private x0 = 0; // the yard (from the left goal line) where the line of scrimmage is
   private who2 = new Map<string, { b: Bones; run: number; c: Px; k: number; yaw: number; age: number; look: string }>();
 
   constructor(private main: Stage) {
     super();
-    this.lens = { back: 42, sn: Math.sin(0.3), cs: Math.cos(0.3), low: 0.6, wide: 35 };
+    this.lens = { ...BESIDE };
   }
 
   protected right(_u: number, d: number): number { return this.way * d; }
@@ -70,6 +77,7 @@ export class Sideline extends Stage {
     this.tick++;
     const [left, right] = this.way > 0 ? [s.zones.near, s.zones.far] : [s.zones.far, s.zones.near];
     this.x0 = this.way > 0 ? s.ballOn : 100 - s.ballOn;
+    this.lens = { ...BESIDE };
     this.turn = (this.way * Math.PI) / 2;
     if (s.players) { this.follow(s.sim, s.ballOn, dt); this.move(s, dt); }
     this.stadium({ theme: s.theme, left, right, hype: s.hype });
@@ -99,6 +107,9 @@ export class Sideline extends Stage {
     }
   }
 
+  /** How wide the ink line is, in dots. */
+  get ink(): number { return this.o(1); }
+
   // ---------- any other picture ----------
   scene(ctx: CanvasRenderingContext2D, s: Scene): void {
     this.clock = s.clock;
@@ -106,8 +117,11 @@ export class Sideline extends Stage {
     this.turn = 0; this.way = 1;
     this.x0 = 0;
     this.cam = { u: s.cam.x, d: s.cam.f, zoom: s.cam.zoom };
+    const up = s.cam.up ?? 0, tilt = lerp(PITCH, 0.62, up);
+    this.lens = { ...BESIDE, back: lerp(BESIDE.back, 150, up), sn: Math.sin(tilt), cs: Math.cos(tilt), low: lerp(BESIDE.low, 0.52, up) };
     this.stadium(s);
     const jobs: [number, () => void][] = [];
+    if (s.shot !== this.shotAt) { this.shotAt = s.shot; for (const k of [...this.who2.keys()]) if (k[0] === 's') this.who2.delete(k); }
     s.people.forEach((p, i) => this.extra(p, `s${i}`, jobs));
     this.furniture(jobs);
     for (const [f, draw] of s.props ?? []) jobs.push([f, () => draw(this.scr, this)]);
@@ -121,7 +135,7 @@ export class Sideline extends Stage {
   spotAt(x: number, f: number, z = 0): { x: number; y: number; k: number } { return { x: this.px(x - this.x0, f, z), y: this.py(f, z), k: this.scale(f, z) }; }
 
   private extra(p: Extra, id: string, jobs: [number, () => void][]): void {
-    const at = this.spotAt(p.x, p.f), k = Math.min(1.5, at.k * TALL * (p.big ?? 1));
+    const at = this.spotAt(p.x, p.f), k = Math.min(3, at.k * TALL * (p.big ?? 1));
     if (at.x < -60 * this.fine || at.x > this.W + 60 * this.fine) return;
     let m = this.who2.get(id);
     if (!m) this.who2.set(id, (m = { b: p.pose === 'run' ? running(0, 0.8, p.arms ?? '', 0) : [...POSES[p.pose]], run: id.length * 1.3 + (parseInt(id.slice(1), 10) || 0) * 1.7, c: Object.assign(new Px(248, 220), { ox: 124, oy: 170 }), k: 0, yaw: 0, age: this.who2.size % 5, look: '' }));
@@ -129,6 +143,7 @@ export class Sideline extends Stage {
     const seed = (parseInt(id.slice(1), 10) || 0) * 1.9, goal = p.pose === 'run' ? running(this.clock * 9.5 + seed, 0.9, p.arms ?? '', 0) : POSES[p.pose];
     const live = p.pose !== 'run';
     for (let n = 0; n < 20; n++) m.b[n] = n === 14 || n === 15 ? goal[n] : lerp(m.b[n], goal[n] + (live && !n ? Math.sin(this.clock * 3.2 + seed) * 0.8 : 0) + (p.pose === 'cheer' && (n === 4 || n === 6) ? Math.sin(this.clock * 9 + seed) * 2 : 0), 0.4);
+    if (k > 1.5 && m.c.w < 400) { m.c = Object.assign(new Px(500, 440), { ox: 250, oy: 340 }); m.k = 0; } // (a close-up)
     const { b, c } = m, who = m, look = `${p.look.fit.jersey}${p.look.num}`;
     // somebody who just stands there is only drawn again now and then
     const fresh = ++m.age >= (p.pose === 'run' || p.pose === 'cheer' ? (this.sparing ? 2 : 1) : 6) || Math.abs(k / (m.k || 1e-3) - 1) > 0.03 || Math.abs(p.yaw - m.yaw) > 0.1 || look !== m.look;
@@ -166,13 +181,16 @@ export class Sideline extends Stage {
     const half = (W / 2 / this.scale(SIDE)) + 2, c = this.x0 + cam.u;
     for (let x = Math.max(0, Math.ceil((c - half) / 5) * 5); x <= Math.min(100, c + half); x += 5) this.across(x, x % 100 ? 0.24 : 0.46, WHITE);
     if (wall > 0) this.signs(g, t, WALL, start + 13 * 6, 16);
-    for (const [x, side] of [[-17, -1], [117, 1]] as const) this.stand(g, s, x - this.x0, side, WALL, NEAR - 8);
+    for (const [x, side] of [[-17, -1], [117, 1]] as const) this.stand(g, s, x - this.x0, side, WALL, Math.max(NEAR - 8, this.behind));
   }
+
+  /** Nearer than this (below the picture) nothing is drawn: what's behind the camera would come out upside down. */
+  private get behind(): number { return this.cam.d - (this.lens.back / this.lens.cs) * 0.8; }
 
   /** A line across the field, from one sideline to the other. */
   private across(x: number, wide: number, c: number): void {
-    const r = x - this.x0, w = wide / 2, p = (q: number, f: number) => [this.px(q, f), this.py(f)];
-    this.scr.quad([...p(r - w, -SIDE), ...p(r + w, -SIDE), ...p(r + w, SIDE), ...p(r - w, SIDE)], c);
+    const r = x - this.x0, w = wide / 2, near = Math.max(-SIDE, this.behind), p = (q: number, f: number) => [this.px(q, f), this.py(f)];
+    this.scr.quad([...p(r - w, near), ...p(r + w, near), ...p(r + w, SIDE), ...p(r - w, SIDE)], c);
   }
 
   /** The goalposts and pylons. */

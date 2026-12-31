@@ -108,6 +108,15 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.waitForTimeout(3500);
   check(await G(() => window.__game.screen === 'intro' && window.__game.intro.t > 2.5 && window.__game.crowd().hype > 0.3), 'pregame: the team runs out, the crowd is on its feet');
   await page.screenshot({ path: `${OUT}/smoke-intro.png` });
+  // wherever the sideline camera goes, the grass stays grass (nothing from behind the camera flips over the picture)
+  const lawn = await G(() => {
+    const g = window.__game, h = document.getElementById('game').getContext('2d'), it = g.intro, { theme, zones } = g.shot(), was = it.t;
+    const green = () => { const s = g.sideline.scr, d = s.d; let n = 0, m = 0; for (let y = Math.floor(s.h / 2); y < s.h; y += 9) for (let x = 0; x < s.w; x += 9) { const c = d[y * s.w + x], r = c & 255, q = (c >> 8) & 255; m++; if (q > r + 10 && q > ((c >> 16) & 255) + 10) n++; } return n / m; };
+    let show = 1, any = 1; for (let t = 0.1; t < 11; t += 0.4) { it.t = t; g.filmMs = 0; g.render(h); show = Math.min(show, green()); }
+    for (let f = -20; f <= 20; f += 4) for (const x of [2, 50, 98]) { g.sideline.scene(g.fieldCtx, { clock: 1, theme, left: zones.near, right: zones.far, hype: 0, cam: { x, f, zoom: 1.3 }, shot: 9, people: [] }); any = Math.min(any, green()); }
+    it.t = was; return { show, any };
+  });
+  check(lawn.show > 0.3 && lawn.any > 0.45, `pregame: the picture is a field from start to end (at least ${Math.round(lawn.show * 100)}% grass below, ${Math.round(lawn.any * 100)}% from any spot)`);
   await tap({ x: 90, y: 160 });
   await page.waitForTimeout(100);
   check(await G(() => { const g = window.__game; const ok = g.screen === 'huddle' && !g.intro && g.match.clockText === '3:00'; g.introEnabled = false; return ok; }), 'pregame: a tap skips to the opening huddle');

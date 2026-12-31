@@ -167,8 +167,8 @@ export class Game {
   camY = 0; // scrolls the flat field (the title screen and the pregame show)
   careerGame: CareerGameSetup | null = null; // playing a career game (coach calls the plays), or a high school / college exhibition
   level: Level = 'pro'; // PLAY NOW's level of play
-  private driveMs = 0; // how long the sideline picture takes (a phone that needs too long gets a steady 30 pictures a second)
-  private driveSkip = false;
+  private filmMs = 0; // how long a picture from the sideline takes
+  private filmSkip = false;
   private driveSim: Sim | null = null; // the play the sideline camera is on
   private form = 0; // a PRO game with their drives simulated: how hot their offense is today (as in CareerGameSetup)
   intro: Intro | null = null; // the pregame show
@@ -1007,8 +1007,8 @@ export class Game {
       return;
     }
     if (this.screen === 'intro' && this.intro) {
-      this.camY = 0;
-      this.intro.render(ctx, { view: this.view, sx: this.sx, sy: this.sy, crowd: () => this.crowd(), field: (c, yard) => drawField(c, this, yard, 200, this.intro?.info.home === 'you', false) });
+      const { theme, zones } = this.shot();
+      this.intro.render(ctx, { view: this.view, theme, left: zones.near, right: zones.far, film: (draw) => this.film(draw) });
       return;
     }
     if (this.screen === 'halftime') { this.renderHalftime(ctx); return; }
@@ -1043,19 +1043,24 @@ export class Game {
     show.render(ctx, this.view, this.clock);
   }
   private drawDrive(show: DriveShow): void {
-    const { line, sim } = show, side = this.sideline, base = this.shot(), a = show.acting;
-    if (this.fieldCtx && !(this.driveMs > 11.5 && (this.driveSkip = !this.driveSkip) && this.driveSim === sim)) {
-      const t0 = performance.now();
-      side.size(this.stage.W, this.stage.H, this.stage.unit);
-      side.sparing = this.stage.sparing;
+    const { line, sim } = show, base = this.shot(), a = show.acting;
+    this.film((side, field) => {
       side.way = -1; // (your end zone is the one on the left)
       if (sim && this.driveSim !== sim) { this.driveSim = sim; side.cut(sim); }
-      side.draw(this.fieldCtx, {
+      side.draw(field, {
         ...base, sim: sim ?? this.sim, players: !!sim, onOffense: false, ballOn: line.ballOn, lineToGain: line.ballOn + line.toGo, still: this.paused, windup: !!a?.qb?.windup, aim: null, eyes: null, party: false,
         hype: a?.done ? (line.td ? 0.75 : 0.5) : a && a.secs > 0.8 ? 0.35 : 0.12,
       });
-      this.driveMs += (performance.now() - t0 - this.driveMs) / 60;
-    }
+    }, sim !== this.driveSim);
+  }
+  /** A picture from the sideline camera on the field's canvas. A phone that needs too long for it gets a steady 30 a second. */
+  private film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void, cut = false): void {
+    if (!this.fieldCtx || (this.filmMs > 11.5 && (this.filmSkip = !this.filmSkip) && !cut)) return;
+    const t0 = performance.now();
+    this.sideline.size(this.stage.W, this.stage.H, this.stage.unit);
+    this.sideline.sparing = this.stage.sparing;
+    draw(this.sideline, this.fieldCtx);
+    this.filmMs += (performance.now() - t0 - this.filmMs) / 60;
   }
 
   /**
@@ -1223,7 +1228,7 @@ export class Game {
     const cc = this.careerGame?.crowd;
     return {
       home: cc?.home ?? ['#29adff', '#1d2b53'], away: cc?.away ?? ['#ff004d', '#7e2553'], homeName: cc?.homeName ?? 'PIXEL BOWL',
-      hype: this.hype, t: this.clock, big: cc?.big, stunt: this.screen === 'intro' && !!this.intro?.stunt,
+      hype: this.hype, t: this.clock, big: cc?.big,
     };
   }
 

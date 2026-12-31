@@ -1,16 +1,19 @@
-// The pregame show (about 10 seconds, tap to skip): the camera sweeps down
-// from the home stands with the matchup on a title card; the home team runs
-// out of its tunnel and bursts through a paper banner, with smoke, fireworks
-// and the crowd on its feet; then the coin toss at midfield. Drawn with the
-// real field, stadium and player sprites; the Game hands over the camera.
-import { drawBlimp } from './blimp';
-import { C, LOS_Y, YD, fx } from './config';
-import { drawText, glyphMask, textWidth } from './font';
-import { HD, hdPlayer, identity } from './hd';
+// The pregame show (about 11 seconds, tap to skip), from beside the field: the camera flies in over the stadium and
+// down to the sideline with the matchup up; the home team bursts through its banner and runs right at you (smoke,
+// flames, fireworks, the band and the cheer squad); then the coin toss at midfield, and who gets the ball.
+import type { Theme } from './arena';
+import { type Look, type Outfit, lookOf, outfit } from './body';
+import { C } from './config';
+import { drawText, textWidth } from './font';
 import type { Side } from './match';
-import { type TeamColor, shade } from './sprites';
-import { type Crowd, standsYd } from './stadium';
+import { type Px, pack, shade } from './px';
+import type { Extra, Sideline, Zone } from './sideline';
+import type { TeamColor } from './sprites';
+import { contrast, inkOn } from './ui/kit';
+import { badge, lowerThird, plate, swoosh, wipe } from './ui/tv';
+import { clamp, lerp } from './util';
 import type { View } from './view';
+import { SIDE, letters } from './arena';
 
 export interface IntroInfo {
   home: Side; // whose stadium (that team runs out)
@@ -20,380 +23,254 @@ export interface IntroInfo {
   mascots: Record<Side, string>;
   abbrs: Record<Side, string>;
   colors: Record<Side, [string, string]>;
-  college?: boolean; // a college game: the blimp shot, a marching band, a bigger stadium
-  tags?: Record<Side, string>; // under each badge on the title card, e.g. "NO.4 9-1"
+  college?: boolean; // a college game: a marching band, a bigger stadium
+  tags?: Record<Side, string>; // under each badge, e.g. "NO.4 9-1"
 }
 
-/** What the intro needs from the Game. */
+/** What the show needs from the Game. */
 export interface IntroHost {
   view: View;
-  sx(x: number): number;
-  sy(y: number): number;
-  /** Draws the field and stadium with the camera on this yard line (no scrimmage lines). */
-  field(ctx: CanvasRenderingContext2D, camYard: number): void;
-  /** The crowd (colours, how loud). */
-  crowd(): Crowd;
+  theme: Theme;
+  left: Zone; right: Zone; // the end zones
+  /** Draws on the field's own canvas with the sideline camera. */
+  film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void): void;
 }
 
-/** College: the blimp shot before the camera comes down (seconds). */
-const BLIMP = 3;
-const BAND_YD = 74; // the band's formation, yards from the near goal line (the home team's end is at 100+)
+const FLY_END = 3.5, RUN_END = 7.7, TOSS_END = 11.6, WIPE = 0.26; // the timeline (seconds)
+export const INTRO_LENGTH = TOSS_END;
+const MID = 50, ARCH_F = SIDE + 4.6, BANNER_F = SIDE - 2.5, SPEED = 11, RUNNERS = 13; // yards along the field, away from the middle; yards a second
 
-// the timeline (seconds)
-const PAN_END = 2.8, RUN_END = 6.6, TOSS_END = 10.2;
-const CAM_START = 104, CAM_RUN = 86, CAM_TOSS = 58;
-const TUNNEL_YD = 108, BANNER_YD = 104;
-const TUNNEL_X = -15; // yards across: the tunnel sits off to the side of the goalpost
-const RUN_SPEED = 8.5; // yards per second
-const N_RUNNERS = 10;
+const REF: Outfit = { jersey: '#fbf8ef', trim: '#fbf8ef', helmet: '#fbf8ef', stripe: '#fbf8ef', pants: '#2a2a3c', sock: '#2a2a3c', num: '#23233a', shoe: '#23233a' };
+const plain = (l: Look): Look => ({ ...l, num: null, gloves: null, sleeve: 0, big: false });
+export const referee = (): Look => ({ ...plain(lookOf('THE REF', 'wr', 'blue')), fit: REF, hat: 'cap', stripes: true });
+/** A bandsman in the school's colours: every other one has a horn. */
+export function bandsman(i: number, kit: TeamColor, colors: [string, string]): Look {
+  const fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: '#fff1e8' });
+  return { ...plain(lookOf(`BAND${i}`, 'wr', kit)), hat: 'shako', gloves: '#fbf8ef', horn: i % 3 !== 2, fit: { ...fit, sock: fit.pants } };
+}
+/** One of the cheer squad. */
+export function cheerer(i: number, kit: TeamColor, colors: [string, string]): Look {
+  const fit = outfit({ jersey: colors[0], trim: colors[1], helmet: colors[0], pants: i & 1 ? '#fff1e8' : colors[0] });
+  return { ...plain(lookOf(`SPIRIT${i}`, 'wr', kit)), hat: 'hair', poms: i & 1 ? colors[1] : '#fbf8ef', fit: { ...fit, sock: '#f2f0ea' } };
+}
 
-const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+interface Bit { x: number; f: number; z: number; vx: number; vf: number; vz: number; life: number; color: number; size: number; fire?: boolean }
 
-interface Spark { x: number; y: number; vx: number; vy: number; life: number; color: string }
-interface Rocket { x: number; y: number; vy: number; burstY: number; colors: string[]; done: boolean }
-interface Puff { x: number; y: number; r: number; life: number }
+/** Cameras going off in the stands. */
+export function flashes(g: Px, v: Sideline, n: number): void {
+  const wall = v.spotAt(50, SIDE + 6.6, 1.5).y, u = Math.max(2, v.ink * 2);
+  for (let i = 0; i < n; i++) if (Math.random() < 0.5) { const x = Math.round(Math.random() * g.w), y = Math.round(Math.random() * wall) - 6; g.rect(x - u, y, u * 3, u, pack('#ffffff')); g.rect(x, y - u, u, u * 3, pack('#ffffff')); }
+}
 
 export class Intro {
   t = 0;
   done = false;
-  private sparks: Spark[] = [];
-  private rockets: Rocket[] = [];
-  private puffs: Puff[] = [];
-  private nextRocket = PAN_END - 0.6;
-  private nextPuff = PAN_END - 0.2;
-  private bits: Spark[] = []; // torn banner paper
-  private torn = false;
-  private runners: { delay: number; lane: number; exitYd: number; num: number; skin: number; build: 'skill' | 'big' }[] = [];
-  /** Seconds into the blimp shot (college games open with it; the rest of the show runs after). */
-  pre = 0;
-  private band: { x: number; yd: number }[] = [];
+  private bits: Bit[] = []; // sparks, torn paper
+  private puffs: { x: number; f: number; z: number; r: number; life: number }[] = [];
+  private nextShell = FLY_END + 0.3;
+  private nextPuff = FLY_END;
+  private torn = 0; // when the banner tore
+  private runners: { delay: number; lane: number; look: Look; big: boolean }[] = [];
+  private captains: { look: Look; side: Side }[] = [];
 
   constructor(public info: IntroInfo, public kits: Record<Side, TeamColor>, public receiving: Side) {
-    for (let i = 0; i < N_RUNNERS; i++) {
-      const id = identity(`${info.names[info.home]}${i}`, i % 4 === 3 ? 'ol' : 'wr');
-      this.runners.push({
-        delay: PAN_END + 0.15 + i * 0.12, lane: ((i % 2 ? 1 : -1) * (1 + (i >> 1) * 1.6)), exitYd: 92 - (i % 3) * 3,
-        num: i === 0 ? 7 : id.num, skin: id.skin, build: i % 4 === 3 ? 'big' : 'skill',
-      });
+    const { home, names } = info, away: Side = home === 'you' ? 'cpu' : 'you';
+    for (let i = 0; i < RUNNERS; i++) {
+      const kind = i === 0 ? 'qb' : i % 5 === 3 ? 'ol' : i % 5 === 4 ? 'dl' : ['wr', 'lb', 'db', 'rb'][i % 4];
+      this.runners.push({ delay: FLY_END + 0.12 + i * 0.13, lane: i === 0 ? 0 : (i & 1 ? 1 : -1) * (1.6 + (i >> 1) * 1.75), look: lookOf(`${names[home]}${i}`, kind, kits[home], i === 0 ? 7 : undefined), big: kind === 'ol' || kind === 'dl' });
     }
-    if (info.college) { // the band spells the school's letters on the field, one bandsman per pixel
-      const mask = glyphMask(info.abbrs[info.home]), cols = mask[0].length;
-      mask.forEach((row, r) => row.forEach((on, c) => {
-        if (on) this.band.push({ x: (c - (cols - 1) / 2) * 2, yd: BAND_YD + (4 - r) * 2.3 });
-      }));
-    } else this.pre = BLIMP;
+    this.captains = [[home, 'qb', 7], [home, 'lb', 52], [away, 'qb', 11], [away, 'dl', 95]].map(([s, k, n]) => ({ side: s as Side, look: lookOf(`${names[s as Side]}C${n}`, k as string, kits[s as Side], n as number) }));
   }
-
-  /** Still in the blimp shot? */
-  get inBlimp(): boolean { return this.pre < BLIMP; }
-  /** The card stunt in the stands: the blimp shot and the camera's sweep down. */
-  get stunt(): boolean { return !!this.info.college && this.t < PAN_END; }
 
   /** How loud the crowd is. */
-  get hype(): number { return this.inBlimp ? 0.3 : this.t < PAN_END - 0.4 ? 0.15 : this.t < RUN_END ? 1 : 0.2; }
-
-  /** The camera: the yard line at the scrimmage spot of the screen. */
-  private cam(): number {
-    const start = this.info.college ? CAM_START + 14 : CAM_START; // a college sweep starts up in the upper deck
-    if (this.t < PAN_END) return start + (CAM_RUN - start) * ease(this.t / PAN_END);
-    if (this.t < RUN_END) return CAM_RUN;
-    return CAM_RUN + (CAM_TOSS - CAM_RUN) * ease((this.t - RUN_END) / 0.8);
-  }
-
+  get hype(): number { return this.t < FLY_END - 0.5 ? 0.25 : this.t < RUN_END ? 1 : this.t > RUN_END + 2.2 ? 0.8 : 0.2; }
   skip(): void { this.done = true; }
 
   update(dt: number): void {
-    if (this.inBlimp) { this.pre += dt; return; }
     this.t += dt;
-    if (this.t >= TOSS_END) { this.done = true; return; }
-    const colors = this.info.colors[this.info.home];
-    // fireworks over the stands while the team runs out
-    if (this.t >= this.nextRocket && this.t < RUN_END - 0.6) {
-      this.nextRocket = this.t + (this.info.big ? 0.32 : 0.55) * (0.7 + Math.random() * 0.6);
-      const sky = 110 + standsYd(this.info.college) + 2;
-      this.rockets.push({
-        x: (Math.random() - 0.5) * 50, y: sky, vy: 22 + Math.random() * 6, burstY: sky + 6 + Math.random() * 10,
-        colors: [colors[0], colors[1], '#fff1e8', C.yellow].filter((c) => c), done: false,
-      });
+    const t = this.t, { colors, home, big } = this.info, own = colors[home];
+    if (t >= TOSS_END) { this.done = true; return; }
+    if (t > this.nextShell && t < RUN_END - 0.5) { // fireworks over the stands
+      this.nextShell = t + (big ? 0.28 : 0.5) * (0.7 + Math.random() * 0.6);
+      const x = MID + (Math.random() < 0.5 ? -1 : 1) * (7 + Math.random() * 13), z = 5 + Math.random() * 2.5, c = [own[0], own[1], '#fff1e8', '#ffd83d'].map((q) => pack(shade(q, 0.25)));
+      for (let i = 0; i < 40; i++) { const a = (i / 40) * Math.PI * 2, v = (i & 1 ? 8 : 5.4) + Math.random() * 1.6; this.bits.push({ x, f: SIDE + 8, z, vx: Math.cos(a) * v, vf: 0, vz: Math.sin(a) * v + 1.5, life: 1, color: c[i % 4], size: 0.34, fire: true }); }
     }
-    for (const r of this.rockets) {
-      if (r.done) continue;
-      r.y += r.vy * dt;
-      if (r.y >= r.burstY) {
-        r.done = true;
-        const n = 34;
-        for (let i = 0; i < n; i++) {
-          const a = (i / n) * Math.PI * 2, sp = 9 + Math.random() * 3;
-          this.sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, color: r.colors[i % r.colors.length] });
-        }
-      }
+    if (t > this.nextPuff && t < FLY_END + 2.4) { // smoke out of the tunnel
+      this.nextPuff = t + 0.06;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      this.puffs.push({ x: MID + side * (2 + Math.random() * 2.4), f: ARCH_F - 1 - Math.random(), z: 0.4, r: 0.45, life: 1 });
     }
-    this.rockets = this.rockets.filter((r) => !r.done);
-    for (const s of this.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vy -= 6 * dt; s.vx *= 0.97; s.vy *= 0.97; s.life -= dt * 0.9; }
-    this.sparks = this.sparks.filter((s) => s.life > 0);
-    // smoke from the tunnel
-    if (this.t >= this.nextPuff && this.t < PAN_END + 2.2) {
-      this.nextPuff = this.t + 0.07;
-      this.puffs.push({ x: TUNNEL_X + (Math.random() - 0.5) * 4, y: TUNNEL_YD - 0.5, r: 1.2, life: 1 });
-    }
-    for (const p of this.puffs) { p.y -= 1.2 * dt; p.x += (p.x - TUNNEL_X) * 0.8 * dt; p.r += 3.2 * dt; p.life -= dt * 0.55; }
+    for (const p of this.puffs) { p.x += (p.x - MID) * 0.7 * dt; p.f -= 1.6 * dt; p.z += 0.7 * dt; p.r += 1.1 * dt; p.life -= dt * 0.6; }
     this.puffs = this.puffs.filter((p) => p.life > 0);
-    // the banner tears when the first man gets there
-    if (!this.torn && this.runnerAt(this.runners[0]).yd <= BANNER_YD) {
-      this.torn = true;
-      for (let i = 0; i < 40; i++) {
-        const side = i % 2 ? 1 : -1;
-        this.bits.push({ x: TUNNEL_X + side * Math.random() * 5, y: BANNER_YD, vx: side * (2 + Math.random() * 5), vy: (Math.random() - 0.3) * 6, life: 1, color: i % 3 ? colors[0] : colors[1] });
-      }
+    if (!this.torn && this.runner(0).f <= BANNER_F + 0.3) { // the first man goes through the paper
+      this.torn = t;
+      for (let i = 0; i < 46; i++) this.bits.push({ x: MID + (Math.random() - 0.5) * 8, f: BANNER_F - 0.4, z: 0.6 + Math.random() * 3.4, vx: (Math.random() - 0.5) * 11, vf: -2 - Math.random() * 6, vz: 1 + Math.random() * 5, life: 1.5, color: pack(i % 3 ? own[0] : i % 2 ? own[1] : '#fbf8ef'), size: 0.3 + Math.random() * 0.25 });
     }
-    for (const b of this.bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 0.92; b.vy *= 0.92; b.life -= dt * 0.6; }
+    for (const b of this.bits) { b.x += b.vx * dt; b.f += b.vf * dt; b.z = Math.max(0, b.z + b.vz * dt); b.vz -= (b.fire ? 5 : 9) * dt; const k = b.fire ? 0.965 : 0.94; b.vx *= k; b.vf *= k; if (b.fire) b.vz *= 0.97; b.life -= dt * (b.fire ? 0.85 : 0.6); }
     this.bits = this.bits.filter((b) => b.life > 0);
   }
 
-  /** Where a runner is (lateral yards, yard line) and which way he's heading. */
-  private runnerAt(r: Intro['runners'][number]): { x: number; yd: number; dx: number; dyd: number; on: boolean } {
-    const d = (this.t - r.delay) * RUN_SPEED; // yards run
-    if (d < 0) return { x: TUNNEL_X, yd: TUNNEL_YD, dx: 0, dyd: -1, on: false };
-    const straight = TUNNEL_YD - BANNER_YD + 2; // out of the tunnel and through the banner
-    if (d < straight) return { x: TUNNEL_X, yd: TUNNEL_YD - d, dx: 0, dyd: -1, on: true };
-    // then fan out down the field, and peel off to the home sideline
-    const e = d - straight, fanLen = BANNER_YD - 2 - r.exitYd;
-    if (e < fanLen) {
-      const toLane = Math.min(1, e / 6);
-      return { x: TUNNEL_X + (5 + r.lane * 1.6) * toLane, yd: BANNER_YD - 2 - e, dx: e < 6 ? (5 + r.lane * 1.6) * 0.1 : 0, dyd: -1, on: true };
-    }
-    const e2 = (e - fanLen) * 1.4, x = TUNNEL_X + 5 + r.lane * 1.6 - e2; // a burst of speed to the sideline
-    return { x, yd: r.exitYd - e2 * 0.12, dx: -1, dyd: -0.12, on: x > -34 };
+  /** Where a runner is: straight at the banner, then they fan out. */
+  private runner(i: number): { x: number; f: number; yaw: number; on: boolean } {
+    const r = this.runners[i], d = (this.t - r.delay) * SPEED, from = ARCH_F + 1.4;
+    const lane = (q: number) => { const k = clamp((q - 5) / 15, 0, 1); return MID + (i ? Math.sign(r.lane) * 0.55 * Math.min(1, q / 3) : 0) + r.lane * k * k * (3 - 2 * k); };
+    const x = lane(d), dx = (lane(d + 0.4) - x) / 0.4;
+    return { x, f: from - d, yaw: Math.atan2(dx, -1), on: d > 0 && from - d > -34 };
   }
 
+  // ---------- the pictures ----------
   render(ctx: CanvasRenderingContext2D, host: IntroHost): void {
-    const v = host.view, s = v.s;
-    if (this.inBlimp) { this.renderBlimp(ctx, host); return; }
-    const cam = this.cam();
-    host.field(ctx, cam);
-    const X = (xYd: number) => host.sx(fx(xYd));
-    const Y = (yd: number) => host.sy(LOS_Y - (yd - cam) * YD);
-    const home = this.info.home, away: Side = home === 'you' ? 'cpu' : 'you';
-    const hc = this.info.colors[home];
-
-    // fireworks
-    for (const p of this.sparks) {
-      ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 1.4));
-      ctx.fillStyle = p.color;
-      ctx.fillRect(X(p.x), Y(p.y), 3 / HD, 3 / HD);
-      ctx.fillRect(X(p.x - p.vx * 0.05), Y(p.y - p.vy * 0.05), 2 / HD, 2 / HD); // trail
-      ctx.fillRect(X(p.x - p.vx * 0.1), Y(p.y - p.vy * 0.1), 1 / HD, 1 / HD);
+    const v = host.view, t = this.t, { home, colors } = this.info;
+    ctx.clearRect(0, 0, v.w, v.h);
+    host.film((side, field) => (t < FLY_END ? this.fly(side, field, host) : t < RUN_END ? this.runOut(side, field, host) : this.toss(side, field, host)));
+    if (t < FLY_END) this.matchup(ctx, v);
+    else if (t < RUN_END) { if (t > FLY_END + 1.3) lowerThird(ctx, v, `HERE COME THE ${this.info.mascots[home]}`, '', colors[home][0], C.white, t - FLY_END - 1.3); }
+    else this.tossResult(ctx, v);
+    for (const [cut, color] of [[FLY_END, colors[home][0]], [RUN_END, colors[home][0]]] as const) {
+      if (t > cut - WIPE && t < cut) wipe(ctx, v, color, (t - cut + WIPE) / WIPE, false);
+      else if (t >= cut && t < cut + WIPE) wipe(ctx, v, color, (t - cut) / WIPE, true);
     }
-    ctx.globalAlpha = 1;
-    for (const r of this.rockets) { ctx.fillStyle = '#ffe9a8'; ctx.fillRect(X(r.x), Y(r.y), 2 / HD, 4 / HD); }
+    if (t > 0.6 && t < TOSS_END - 0.4) drawText(ctx, 'TAP TO SKIP', v.w - v.right - 5, 6, { align: 'right', color: 'rgba(255,241,232,0.7)', shadow: 'rgba(0,0,0,0.5)' });
+  }
 
-    if (this.t < RUN_END + 1) {
-      // the inflatable tunnel: a tube in the home colour from the wall into the end zone
-      const tx0 = X(TUNNEL_X - 2.4), tx1 = X(TUNNEL_X + 2.4), ty0 = Y(110 + 3.2), ty1 = Y(TUNNEL_YD);
-      ctx.fillStyle = shade(hc[0], -0.2); ctx.fillRect(tx0, ty0, tx1 - tx0, ty1 - ty0);
-      ctx.fillStyle = hc[0];
-      for (let y = ty0; y < ty1; y += 2) ctx.fillRect(tx0, y, tx1 - tx0, 1); // ribs
-      ctx.fillStyle = hc[1]; ctx.fillRect(tx0, ty0, 1, ty1 - ty0); ctx.fillRect(tx1 - 1, ty0, 1, ty1 - ty0);
-      ctx.fillStyle = '#0b1220'; ctx.fillRect(tx0 + 1.5, ty1 - 2, tx1 - tx0 - 3, 2); // the mouth
-      // smoke
-      for (const p of this.puffs) {
-        ctx.globalAlpha = p.life * 0.55;
-        ctx.fillStyle = '#c2c3c7';
-        ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r * YD * s * 0.6, 0, Math.PI * 2); ctx.fill();
+  private set(host: IntroHost) { return { clock: this.t, theme: host.theme, left: host.left, right: host.right, hype: this.hype }; }
+
+  /** Over the stadium and down to the sideline, where both teams warm up. */
+  private fly(side: Sideline, field: CanvasRenderingContext2D, host: IntroHost): void {
+    const k = clamp(this.t / (FLY_END - 0.35), 0, 1), e = k * k * (3 - 2 * k), { home } = this.info, away: Side = home === 'you' ? 'cpu' : 'you', people: Extra[] = [];
+    for (let i = 0; i < 16; i++) { // the home team on the right half, the visitors on the left; every third man jogs across
+      const own = i >= 8, n = i % 8, jog = n % 3 === 2, dir = n & 1 ? 1 : -1, x0 = (own ? 57 : 24) + (n % 4) * 5.4, f = -7 + (n >> 2) * 11 + (n % 3) * 2;
+      people.push({ look: this.squad(own ? home : away, i), x: x0 + (jog ? dir * this.t * 4.2 : 0), f, yaw: jog ? (dir * Math.PI) / 2 : Math.PI + (n % 4 - 1.5) * 0.7, pose: jog ? 'run' : (['idle', 'hips', 'split', 'ready'] as const)[(n + i) % 4] });
+    }
+    side.scene(field, { ...this.set(host), shot: 1, cam: { x: lerp(62, MID, e), f: lerp(6, -5, e), zoom: lerp(1, 1.08, e), up: 1.3 * (1 - e) }, people, over: (g, v) => flashes(g, v, 3) });
+  }
+  private squads = new Map<number, Look>();
+  private squad(s: Side, i: number): Look {
+    let l = this.squads.get(i); if (!l) this.squads.set(i, (l = lookOf(`${this.info.names[s]}W${i}`, ['wr', 'lb', 'ol', 'db', 'rb', 'te', 'qb', 'dl'][i % 8], this.kits[s])));
+    return l;
+  }
+
+  /** Out of the arch, through the banner and right past the camera. */
+  private runOut(side: Sideline, field: CanvasRenderingContext2D, host: IntroHost): void {
+    const { home, colors, college } = this.info, own = colors[home], kit = this.kits[home], since = this.t - FLY_END, people: Extra[] = [];
+    this.runners.forEach((r, i) => { const at = this.runner(i); if (at.on && at.f < ARCH_F) people.push({ look: r.look, x: at.x, f: at.f, yaw: at.yaw, pose: 'run', speed: SPEED }); else people.push({ look: r.look, x: -99, f: 0, yaw: 0, pose: 'run' }); });
+    for (let i = 0; i < 10; i++) { // the cheer squad lines the way
+      const s = i & 1 ? 1 : -1, n = i >> 1, up = Math.abs(Math.sin(this.t * 6 + n * 0.9 + (s > 0 ? 1.5 : 0)));
+      people.push({ look: this.crew(i, () => cheerer(i, kit, own)), x: MID + s * (7.4 + n * 1.5), f: 21 - n * 5.2, z: up * 0.55, yaw: Math.PI + s * 0.45, pose: up > 0.45 ? 'cheer' : 'spread' });
+    }
+    if (college) for (let i = 0; i < 20; i++) { // the band, along the wall
+      const s = i & 1 ? 1 : -1, n = i >> 1, step = Math.floor(this.t * 4 + i * 0) & 1;
+      people.push({ look: this.crew(100 + i, () => bandsman(i, kit, own)), x: MID + s * (8.6 + (n % 5) * 2.5 + (n >= 5 ? 1.2 : 0)), f: SIDE + (n >= 5 ? 4.6 : 2.4), z: step === (n & 1) ? 0.12 : 0, yaw: Math.PI - s * 0.15, pose: 'horn' });
+    }
+    const e = swoosh(since / 3.4);
+    side.scene(field, {
+      ...this.set(host), shot: 2, cam: { x: MID, f: lerp(21, 2, e), zoom: lerp(1.6, 1.1, e) }, people,
+      props: [[ARCH_F + 0.5, (g, v) => this.arch(g, v)], [BANNER_F, (g, v) => this.banner(g, v)], [ARCH_F - 0.6, (g, v) => this.flames(g, v)]],
+      over: (g, v) => this.sparks(g, v),
+    });
+  }
+  private crews = new Map<number, Look>();
+  private crew(i: number, make: () => Look): Look { let l = this.crews.get(i); if (!l) this.crews.set(i, (l = make())); return l; }
+
+  /** The blow-up arch they come out of, in the school's colours, dark inside. */
+  private arch(g: Px, v: Sideline): void {
+    const [c0, c1] = this.info.colors[this.info.home], wide = 4.2, high = 5, tube = 0.85, n = 22, at = (i: number) => { const a = Math.PI * (i / n); return v.spotAt(MID - Math.cos(a) * wide, ARCH_F, Math.sin(a) ** 0.8 * high); };
+    const b = v.spotAt(MID, ARCH_F), dark = pack('#14182e');
+    for (let i = 0; i < n; i++) { const p = at(i), q = at(i + 1), x0 = Math.round(Math.min(p.x, q.x)), x1 = Math.round(Math.max(p.x, q.x)), y = Math.round((p.y + q.y) / 2); g.rect(x0, y, x1 - x0 + 1, Math.round(b.y) - y, dark); }
+    const e = v.ink;
+    for (let i = 0; i < n; i++) { const p = at(i), q = at(i + 1); g.cel(p.x, p.y, q.x, q.y, tube * p.k, tube * q.k, pack('#23233a'), undefined, e); }
+    for (let i = 0; i < n; i++) { const p = at(i), q = at(i + 1), c = Math.floor(i / 2) & 1 ? c1 : c0; g.cel(p.x, p.y, q.x, q.y, tube * p.k, tube * q.k, pack(shade(c, 0.08)), pack(shade(c, -0.22))); }
+  }
+
+  /** The paper banner: held up by two poles until the first man goes through it; then the halves hang and flap. */
+  private banner(g: Px, v: Sideline): void {
+    const { colors, home, mascots, abbrs } = this.info, [c0, c1] = colors[home], half = 5.6, z0 = 0.5, z1 = 4.4, open = this.torn ? swoosh((this.t - this.torn) / 0.45) : 0, ink = pack('#23233a');
+    const P = (x: number, z: number) => { const p = v.spotAt(MID + x, BANNER_F, z); return [p.x, p.y]; }, e = v.ink / v.spotAt(MID, BANNER_F).k, flap = Math.sin(this.t * 7) * 0.08;
+    for (const s of [-1, 1]) {
+      const inner = lerp(0, 4.1, open) * s, sag = open * 1.1;
+      const shape = (grow: number, c: number, a = 0, b = 1) => g.quad([...P(s * (half + grow), lerp(z0, z1, b) + grow), ...P(inner - s * grow * open, lerp(z0, z1, b) + grow - sag * b + flap), ...P(inner * (1 - 0.25 * open) - s * grow * open, lerp(z0, z1, a) - grow - sag * 0.4 + flap), ...P(s * (half + grow), lerp(z0, z1, a) - grow)], c);
+      shape(e * 1.2, ink); shape(0, pack(c0)); shape(0, pack(c1), 0, 0.09); shape(0, pack(c1), 0.91, 1);
+      const a = v.spotAt(MID + s * half, BANNER_F, 0), b = v.spotAt(MID + s * half, BANNER_F, 5); g.cel(a.x, a.y, b.x, b.y, 0.13 * a.k, 0.13 * a.k, ink, undefined, v.ink); g.cel(a.x, a.y, b.x, b.y, 0.13 * a.k, 0.13 * a.k, pack('#fbf8ef'));
+    }
+    if (open) return;
+    const c = v.spotAt(MID, BANNER_F, (z0 + z1) / 2 + flap), room = half * 2 * c.k * 0.92, text = [`GO ${mascots[home]}`, mascots[home], abbrs[home]].find((q) => (q.length * 6 - 1) * 3 < room) ?? abbrs[home], u = Math.max(1, Math.floor(Math.min(room / (text.length * 6 - 1), (c.k * 2) / 7)));
+    letters(g, text, c.x + u, c.y - 3.5 * u + u, u, ink); letters(g, text, c.x, c.y - 3.5 * u, u, pack(contrast(c1, c0) >= 4 ? c1 : inkOn(c0)));
+  }
+
+  /** Flames on both sides as they come out, and the smoke. */
+  private flames(g: Px, v: Sideline): void {
+    for (const p of this.puffs) {
+      const q = v.spotAt(p.x, p.f, p.z), r = p.r * q.k, h = Math.round(r * 0.8), c = pack('#e8ecf4');
+      for (let j = -h; j <= h; j++) { const w = Math.round(r * Math.sqrt(1 - (j / (h + 0.5)) ** 2)); g.mix(Math.round(q.x) - w, Math.round(q.y) + j, w * 2, 1, c, 0.24 * p.life); }
+    }
+    const t = this.t - FLY_END; if (t < 0.25 || t > 2.6) return;
+    for (const s of [-1, 1]) for (const [k, x] of [[0, 6.6], [1, 12.6]] as const) {
+      const on = clamp(Math.sin((t - 0.25 - k * 0.3) * 4.4) * 3, 0, 1); if (on <= 0) continue;
+      for (const [c, w, h] of [['#ff7a2e', 0.62, 5.4], ['#ffb52e', 0.42, 4.2], ['#fff1b8', 0.22, 2.6]] as const) {
+        let was = v.spotAt(MID + s * x, ARCH_F - 0.6, 0.1);
+        for (let i = 1; i <= 7; i++) { const q = v.spotAt(MID + s * x + Math.sin(this.t * 23 + i * 1.4 + x) * 0.07 * i, ARCH_F - 0.6, (i / 7) * h * on), r = w * q.k * (1 - (i / 7) ** 2 * 0.85); g.cel(was.x, was.y, q.x, q.y, r, r, pack(c)); was = q; }
       }
-      ctx.globalAlpha = 1;
     }
+  }
 
-    // the band on the field (until the toss)
-    if (this.band.length && this.t < RUN_END + 0.6) this.drawBand(ctx, X, Y, s);
-
-    // the runners, the banner between them
-    const people = this.runners.map((r) => ({ r, at: this.runnerAt(r) })).filter((p) => p.at.on).sort((a, b) => b.at.yd - a.at.yd);
-    const drawRunner = ({ r, at }: (typeof people)[number]) => {
-      const side = Math.abs(at.dx) > 0.6;
-      const facing = side ? (at.dx < 0 ? 'left' : 'right') : 'down';
-      const frame = Math.floor(((this.t - r.delay) * RUN_SPEED) / 1.1) & 3;
-      const { img } = hdPlayer({ team: this.kits[home], build: r.build, facing, pose: 'run', frame, lean: 0, num: r.num, skin: r.skin });
-      const w = (img.width / HD) * s, h = (img.height / HD) * s, x = X(at.x), y = Y(at.yd);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.beginPath(); ctx.ellipse(x, y + h / 2 - 1.5, w * 0.36, s, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.drawImage(img, Math.round((x - w / 2) * HD) / HD, Math.round((y - h / 2 - 1) * HD) / HD, w, h);
-    };
-    for (const p of people) if (p.at.yd > BANNER_YD) drawRunner(p);
-    if (!this.torn && this.t < RUN_END) this.drawBanner(ctx, X, Y, s);
+  private sparks(g: Px, v: Sideline): void {
+    flashes(g, v, 5);
     for (const b of this.bits) {
-      ctx.globalAlpha = Math.min(1, b.life * 1.5); ctx.fillStyle = b.color;
-      ctx.fillRect(X(b.x), Y(b.y), 2 / HD, 2 / HD);
+      if (b.life < 0.3 && Math.random() < 0.4) continue; // (they flicker out)
+      const p = v.spotAt(b.x, b.f, b.z), w = Math.max(2, Math.round(b.size * p.k * Math.min(1, b.life + 0.3)));
+      if (b.fire) for (const [q, m] of [[0.07, 0.6], [0.14, 0.4]] as const) { const r = v.spotAt(b.x - b.vx * q, b.f, b.z - b.vz * q), n = Math.max(1, Math.round(w * m)); g.rect(Math.round(r.x), Math.round(r.y), n, n, b.color); }
+      g.rect(Math.round(p.x - w / 2), Math.round(p.y - w / 2), w, b.fire ? w : Math.max(1, Math.round(w * Math.abs(Math.sin(b.life * 14 + b.x)))), b.color);
     }
-    ctx.globalAlpha = 1;
-    for (const p of people) if (p.at.yd <= BANNER_YD) drawRunner(p);
-
-    // the coin toss at midfield
-    if (this.t >= RUN_END + 0.3) this.drawToss(ctx, v, home, away);
-
-    // captions
-    if (this.t < PAN_END + 0.4) this.titleCard(ctx, v, home, away);
-    else if (this.t < RUN_END - 0.3) this.caption(ctx, v, `HERE COME THE ${this.info.mascots[home]}`, this.t - PAN_END - 0.4);
-    if (this.t > 0.6) drawText(ctx, 'TAP TO SKIP', v.w - 3, v.h - 8, { align: 'right', color: 'rgba(255,241,232,0.55)' });
   }
 
-  /** The opening blimp shot: the whole stadium, a caption, the matchup. */
-  private renderBlimp(ctx: CanvasRenderingContext2D, host: IntroHost): void {
-    const v = host.view, home = this.info.home, away: Side = home === 'you' ? 'cpu' : 'you';
-    drawBlimp(ctx, v, { ...host.crowd(), stunt: false }, this.info.abbrs[home], this.pre);
-    const k = ease(this.pre / 0.5);
-    ctx.globalAlpha = k;
-    ctx.fillStyle = 'rgba(11,18,32,0.82)'; ctx.fillRect(0, 0, v.w, 22);
-    ctx.fillStyle = C.yellow; ctx.fillRect(0, 22, v.w, 1);
-    drawText(ctx, `LIVE FROM ${this.info.names[home]}`, v.w / 2, 4, { align: 'center', color: C.yellow });
-    drawText(ctx, `${this.info.abbrs[away]} AT ${this.info.abbrs[home]} - ${this.info.top}`.slice(0, Math.floor(v.w / 4)), v.w / 2, 13, { align: 'center', color: C.white });
-    ctx.globalAlpha = 1;
-    if (this.pre > 0.6) drawText(ctx, 'TAP TO SKIP', v.w - 3, v.h - 8, { align: 'right', color: 'rgba(255,241,232,0.55)' });
+  /** The captains, the referee, the coin. */
+  private toss(side: Sideline, field: CanvasRenderingContext2D, host: IntroHost): void {
+    const t = this.t - RUN_END, up = t - 0.85, f = clamp(up / 1.25, 0, 1), after = up - 1.25, won = after > 0.1, { receiving } = this, home = this.info.home;
+    const people: Extra[] = [{ look: this.crew(200, referee), x: MID, f: 1.4, yaw: Math.PI, pose: up > -0.15 && up < 0.2 ? 'spread' : won ? 'point' : 'hips', z: 0 }];
+    this.captains.forEach((c, i) => {
+      const s = c.side === home ? 1 : -1, back = i & 1, win = won && c.side === receiving;
+      people.push({ look: c.look, x: MID + s * (2.7 + back * 1.5), f: 0.2 + back * 1.5, yaw: win ? Math.PI + s * 0.35 : (-s * Math.PI) / 2 - s * 0.5, pose: win ? (back ? 'cheer' : 'flex') : won ? 'hips' : i % 2 ? 'hips' : 'idle', z: win && back ? Math.abs(Math.sin(this.t * 7)) * 0.35 : 0 });
+    });
+    const look = clamp(up / 0.4, 0, 1) * (1 - clamp((f - 0.7) / 0.3, 0, 1));
+    side.scene(field, {
+      ...this.set(host), shot: 3, cam: { x: MID + Math.sin(t * 0.5) * 0.5, f: lerp(3, 2.6, swoosh(t / 3)) + look * 1.2, zoom: lerp(1.75, 1.95, swoosh(t / 3)) }, people,
+      over: (g, v) => {
+        if (up <= 0) return;
+        const z = f < 1 ? 1.4 * (1 - f) + Math.sin(f * Math.PI) * 3.4 : 0.05, p = v.spotAt(MID, 0.2, z), flip = f < 1 ? Math.abs(Math.cos(up * 21)) : 0.4, r = 0.3 * p.k, h = Math.max(1, r * flip), gold = Math.cos(up * 21) > 0 || f >= 1 ? ['#ffd83d', '#fff1b8'] : ['#d99a1e', '#ffd83d'];
+        const oval = (w: number, q: number, dx: number, c: number) => { for (let j = -Math.round(q); j <= Math.round(q); j++) { const n = Math.round(w * Math.sqrt(Math.max(0, 1 - (j / (q + 0.5)) ** 2))); g.rect(Math.round(p.x + dx) - n, Math.round(p.y) + j, n * 2, 1, c); } };
+        oval(r + v.ink, h + v.ink, 0, pack('#23233a')); oval(r, h, 0, pack(gold[0])); oval(r * 0.5, h * 0.5, -r * 0.18, pack(gold[1]));
+      },
+    });
   }
 
-  /** The marching band: the school's letters on the field, in uniform, marking time; a drum major out front. */
-  private drawBand(ctx: CanvasRenderingContext2D, X: (x: number) => number, Y: (y: number) => number, s: number): void {
-    const [c0, c1] = this.info.colors[this.info.home], px = 2 / HD; // each bandsman about player size
-    const lum = (h: string) => { const n = parseInt(h.slice(1), 16); return 0.3 * ((n >> 16) & 255) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255); };
-    const hat = Math.abs(lum(c1) - lum(c0)) > 60 ? c1 : '#fff1e8';
-    const step = Math.floor(this.t * 4) & 1; // marking time
-    const fade = this.t > RUN_END ? Math.max(0, 1 - (this.t - RUN_END) / 0.6) : 1;
-    ctx.globalAlpha = fade;
-    const member = (x: number, y: number, i: number, major = false) => {
-      const lift = (step + i) & 1 ? px : 0;
-      ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x - px, y + 2 * px, 4 * px, px); // shadow
-      ctx.fillStyle = '#1d1d24'; ctx.fillRect(x, y - lift, px, 2 * px); ctx.fillRect(x + 2 * px, y - (lift ? 0 : px), px, 2 * px); // legs
-      ctx.fillStyle = major ? '#fff1e8' : c0; ctx.fillRect(x, y - 4 * px, 3 * px, 3 * px); // the coat
-      ctx.fillStyle = '#fff1e8'; ctx.fillRect(x + px, y - 4 * px, px, 3 * px); // the cross belt
-      ctx.fillStyle = hat; ctx.fillRect(x, y - 7 * px, 3 * px, 3 * px); // the shako
-      ctx.fillStyle = major ? c0 : '#fff1e8'; ctx.fillRect(x + px, y - 9 * px, px, 2 * px); // the plume
-      if (!major && i % 3 === 0) { ctx.fillStyle = '#ffec27'; ctx.fillRect(x + 3 * px, y - 4 * px, px, px); } // a horn catching the light
+  // ---------- the graphics ----------
+  private matchup(ctx: CanvasRenderingContext2D, v: View): void {
+    const { info } = this, { home, colors, abbrs, names, mascots, tags } = info, away: Side = home === 'you' ? 'cpu' : 'you';
+    const k = swoosh((this.t - 0.5) / 0.45); if (k <= 0) return;
+    const w = Math.min(300, v.w - v.left - v.right - 16), h = 46, x = Math.round(v.w / 2 - w / 2), y = Math.round(lerp(v.h + 4, v.h - Math.min(v.bottom, 8) - 8 - h, k));
+    plate(ctx, { x, y, w, h });
+    ctx.fillStyle = colors[away][0]; ctx.fillRect(x, y, Math.ceil(w / 2), 2); ctx.fillStyle = colors[home][0]; ctx.fillRect(x + Math.ceil(w / 2), y, Math.floor(w / 2), 2);
+    const bw = 54, half = w / 2 - bw - 22, mid = v.w / 2;
+    badge(ctx, { x: x + 7, y: y + 9, w: bw, h: 20 }, abbrs[away], colors[away], 2);
+    badge(ctx, { x: x + w - 7 - bw, y: y + 9, w: bw, h: 20 }, abbrs[home], colors[home], 2);
+    const put = (s: Side, at: number, align: 'left' | 'right') => {
+      const lines = names[s] === mascots[s] ? [names[s]] : [names[s], mascots[s]];
+      lines.forEach((l, i) => drawText(ctx, textWidth(l) <= half ? l : l.slice(0, Math.floor(half / 4)), at, y + (lines.length > 1 ? 12 : 17) + i * 10, { align, color: i ? C.grey : C.white }));
+      if (tags?.[s]) drawText(ctx, tags[s], s === away ? x + 7 + bw / 2 : x + w - 7 - bw / 2, y + 35, { align: 'center', color: C.yellow });
     };
-    this.band.forEach((b, i) => member(X(b.x) - 1.5 * px, Y(b.yd), i));
-    member(X(0) - 1.5 * px, Y(BAND_YD - 3), 0, true);
-    ctx.globalAlpha = 1;
-    void s;
+    put(away, x + bw + 13, 'left');
+    put(home, x + w - bw - 13, 'right');
+    drawText(ctx, 'AT', mid, y + 17, { align: 'center', color: C.yellow });
+    const top = info.top, tw = textWidth(top) + 14;
+    ctx.fillStyle = '#23233a'; ctx.fillRect(Math.round(mid - tw / 2) - 1, y - 7, tw + 2, 13);
+    ctx.fillStyle = '#ffd83d'; ctx.fillRect(Math.round(mid - tw / 2), y - 6, tw, 11);
+    drawText(ctx, top, mid, y - 3, { align: 'center', color: '#23233a' });
+    if (!tags?.[away] || !tags?.[home] || w > 250) drawText(ctx, info.big ? 'THE WHOLE STATE IS WATCHING' : 'KICKOFF IS NEXT', mid, y + 35, { align: 'center', color: C.grey });
   }
 
-  private drawBanner(ctx: CanvasRenderingContext2D, X: (x: number) => number, Y: (y: number) => number, s: number): void {
-    const hc = this.info.colors[this.info.home];
-    const x0 = X(TUNNEL_X - 7), x1 = X(TUNNEL_X + 7), y = Y(BANNER_YD), h = 9 * s;
-    // the two holders' poles
-    ctx.fillStyle = '#c2c3c7'; ctx.fillRect(x0 - 1, y - h - 1, 1, h + 3); ctx.fillRect(x1, y - h - 1, 1, h + 3);
-    const sway = Math.sin(this.t * 6) * 0.4;
-    ctx.fillStyle = hc[0]; ctx.fillRect(x0, y - h + sway, x1 - x0, h);
-    ctx.fillStyle = hc[1]; ctx.fillRect(x0, y - h + sway, x1 - x0, 1); ctx.fillRect(x0, y - 1 + sway, x1 - x0, 1);
-    const text = `GO ${this.info.mascots[this.info.home]}`;
-    const tw = textWidth(text);
-    const fits = tw <= x1 - x0 - 4;
-    drawText(ctx, fits ? text : this.info.abbrs[this.info.home], (x0 + x1) / 2, y - h + 2 + sway, { align: 'center', color: inkOn(hc[0], hc[1]) });
-  }
-
-  /**
-   * The coin toss as a TV close-up: an inset over the field at three times the
-   * size (one sprite pixel = one screen pixel), the two captains facing the
-   * referee at the 50, the coin flipping up and landing, then the result.
-   */
-  private drawToss(ctx: CanvasRenderingContext2D, v: View, home: Side, away: Side): void {
-    const age = this.t - (RUN_END + 0.3);
-    const k = ease(age / 0.35);
-    const bw = Math.min(v.w - 12, 168), bh = 84;
-    const bx = Math.round((v.w - bw) / 2), by = Math.round((v.landscape ? 22 : 96) + (1 - k) * 30);
-    ctx.globalAlpha = k;
-    // the grass at midfield
-    ctx.fillStyle = '#00873f'; ctx.fillRect(bx, by, bw, bh);
-    ctx.fillStyle = '#00954a'; ctx.fillRect(bx, by, bw, Math.round(bh * 0.35));
-    const line = by + Math.round(bh * 0.66);
-    ctx.fillStyle = C.white; ctx.fillRect(bx, line, bw, 2);
-    ctx.fillStyle = '#00873f'; ctx.fillRect(bx + 6, line - 4, 17, 10); ctx.fillRect(bx + bw - 23, line - 4, 17, 10);
-    drawText(ctx, '50', bx + 9, line - 2, { scale: 1, color: C.white }); drawText(ctx, '50', bx + bw - 20, line - 2, { scale: 1, color: C.white });
-    // the captains and the referee, big
-    const mid = bx + bw / 2;
-    const put = (img: HTMLCanvasElement, x: number, feet: number) => {
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
-      ctx.beginPath(); ctx.ellipse(x, feet - 2, img.width * 0.32, 2.5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.drawImage(img, Math.round(x - img.width / 2), Math.round(feet - img.height + 1), img.width, img.height);
-    };
-    put(hdPlayer({ team: REF_KIT, build: 'skill', facing: 'down', pose: 'stand', frame: 0, lean: 0, num: 0, skin: 2, ref: true }).img, mid, line - 4);
-    put(hdPlayer({ team: this.kits[home], build: 'skill', facing: 'right', pose: 'stand', frame: 0, lean: 0, num: 7, skin: 1 }).img, mid - 34, line + 6);
-    put(hdPlayer({ team: this.kits[away], build: 'skill', facing: 'left', pose: 'stand', frame: 0, lean: 0, num: 11, skin: 3 }).img, mid + 34, line + 6);
-    // the coin: up, flipping, and down on the grass
-    const ct = this.t - (RUN_END + 1.0);
-    if (ct > 0) {
-      const f = Math.min(1, ct / 1.2), hgt = Math.sin(f * Math.PI) * 44;
-      const x = mid + 9, y = line - 14 - hgt + f * 12;
-      const flip = f < 1 ? Math.floor(ct * 16) % 4 : 0;
-      const w = [4, 2, 1, 2][flip];
-      ctx.fillStyle = flip === 2 ? '#8a6d00' : '#c9a400'; ctx.fillRect(Math.round(x - w / 2), y, w, 4);
-      if (w >= 2) { ctx.fillStyle = C.yellow; ctx.fillRect(Math.round(x - w / 2), y, w - 1, 3); }
-    }
-    // the frame: a TV inset
-    ctx.fillStyle = C.yellow;
-    ctx.fillRect(bx - 1, by - 1, bw + 2, 1); ctx.fillRect(bx - 1, by + bh, bw + 2, 1);
-    ctx.fillRect(bx - 1, by, 1, bh); ctx.fillRect(bx + bw, by, 1, bh);
-    ctx.fillStyle = 'rgba(11,18,32,0.9)'; ctx.fillRect(bx, by, 46, 9);
-    drawText(ctx, 'COIN TOSS', bx + 3, by + 2, { color: C.yellow });
-    ctx.globalAlpha = 1;
-    if (ct > 1.2) {
-      const r = this.receiving, generic = this.info.names.you === 'YOU';
-      const v1 = generic ? (r === 'you' ? 'YOU WIN THE TOSS' : 'CPU WINS THE TOSS') : `${this.info.abbrs[r]} WINS THE TOSS`;
-      this.caption(ctx, v, v1, ct - 1.2, 'AND WILL RECEIVE');
-    }
-  }
-
-  private titleCard(ctx: CanvasRenderingContext2D, v: View, home: Side, away: Side): void {
-    const k = ease((this.t - 0.3) / 0.5) - ease((this.t - PAN_END) / 0.4);
-    if (k <= 0) return;
-    const y = v.landscape ? 54 : 112, h = 64;
-    const off = (1 - k) * -v.w;
-    ctx.fillStyle = 'rgba(11,18,32,0.86)';
-    ctx.fillRect(off, y, v.w, h);
-    ctx.fillStyle = C.yellow; ctx.fillRect(off, y, v.w, 1); ctx.fillRect(off, y + h - 1, v.w, 1);
-    const mid = v.w / 2 + off;
-    drawText(ctx, this.info.top, mid, y + 6, { align: 'center', color: C.yellow });
-    // the two schools as badges: visitors at the home team
-    const badge = (side: Side, cx: number) => {
-      const [c0, c1] = this.info.colors[side];
-      const t = this.info.abbrs[side], tw = textWidth(t, 2) + 8;
-      ctx.fillStyle = c0; ctx.fillRect(Math.round(cx - tw / 2), y + 18, tw, 16);
-      ctx.fillStyle = c1; ctx.fillRect(Math.round(cx - tw / 2), y + 32, tw, 2);
-      drawText(ctx, t, cx, y + 21, { scale: 2, align: 'center', color: inkOn(c0, c1) });
-    };
-    badge(away, mid - 42);
-    badge(home, mid + 42);
-    const tags = this.info.tags;
-    if (tags) {
-      drawText(ctx, tags[away], mid - 42, y + 36, { align: 'center', color: C.yellow });
-      drawText(ctx, tags[home], mid + 42, y + 36, { align: 'center', color: C.yellow });
-    }
-    drawText(ctx, 'AT', mid, y + 23, { scale: 1, align: 'center', color: C.grey });
-    const line = `${this.info.mascots[away]} AT ${this.info.mascots[home]}`;
-    drawText(ctx, textWidth(line) < v.w - 8 ? line : `${this.info.abbrs[away]} AT ${this.info.abbrs[home]}`, mid, y + (tags ? 46 : 44), { align: 'center', color: C.white });
-    const sub = this.info.college ? (this.info.big ? 'SATURDAY NIGHT: THE WHOLE COUNTRY IS WATCHING' : 'COLLEGE FOOTBALL SATURDAY') : this.info.big ? 'BIG NIGHT UNDER THE LIGHTS' : 'KICKOFF IS MOMENTS AWAY';
-    drawText(ctx, textWidth(sub) < v.w - 6 ? sub : 'PRIMETIME SATURDAY', mid, y + 55, { align: 'center', color: C.grey });
-  }
-
-  /** A lower-third caption that slides up. */
-  private caption(ctx: CanvasRenderingContext2D, v: View, text: string, age: number, sub?: string): void {
-    if (age < 0) return;
-    const k = ease(age / 0.3), w = v.w, h = sub ? 22 : 13;
-    const y = Math.round(v.h - (v.landscape ? 16 : 26) - h + (1 - k) * 12);
-    ctx.globalAlpha = k;
-    ctx.fillStyle = 'rgba(11,18,32,0.86)'; ctx.fillRect(0, y, w, h);
-    ctx.fillStyle = C.yellow; ctx.fillRect(0, y, w, 1);
-    drawText(ctx, text, w / 2, y + 4, { align: 'center', color: C.white });
-    if (sub) drawText(ctx, sub, w / 2, y + 13, { align: 'center', color: C.yellow });
-    ctx.globalAlpha = 1;
+  private tossResult(ctx: CanvasRenderingContext2D, v: View): void {
+    const age = this.t - RUN_END - 2.25, { abbrs, names, colors, mascots } = this.info, r = this.receiving, you = names.you === 'YOU';
+    if (age < 0) { if (this.t > RUN_END + 0.3) lowerThird(ctx, v, 'COIN TOSS', '', '#ffd83d', '#ffd83d', this.t - RUN_END - 0.3); return; }
+    lowerThird(ctx, v, you ? (r === 'you' ? 'YOU WIN THE TOSS' : 'CPU WINS THE TOSS') : `${abbrs[r]} WINS THE TOSS`, you ? 'AND GETS THE BALL FIRST'.replace('GETS', r === 'you' ? 'GET' : 'GETS') : `THE ${mascots[r]} GET THE BALL FIRST`, colors[r][0], C.white, age);
   }
 }
-
-const REF_KIT = { jersey: '#fff1e8', trim: '#111d2b', helmet: '#fff1e8', pants: '#1d1d24' };
-
-/** Text colour for a school colour background. */
-function inkOn(bg: string, alt: string): string {
-  const lum = (c: string) => { const n = parseInt(c.slice(1), 16); return 0.3 * ((n >> 16) & 255) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255); };
-  if (Math.abs(lum(alt) - lum(bg)) > 90) return alt;
-  return lum(bg) > 140 ? '#111d2b' : '#fff1e8';
-}
-
-export const INTRO_LENGTH = TOSS_END;
