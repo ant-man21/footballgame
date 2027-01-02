@@ -2,7 +2,8 @@
 // both sides of the ball), the clock between plays, timeouts, pause, input,
 // aiming, the CPU quarterback when you're on defense, and drawing.
 import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POWER, RESULT_TIME, YD } from './config';
-import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
+import { FG_MAX, type Plan, SNAP_AT, USUAL, decide, fgDistance, lastKick, planFor, wantsTimeout } from './coach';
+import { CpuQb, callPlay } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { PACKS, type Pack, runTrend, subs } from './defense/subs';
 import { type TextOptions, widthOf, write } from './type';
@@ -47,6 +48,10 @@ const STICK_RANGE = 22; // joystick: drag this far (screen px) for full speed
 const FLICK_SECS = 0.26, FLICK = 9; // a touch this short is a move, not steering; this far (screen px) and it has a direction
 const BEAT = { juke: 'JUKED HIM!', spin: 'SPIN MOVE!', truck: 'RAN HIM OVER!', stiff: 'STIFF ARM!', hurdle: 'HURDLED HIM!', pancake: 'PANCAKE BLOCK!', broke: 'BROKE A TACKLE!' };
 const BETWEEN_RATE = 1.5; // game seconds that run off per real second between plays (clock running)
+const CHEW_RATE = 16; // the same when the coach lets the play clock run down: you see it spin, you don't wait for it
+const HURRY_COST = 1.6; // game seconds an ordinary result takes in a hurry-up (the look at it is shorter too: HURRY_TIME)
+const HURRY_TIME = 1;
+const KICK_AT = 4; // seconds left: the latest the kicking team comes out while you're at the line
 const USER_DEFENDER = 'MIKE';
 /**
  * Simulated defense (career): how your defense fares on the other team's simulated drives
@@ -504,14 +509,14 @@ export class Game {
     this.lineToGain = d.ballOn + d.toGo;
     this.attackingYours = !this.onOffense;
     this.stage.prepare(this.shot()); // everything is painted before the snap, never during a play
-    this.cpuTimeout();
+    this.timeouts();
 
     if (cg && !this.autoplay && this.careerHuddle(cg)) return;
     if (!cg && !this.autoplay && !this.onOffense && this.settings.defense === 'sim') { this.simTheirDrive({ you: rosterUnits(this.team), cpu: rosterUnits(this.cpuTeam) }, this.form); return; } // PRO, offense only
     if (this.onOffense) {
       if (this.autoplay) {
-        if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return;
-        this.play = callPlay(d, this.lateFor('you'), this.aheadFor('you'), this.subsAgainst('you'));
+        if (this.sendOut()) return;
+        this.play = callPlay(d, this.plan, this.subsAgainst('you'));
         this.setupSnap();
         return;
       }
@@ -519,14 +524,14 @@ export class Game {
       this.menu = new Menu({
         kind: 'offense', selectedId: this.lastPlayId, settings: this.settings, subtitle: this.situation(),
         fourthDown: d.down === 4 && !m.ot && d.ballOn < 70, // no punting in their 30 (or in overtime)
-        fieldGoal: d.down === 4 && m.ot < 3 && fg <= FG_MAX ? fg : null,
+        fieldGoal: (d.down === 4 || (!d.isTry && !m.ot && (m.quarter === 2 || m.quarter === 4) && m.clock < 30)) && m.ot < 3 && fg <= FG_MAX ? fg : null, // (any down when the half is running out)
         extraPoint: m.tryChoice, // the try: KICK XP, or pick a play to go for 2
         intel: () => this.intel(),
         mirror: () => this.mirrored, flipped: () => this.flipped,
         script: this.scriptCards(),
       });
     } else {
-      if (d.down === 4 && this.cpuFourthDown(m.score.cpu - m.score.you)) return;
+      if (this.sendOut()) return;
       if (this.autoplay) { this.defCall = null; this.setupSnap(); return; }
       this.menu = new Menu({ kind: 'defense', selectedId: this.lastCallId, settings: this.settings, subtitle: this.situation(), intel: () => this.intel(), subs: () => this.defPack });
     }
@@ -541,21 +546,21 @@ export class Game {
     const m = this.match, d = m.drive;
     if (this.onOffense) {
       if (!cg.coachCalls) return false;
-      if (d.down === 4 && this.cpuFourthDown(m.score.you - m.score.cpu)) return true;
-      const call = () => callPlay(d, this.lateFor('you'), this.aheadFor('you'), this.subsAgainst('you'));
-      const scripted = cg.script && !d.isTry && !this.lateFor('you') ? coachScript(cg.script, d, this.lastPlayId) : null;
+      if (this.sendOut()) return true;
+      const plan = this.plan, call = () => callPlay(d, plan, this.subsAgainst('you'));
+      const scripted = cg.script && !d.isTry && plan.tempo === 'usual' ? coachScript(cg.script, d, this.lastPlayId) : null;
       let play = scripted ?? call();
       for (let i = 0; i < 3 && !scripted && play.id === this.lastPlayId; i++) play = call(); // coach mixes it up
       this.play = play;
       this.flipped = false;
       this.lastPlayId = play.id;
       this.setupSnap();
-      this.showToast(`${scripted ? 'FROM THE SCRIPT' : 'COACH'}: ${play.name}`, C.white);
+      this.showToast(`${scripted ? 'FROM THE SCRIPT' : { hurry: 'HURRY UP', usual: 'COACH', chew: 'RUN THE CLOCK' }[plan.tempo]}: ${play.name}`, plan.tempo === 'usual' ? C.white : C.yellow);
       return true;
     }
     if (cg.simDefense) { this.simTheirDrive(cg.units, cg.form ?? 0); return true; }
     if (!cg.coachCalls) return false;
-    if (d.down === 4 && this.cpuFourthDown(m.score.cpu - m.score.you)) return true;
+    if (this.sendOut()) return true;
     this.defCall = null; // the coordinator's call; you play the MIKE
     this.setupSnap();
     return true;
@@ -565,7 +570,7 @@ export class Game {
   private scriptCards(): MenuOptions['script'] {
     const s = this.careerGame?.script, d = this.match.drive;
     if (!s) return undefined;
-    return { cards: s.plays.map((p, i) => ({ id: p.id, note: s.used[i] ? 'Called' : whenText(s, i), sharp: s.sharp[i] })), next: d.isTry || this.lateFor('you') ? -1 : nextOn(s, d) };
+    return { cards: s.plays.map((p, i) => ({ id: p.id, note: s.used[i] ? 'Called' : whenText(s, i), sharp: s.sharp[i] })), next: d.isTry || planFor(d, this.match.clockFor('you')).tempo === 'hurry' ? -1 : nextOn(s, d) };
   }
   /** Where the play you're running is on this week's script, -1 if it isn't. */
   private get onScript(): number { const s = this.careerGame?.script; return s && !this.practice && this.onOffense ? s.plays.findIndex((p) => p.id === this.play.id) : -1; }
@@ -573,7 +578,7 @@ export class Game {
 
   /** The other team's drive, simulated (you only play offense): what came of it goes on the banner. */
   private simTheirDrive(units: Record<Side, Units>, form: number): void {
-    const m = this.match, before = m.score.cpu;
+    const m = this.match, before = m.score.cpu, had = m.timeouts.you, half = m.quarter;
     // a simulated opponent drive: a run-heavy high school offense (the clock keeps running) against your
     // whole defense, so it scores at a football rate, not the arcade passing rate of a played drive
     const u = { you: { ...units.you, def: units.you.def + SIM_DEF.bonus }, cpu: { ...units.cpu, off: units.cpu.off + form } };
@@ -585,7 +590,7 @@ export class Game {
     this.banner = {
       headline: `${name} DRIVE`, color: r.end === 'td' || r.end === 'fg' ? C.red : good ? C.green : C.grey,
       detail: `${what} - ${r.plays} PLAYS ${r.yards} YDS`,
-      note: m.score.cpu > before ? `${name} +${m.score.cpu - before}` : m.over ? 'FINAL' : undefined, kind: 'note',
+      note: m.score.cpu > before ? `${name} +${m.score.cpu - before}` : m.over ? 'FINAL' : m.quarter === half && m.timeouts.you < had ? `YOU USED ${had - m.timeouts.you === 1 ? 'A TIMEOUT' : `${had - m.timeouts.you} TIMEOUTS`} (${m.timeouts.you} LEFT)` : undefined, kind: 'note',
     };
     this.menu = null;
     this.runoff = 0;
@@ -604,13 +609,24 @@ export class Game {
     this.bannerAt = this.clock;
   }
 
-  /** Late in a half, a trailing CPU uses its timeouts to save the clock. */
-  private cpuTimeout(): void {
+  /** Somebody runs this team's clock for it: the other team's coach, or yours when he calls the plays. */
+  private coached(side: Side): boolean { return !this.practice && (side === 'cpu' || this.autoplay || !!this.careerGame?.coachCalls); }
+
+  /** What the clock and the score ask of the team with the ball (if a coach looks after it). */
+  private get plan(): Plan { const m = this.match; return this.coached(m.offense) ? planFor(m.drive, m.clockFor(m.offense)) : USUAL; }
+
+  /** The coach lets the play clock run down before the snap. */
+  private get chewing(): boolean {
     const m = this.match;
-    const late = (m.quarter === 2 || m.quarter === 4) && m.clock < 120 && m.clockRunning;
-    const trailing = m.quarter === 4 ? m.score.cpu < m.score.you : !this.onOffense; // before half: only to drive
-    if (late && trailing && m.timeouts.cpu > 0 && m.timeout('cpu')) {
-      this.showToast(`CPU TIMEOUT (${m.timeouts.cpu} LEFT)`, C.red);
+    return m.clockRunning && this.runoff < PLAY_CLOCK - SNAP_AT && this.plan.tempo === 'chew' && (m.score[m.offense] > m.score[m.defense] || m.clock > KICK_AT); // (not past the last kick)
+  }
+
+  /** Late in a half a coach stops the clock: to get there in time, or to get the ball back. */
+  private timeouts(): void {
+    const m = this.match;
+    for (const side of [m.defense, m.offense]) {
+      if (!this.coached(side) || !wantsTimeout(m.drive, m.clockFor(side), side === m.offense) || !m.timeout(side)) continue;
+      this.showToast(`${side === 'you' ? '' : `${m.names.cpu} `}TIMEOUT (${m.timeouts[side]} LEFT)`, side === 'you' ? C.blue : C.red);
     }
   }
 
@@ -641,7 +657,7 @@ export class Game {
       });
       this.tellSubs('you');
     } else {
-      this.sim.reset(callPlay(d, this.lateFor('cpu'), this.aheadFor('cpu'), this.defLevel()), d.goalY, {
+      this.sim.reset(callPlay(d, this.plan, this.defLevel()), d.goalY, {
         userDefender: USER_DEFENDER,
         teams: { off: this.cpuTeam, def: this.yourTeam },
         cpuTeam: 'off', tuning: this.tuning,
@@ -658,7 +674,7 @@ export class Game {
   /** How many men lighter (-) or heavier (+) than usual the defense goes against this team right now (defense/subs.ts). */
   subsAgainst(side: Side): number {
     const d = this.match.drive;
-    return subs({ gains: this.gains[side], down: d.down, toGo: d.toGo, room: 100 - d.ballOn, late: this.lateFor(side), lean: side === 'you' ? this.runLean : 0 });
+    return subs({ gains: this.gains[side], down: d.down, toGo: d.toGo, room: 100 - d.ballOn, late: planFor(d, this.match.clockFor(side)).tempo === 'hurry', lean: side === 'you' ? this.runLean : 0 });
   }
 
   /** The look your defense gives the CPU's play caller: he runs at a light box and throws over a heavy one. */
@@ -690,13 +706,33 @@ export class Game {
     };
   }
 
-  /** 4th down decided by the CPU or your coach: punts or kicks (true), or goes for it (false). */
-  private cpuFourthDown(lead: number): boolean {
-    const m = this.match;
-    const call = fourthDownCall(m.drive, lead, m.quarter, m.clock, m.ot, m.lastTurn);
+  /** The CPU or your coach sends somebody else out: a punt, a kick, a knee (true), or runs a play (false). */
+  private sendOut(): boolean {
+    const m = this.match, q = m.quarter;
+    const call = decide(m.drive, m.clockFor(m.offense));
     if (call === 'punt') { this.showPunt(); return true; }
     if (call === 'fg') { this.showFieldGoal(); return true; }
+    if (call === 'kneel') { this.showResult(m.kneel(), q); return true; }
     return false;
+  }
+
+  /** At the line with the last seconds running: no time for the play any more, the kicker comes out (true). */
+  private kickNow(): boolean {
+    const m = this.match;
+    if (this.screen !== 'play' || !m.clockRunning || m.clock > KICK_AT || !this.coached(m.offense) || !lastKick(m.drive, m.clockFor(m.offense))) return false;
+    this.showFieldGoal();
+    return true;
+  }
+
+  /** You snap it while the coach is still running the clock down: the rest goes at once. False if that ended the quarter (or it's time to kick). */
+  private windDown(): boolean {
+    if (!this.chewing) return true;
+    const m = this.match, rest = PLAY_CLOCK - SNAP_AT - this.runoff, step = m.score[m.offense] > m.score[m.defense] ? rest : Math.min(rest, m.clock - KICK_AT + 0.1);
+    this.runoff += step;
+    const ev = m.tickBetween(step);
+    if (ev === 'warning') this.showToast('TWO-MINUTE WARNING');
+    if (ev === 'quarter') { this.quarterEndedBetweenPlays(); return false; }
+    return !this.kickNow();
   }
 
   /** A field goal try (simulated). */
@@ -850,7 +886,7 @@ export class Game {
     const change = this.playsButton;
     if (change && hit(change, p)) { const f = this.flipped; if (this.practice) this.practice.choosing = true; this.startHuddle(); this.flipped = f; return; } // back to the huddle to change the call
     // One touch does it all: the touch snaps the ball and starts the aim.
-    if (phase === 'presnap') this.snap();
+    if (phase === 'presnap') { if (!this.windDown()) return; this.snap(); }
     if (this.sim.phase === 'live' && this.play.run === 'hand') { this.stick = { origin: p, cur: p }; this.touchedAt = -9; } // a handoff: nothing to throw, the same finger steers the back once he has it
     else if (this.sim.phase === 'live') this.drag = { start: p, cur: p };
   }
@@ -935,18 +971,6 @@ export class Game {
     else this.sim.throwTo(to);
   }
 
-  /** The end of a half (or a trailing team late in the game): time for shots. */
-  private lateFor(side: Side): boolean {
-    const m = this.match, lead = m.score[side] - m.score[side === 'you' ? 'cpu' : 'you'];
-    return !m.ot && ((m.quarter === 2 && m.clock < 12) || (m.quarter === 4 && m.clock < 20 && lead < 0 && lead >= -8));
-  }
-
-  /** A lead to protect in the fourth quarter: run the ball, run the clock. */
-  private aheadFor(side: Side): boolean {
-    const m = this.match, lead = m.score[side] - m.score[side === 'you' ? 'cpu' : 'you'];
-    return !m.ot && m.quarter === 4 && lead > 0 && m.clock < m.quarterSeconds * 0.6;
-  }
-
   /** How much the defense expects a run: -1 (you never do) .. +1 (all the time). About one in three is what it takes for granted. */
   get runLean(): number {
     const r = this.runs;
@@ -1029,12 +1053,14 @@ export class Game {
     // Between plays the clock keeps running (if it's running), up to the play clock.
     const between = this.screen === 'huddle' || this.screen === 'banner' || (this.screen === 'play' && sim.phase === 'presnap');
     if (between && this.match.clockRunning && this.runoff < PLAY_CLOCK) {
-      const quick = this.screen === 'banner' ? RESULT_TIME / this.bannerSecs : 1; // (a short look at the result costs as much of the clock as a long one)
-      const step = Math.min(dt * BETWEEN_RATE * quick, PLAY_CLOCK - this.runoff);
+      const secs = this.bannerSecs, rate = this.screen === 'banner' ? (secs === HURRY_TIME ? HURRY_COST : BETWEEN_RATE * RESULT_TIME) / secs // (a short look at the result costs as much of the clock as a long one, except in a hurry)
+        : this.screen === 'play' && this.chewing ? CHEW_RATE : BETWEEN_RATE;
+      const step = Math.min(dt * rate, PLAY_CLOCK - this.runoff);
       this.runoff += step;
       const ev = this.match.tickBetween(step);
       if (ev === 'warning') this.showToast('TWO-MINUTE WARNING');
       if (ev === 'quarter') this.quarterEndedBetweenPlays();
+      if (this.kickNow()) return;
     }
 
     if (this.screen === 'halftime') { if (this.clock - this.halftimeAt > HALFTIME_SECS) this.startHuddle(); return; }
@@ -1046,8 +1072,8 @@ export class Game {
     if (this.screen !== 'play') return;
 
     if (sim.phase === 'presnap') {
-      if (!this.onOffense && this.clock >= this.snapAt) this.snap();
-      if (this.onOffense && this.autoplay) this.snap();
+      if (!this.onOffense && this.clock >= this.snapAt && !this.chewing) this.snap();
+      if (this.onOffense && this.autoplay && !this.chewing) this.snap();
     }
 
     // your linebacker follows the joystick
@@ -1117,6 +1143,7 @@ export class Game {
         this.banner = { ...b, kind: 'play' };
         this.screen = 'banner';
         this.bannerAt = this.clock;
+        this.timeouts(); // (right after the whistle)
       }
     }
 
@@ -1126,7 +1153,7 @@ export class Game {
   private get bannerSecs(): number {
     const b = this.banner, s = this.sim, big = s.touchdown || s.result === 'int' || s.result === 'sack' || !!b?.note || this.match.over || this.match.clock <= 0;
     if (this.practice) return b?.note ? 1.9 : PLAY_TIME;
-    return b?.kind === 'play' && !big && b.headline !== 'TURNOVER ON DOWNS' ? PLAY_TIME : RESULT_TIME;
+    return b?.kind === 'play' && !big && b.headline !== 'TURNOVER ON DOWNS' ? (this.plan.tempo === 'hurry' ? HURRY_TIME : PLAY_TIME) : RESULT_TIME;
   }
 
   /** Where (across the field) the next snap goes after this play: the hash rule. */

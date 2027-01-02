@@ -17,7 +17,8 @@
 import { C } from './config';
 import type { TeamLines } from './career/news';
 import { Drive, type PlayOutcome, type PlayRaw, START_YARD, type TeamStats, newStats } from './drive';
-import { fgDistance, fgOdds, onsideCall, twoPointCall } from './cpu';
+import { type Clock, fgDistance, fgOdds } from './coach';
+import { onsideCall, twoPointCall } from './cpu';
 import { clamp, rand } from './util';
 
 export type Side = 'you' | 'cpu';
@@ -366,8 +367,20 @@ export class Match {
     this.clockRunning = false;
   }
 
-  /** Overtime, and the other team has had its turn: this possession decides it. */
-  get lastTurn(): boolean { return this.ot > 0 && this.otPoss === 1; }
+  /** The time, the score and the timeouts as that team's coach sees them (coach.ts). */
+  clockFor(side: Side): Clock {
+    const them = other(side);
+    return { quarter: this.quarter, clock: this.clock, full: this.quarterSeconds, ot: this.ot, last: this.ot > 0 && this.otPoss === 1, running: this.clockRunning, lead: this.score[side] - this.score[them], mine: this.timeouts[side], theirs: this.timeouts[them] };
+  }
+
+  /** The other team can't stop the clock any more: the QB takes a knee until it's over. */
+  kneel(): Banner {
+    const mine = this.offense === 'you';
+    this.clock = 0;
+    this.clockRunning = false;
+    this.endPeriod();
+    return { headline: 'VICTORY FORMATION', color: mine ? C.green : C.red, detail: `${mine ? 'YOU TAKE' : `${this.names.cpu} TAKES`} A KNEE. THAT'S THE GAME` };
+  }
 
   private otPossessionOver(had: Side, b: Banner): void {
     this.otPoss++;

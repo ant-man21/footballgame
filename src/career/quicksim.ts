@@ -2,10 +2,11 @@
 // unit ratings. It drives a real Match with made-up play outcomes, so the clock
 // rules, downs, punts, possession and stats are exactly the played game's.
 // Calibrated against auto-played games (scripts/balance/quicksim.cjs).
-import { fgDistance, fourthDownCall, runShare } from '../cpu';
+import { type Tempo, SNAP_AT, decide, planFor, wantsTimeout } from '../coach';
+import { runShare } from '../cpu';
 import { ground } from '../drive';
 import type { PlayRaw } from '../drive';
-import { type Side, Match } from '../match';
+import { type Side, Match, PLAY_CLOCK } from '../match';
 import type { Result } from '../sim';
 import { clamp, rand } from '../util';
 
@@ -38,12 +39,10 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   if (m.over) return false;
   if (m.tryChoice || m.kickoffBy) { m.autoDecide(); return !m.over; } // nobody to ask here: the charts decide
   const off = m.offense, def = m.defense, d = m.drive;
-  if (d.down === 4) {
-    const lead = m.score[off] - m.score[def];
-    const call = fourthDownCall(d, lead, m.quarter, m.clock, m.ot, m.lastTurn);
-    if (call === 'punt') { note(m, o, 'punt', 0, false); m.punt(); return !m.over; }
-    if (call === 'fg') { const l = note(m, o, 'fg', 0, false), was = m.score[off]; m.fieldGoal(); if (l) l.good = m.score[off] > was; return !m.over; }
-  }
+  const c = m.clockFor(off), call = decide(d, c), plan = planFor(d, c);
+  if (call === 'kneel') { m.kneel(); return false; }
+  if (call === 'punt') { note(m, o, 'punt', 0, false); m.punt(); return !m.over; }
+  if (call === 'fg') { const l = note(m, o, 'fg', 0, false), was = m.score[off]; m.fieldGoal(); if (l) l.good = m.score[off] > was; return !m.over; }
   const e = clamp(u[off].off - u[def].def, -EDGE_MAX, EDGE_MAX);
   const toGoal = 100 - d.ballOn;
   const r = Math.random();
@@ -52,8 +51,7 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   const pCmp = clamp(0.7 + e * 0.011, 0.45, 0.86);
   let secs: number;
   const play = (p: PlayRaw, took: number) => { note(m, o, p.result, p.result === 'int' ? p.yards : Math.min(p.yards, toGoal), p.touchdown); m.afterPlay(p, took); };
-  const lead = m.score[off] - m.score[def];
-  if (Math.random() < runShare(d, false, !m.ot && m.quarter === 4 && lead > 0 && m.clock < m.quarterSeconds * 0.6)) { // a handoff
+  if (Math.random() < runShare(d, plan)) { // a handoff
     const k = Math.random();
     let yds = k < 0.05 ? -rand(0.5, 3) : k < 0.3 ? rand(0, 2.5) : k < 0.72 ? rand(2.5, 6) : k < 0.9 ? rand(6, 10) : k < 0.975 ? rand(10, 20) : rand(20, 60);
     if (yds > 0) yds *= 0.95 * clamp(1 + e * 0.022, 0.6, 1.4);
@@ -69,12 +67,20 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
     yds *= 1.05 * clamp(1 + e * 0.018, 0.65, 1.35);
     const td = yds >= toGoal;
     secs = 2.6 + Math.min(yds, toGoal) * 0.08;
-    play({ result: 'catch', yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < 0.18 }, secs);
+    play({ result: 'catch', yards: td ? toGoal : yds, touchdown: td, outOfBounds: !td && Math.random() < (plan.tempo === 'hurry' ? 0.3 : 0.18) }, secs);
   } else {
     play({ result: 'inc', yards: 0, touchdown: false, outOfBounds: false }, rand(2.2, 3.4));
   }
-  if (m.clockRunning && !m.over) m.tickBetween((o.runoff ?? HUMAN_RUNOFF) * rand(0.6, 1.4));
+  if (m.clockRunning && !m.over) between(m, o.runoff ?? HUMAN_RUNOFF);
   return !m.over;
+}
+
+/** The clock between two plays: a timeout, a hurry, the usual, or the play clock run down. */
+function between(m: Match, usual: number): void {
+  const off = m.offense, d = m.drive;
+  for (const side of [m.defense, off]) if (wantsTimeout(d, m.clockFor(side), side === off) && m.timeout(side)) return;
+  const c = m.clockFor(off), secs: Record<Tempo, number> = { hurry: usual * rand(0.4, 0.8), usual: usual * rand(0.6, 1.4), chew: PLAY_CLOCK - SNAP_AT - rand(0, 4) }, t = planFor(d, c).tempo;
+  m.tickBetween(t === 'chew' && c.lead <= 0 ? Math.min(secs.chew, c.clock - 3) : secs[t]); // (waiting for the last kick: he keeps time for it)
 }
 
 function note(m: Match, o: SimOptions, kind: PlayLine['kind'], yards: number, td: boolean): PlayLine | null {
@@ -110,13 +116,14 @@ export function simDrive(m: Match, u: Record<Side, Units>, o: SimOptions = {}): 
   const team = m.offense, startOn = m.drive.ballOn, half = m.quarter <= 2 ? 1 : 2;
   const opp0 = m.score[team === 'you' ? 'cpu' : 'you'];
   const t0 = elapsed(m), score0 = m.score[team], int0 = m.stats[team].int, yds0 = gained(m, team), plays0 = m.stats[team].plays;
+  const log = o.log ?? [];
   let kick: 'punt' | 'fg' | null = null;
   let guard = 0;
   while (!m.over && m.offense === team && (m.quarter <= 2 ? 1 : 2) === half && guard++ < 200) {
-    const down4 = m.drive.down === 4, spot = m.drive.ballOn;
-    const before = m.stats[team].plays;
-    simPlay(m, u, o);
-    if (down4 && m.stats[team].plays === before) kick = fgDistance(spot) <= 50 ? 'fg' : 'punt'; // (fourthDownCall kicks a FG whenever in range)
+    const n = log.length;
+    simPlay(m, u, { ...o, log });
+    const k = log[n]?.kind;
+    if (k === 'fg' || k === 'punt') kick = k;
   }
   const halfOver = (m.quarter <= 2 ? 1 : 2) !== half;
   const pts = m.score[team] - score0;

@@ -2,6 +2,7 @@ import * as quicksim from './career/quicksim';
 import * as recruiting from './career/recruiting';
 import * as scriptMod from './career/script';
 import * as collegeMod from './career/college';
+import { decide, planFor, wantsTimeout } from './coach';
 import { CpuQb, callPlay, onsideCall, readReceiver, twoPointCall } from './cpu';
 import { Game, SIM_DEF } from './game';
 import * as highlights from './highlights';
@@ -19,7 +20,7 @@ const ctx = canvas.getContext('2d')!;
 const game = new Game();
 (window as unknown as { __game: Game }).__game = game; // handles for automated tests
 (window as unknown as { __plays: typeof PLAYS }).__plays = PLAYS;
-(window as unknown as { __cpu: unknown }).__cpu = { readReceiver, twoPointCall, onsideCall, callPlay, CpuQb };
+(window as unknown as { __cpu: unknown }).__cpu = { readReceiver, twoPointCall, onsideCall, callPlay, CpuQb, planFor, decide, wantsTimeout };
 (window as unknown as { __quicksim: unknown }).__quicksim = quicksim;
 (window as unknown as { __highlights: unknown }).__highlights = highlights;
 (window as unknown as { __college: unknown }).__college = collegeMod;

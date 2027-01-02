@@ -883,8 +883,8 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     const early = sim.phase; for (let i = 0; i < 60 && sim.phase === 'live'; i++) g.update(1 / 60);
     out.waits = early === 'live' && sim.phase !== 'live' && sim.t >= sim.hand.at;
     // the coach: about a third runs on 1st and 10, none on 3rd and 15 or in a hurry
-    const share = (d, late, ahead) => { let n = 0; for (let i = 0; i < 600; i++) if (C.callPlay(d, late, ahead).run) n++; return n / 600; };
-    out.first = share({ ballOn: 40, down: 1, toGo: 10 }); out.ahead = share({ ballOn: 40, down: 1, toGo: 10 }, false, true); out.none = share({ ballOn: 40, down: 3, toGo: 15 }) + share({ ballOn: 40, down: 1, toGo: 10 }, true);
+    const share = (d, q, clock, lead) => { let n = 0; const plan = C.planFor(d, { quarter: q, clock, full: 150, ot: 0, last: false, running: true, lead, mine: 1, theirs: 1 }); for (let i = 0; i < 600; i++) if (C.callPlay(d, plan).run) n++; return n / 600; };
+    out.first = share({ ballOn: 40, down: 1, toGo: 10 }, 1, 100, 0); out.ahead = share({ ballOn: 40, down: 1, toGo: 10 }, 4, 80, 4); out.none = share({ ballOn: 40, down: 3, toGo: 15 }, 1, 100, 0) + share({ ballOn: 40, down: 1, toGo: 10 }, 4, 30, -7) + share({ ballOn: 40, down: 1, toGo: 10 }, 4, 60, -4) + share({ ballOn: 40, down: 2, toGo: 3 }, 2, 20, 10);
     // the simulated games run too
     const m = window.__quicksim.simGame({ off: 0, def: 0 }, { off: 0, def: 0 }, 150).stats.you; out.quick = m.car > 2 && m.cyds !== 0;
     return out;
@@ -919,7 +919,29 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(pk.bad === 0 && pk.mine === 'dime', `every package fields 11 men with jobs in every call (${pk.bad} bad), and SUBS puts yours out there (${pk.mine})`);
   check(rg.stats, `...and the yards are the back's, not the QB's (${rg.said})`);
   check(rg.bite > 0.5 && rg.waits, `play action: linebackers step up (${rg.bite.toFixed(1)} yds closer), and the throw waits for the fake`);
-  check(rg.first > 0.27 && rg.first < 0.5 && rg.ahead > rg.first && rg.none === 0, `the coach runs it: ${Math.round(rg.first * 100)}% on 1st and 10, ${Math.round(rg.ahead * 100)}% protecting a lead, never on 3rd and 15`);
+  check(rg.first > 0.27 && rg.first < 0.5 && rg.ahead > rg.first && rg.none === 0, `the coach runs it: ${Math.round(rg.first * 100)}% on 1st and 10, ${Math.round(rg.ahead * 100)}% protecting a lead, never on 3rd and 15, in the last seconds of a half or with a minute left and behind`);
+  // the clock: the coach hurries, runs it down, kicks before it's too late, takes a knee, calls timeouts; on your own you do that yourself
+  const ck = await page.evaluate(() => {
+    const g = window.__game, was = g.update, up = Object.getPrototypeOf(g).update, out = {}; g.update = () => {}; g.level = 'pro'; g.newGame();
+    const at = (q, clock, you, cpu, on, down, toGo, tu, tt, ball = 'you') => {
+      const m = g.match; Object.assign(m, { over: false, quarter: q, clock, score: { you, cpu }, offense: ball, clockRunning: true, timeouts: { you: tu, cpu: tt }, tryFor: null, tryChoice: false, kickoffBy: null, ot: 0 });
+      Object.assign(m.drive, { ballOn: on, down, toGo, isTry: false }); m.warned.add(q); g.runoff = 4; g.startHuddle(); return m;
+    };
+    const proto = Object.getPrototypeOf(g.match); let kicks = 0; const fg = proto.fieldGoal; proto.fieldGoal = function () { kicks++; return fg.call(this); };
+    g.autoplay = true;
+    at(4, 5, 17, 17, 80, 2, 6, 0, 1); out.kick = kicks; kicks = 0;
+    at(4, 5, 17, 21, 80, 2, 6, 0, 1); out.noKick = kicks; kicks = 0; // four down: three points don't help
+    let m = at(4, 30, 21, 17, 40, 1, 10, 2, 0); out.knee = m.over && m.score.you === 21 && g.banner.headline;
+    out.runs = 0; for (let i = 0; i < 40; i++) { at(4, 28, 14, 20, 40, 1, 10, 0, 1); if (g.play.run) out.runs++; }
+    m = at(4, 75, 21, 17, 40, 1, 10, 2, 0); let n = 0; while (g.sim.phase === 'presnap' && n++ < 600) up.call(g, 1 / 60); out.chew = [75 - m.clock, n / 60];
+    m = at(4, 75, 21, 17, 40, 1, 10, 2, 2); out.timeout = m.timeouts.cpu === 1 && !m.clockRunning;
+    g.autoplay = false; m = at(2, 20, 14, 17, 75, 2, 6, 2, 2); out.button = g.screen === 'huddle' && g.menu.o.fieldGoal; out.yours = m.timeouts.you === 2 && m.clockRunning;
+    out.early = (at(2, 100, 14, 17, 75, 2, 6, 2, 2), g.menu.o.fieldGoal);
+    proto.fieldGoal = fg; g.newGame(); g.update = was; return out;
+  });
+  check(ck.kick === 1 && ck.noKick === 0 && ck.knee === 'VICTORY FORMATION' && ck.runs === 0, `the end of a game: he kicks the winner on 2nd down with 5 seconds left (not when it takes a touchdown), takes a knee with the game won, and never runs it six down with 0:28 left (${ck.runs} of 40)`);
+  check(ck.chew[0] > 14 && ck.chew[0] < 18 && ck.chew[1] < 2 && ck.timeout, `...with a lead he lets ${ck.chew[0].toFixed(0)} more seconds run off before the snap (you wait ${ck.chew[1].toFixed(1)} s), and the other team stops the clock`);
+  check(ck.button === 42 && ck.early === null && ck.yours, 'calling your own plays the clock is yours: no timeouts or kicks behind your back, and the field goal button is there on any down when the half runs out');
   check(rg.quick, 'simulated games have a run game');
 
   // 9. Career: create a QB from the title screen, the hub, a backup scenario played on the field (coach calls the

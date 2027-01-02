@@ -2,6 +2,7 @@
 // receivers one at a time, like a real progression, and throws to the first
 // one who's open enough. Where it's looking is shown on screen as the "eyes"
 // arrow, so a linebacker can jump the read.
+import { type Plan, USUAL } from './coach';
 import type { Drive } from './drive';
 import { PLAYS, type Play } from './playbook/plays';
 import { ROUTES, type RouteKey } from './playbook/routes';
@@ -124,18 +125,22 @@ export const PROFILE = new Map(PLAYS.map((p) => [p.id, depthsOf(p)]));
  * and 15 calls routes at 15-27 yards (no flat routes, no screens); 3rd and 2
  * calls quick, short routes (and maybe a sneak), never a deep shot. 1st and 2nd
  * down mix it up. Deep shots are for long yardage, 2nd down shots, or the end
- * of a half.
+ * of a half. plan: what the clock and the score ask for (coach.ts): in a hurry
+ * no runs, fakes or screens, and routes that gain what it takes to get there in
+ * time; with a lead to protect runs and short, safe throws.
  */
-export function callPlay(drive: Drive, late = false, ahead = false, box = 0): Play {
+export function callPlay(drive: Drive, plan: Plan = USUAL, box = 0): Play {
   const toGo = drive.toGo, down = drive.down, goal = drive.ballOn + toGo >= 100, room = 100 - drive.ballOn;
-  if (Math.random() < runShare(drive, late, ahead, box)) return callRun(toGo, down, room, goal);
+  const late = plan.tempo === 'hurry', chew = plan.tempo === 'chew', push = plan.push;
+  if (Math.random() < runShare(drive, plan, box)) return callRun(toGo, down, room, goal);
   const pool = PLAYS.map((p) => {
     const ds = PROFILE.get(p.id)!;
     const reach = ds.filter((d) => d >= toGo && d <= toGo + 12 && d <= room + 8).length; // routes that move the sticks
     let w: number;
     if (p.run) w = 0; // (picked above)
     else if (p.category === 'action') w = late || (down >= 3 && toGo >= 7) ? 0 : down >= 3 ? reach * 0.6 : toGo <= 10 ? 1.7 : 0.6; // nobody believes a run on 3rd and long
-    else if (late) w = p.category === 'shots' ? 3 : reach + 0.2; // the clock is running out: go get it
+    else if (late && p.category === 'shots') w = push >= 14 ? 9 : push >= 9 ? 1.5 : down >= 3 && toGo < 8 ? 0 : 0.6; // as deep as it takes to get there in time
+    else if (late && (p.category === 'screen' || (p.category === 'quick' && push >= 12))) w = 0;
     else if (down >= 3) {
       if (toGo <= 3) w = p.category === 'shots' ? 0 : p.category === 'screen' ? 0.3 : ds.filter((d) => d >= toGo && d <= 8).length;
       else if (toGo >= 8) w = p.category === 'screen' || p.category === 'quick' ? 0 : reach * (p.category === 'shots' && toGo < 18 ? 0.5 : 1);
@@ -144,6 +149,7 @@ export function callPlay(drive: Drive, late = false, ahead = false, box = 0): Pl
       const base: Record<string, number> = { quick: 1.2, core: 1.5, crossers: 1.3, shots: down === 2 && toGo <= 5 ? 1.2 : 0.6, screen: 0.6, run: 0, action: 0 };
       w = (base[p.category] ?? 1) * (toGo >= 12 ? (p.category === 'screen' || p.category === 'quick' ? 0.5 : 1.2) : 1) + reach * 0.2;
     }
+    if (chew && p.category === 'shots') w = 0; // nothing risky with the game in hand
     if (goal && room <= 12 && (p.category === 'shots' || p.category === 'screen')) w *= 0.2; // in close: no bombs, no room for screens
     return { p, w: Math.max(0, w) };
   });
@@ -156,12 +162,12 @@ export function callPlay(drive: Drive, late = false, ahead = false, box = 0): Pl
  * How often it's a run: about a third of the time on 1st and 2nd down, half in short yardage and at the goal line,
  * never on 3rd and long or with the half running out, and more with a lead to protect late in the game or at a light box.
  */
-export function runShare(drive: Drive, late = false, ahead = false, box = 0): number {
+export function runShare(drive: Drive, plan: Plan = USUAL, box = 0): number {
   const toGo = drive.toGo, room = 100 - drive.ballOn;
-  if (late) return 0;
+  if (plan.run !== undefined) return plan.run;
   if (drive.down >= 3) return toGo <= 1 ? 0.55 : toGo <= 2 ? 0.35 : toGo <= 3 ? 0.15 : 0;
   const base = room <= 3 ? 0.5 : drive.down === 1 ? (toGo > 12 ? 0.2 : 0.38) : toGo <= 3 ? 0.5 : toGo <= 7 ? 0.38 : 0.22;
-  return clamp((ahead ? Math.min(0.7, base + 0.25) : base) - box * 0.09, 0.08, 0.75); // box: men lighter (-) or heavier (+) than usual on defense
+  return clamp((plan.tempo === 'chew' ? Math.min(0.7, base + 0.25) : base) - box * 0.09, 0.08, 0.75); // box: men lighter (-) or heavier (+) than usual on defense
 }
 
 /** Which run: straight ahead when it's short, a draw when they expect a pass. */
@@ -175,13 +181,6 @@ function callRun(toGo: number, down: number, room: number, goal: boolean): Play 
   for (const e of pool) { x -= e.w; if (x <= 0) return e.p; }
   return pool[0].p;
 }
-
-/** Field goal distance (yards) from a yard line: the end zone plus the hold, 7 yards back. */
-export const fgDistance = (ballOn: number) => Math.round(100 - ballOn + 17);
-/** The longest field goal anyone tries. */
-export const FG_MAX = 55;
-/** Chance a field goal is good: ~95% from 20 yards, ~75% from 30, ~55% from 40, ~35% from 50. */
-export const fgOdds = (dist: number) => clamp(0.95 - (dist - 20) * 0.019, 0.05, 0.97);
 
 /**
  * After a touchdown: go for two? lead = the scoring team's lead with the 6
@@ -200,25 +199,4 @@ export function twoPointCall(lead: number, quarter: number, ot = 0): boolean {
 export function onsideCall(lead: number, quarter: number, clock: number, quarterSeconds: number): boolean {
   if (quarter === 4 && lead < 0 && lead >= -16 && clock < Math.min(150, quarterSeconds * 0.6)) return true;
   return Math.random() < 0.01;
-}
-
-/**
- * 4th down for the CPU (or your coach): go for it, kick a field goal or punt.
- * No punting inside the other team's 30. Late in the game, trailing, only kick
- * if 3 points ties or wins it; tied in the last minute, take the 3 that win it.
- * In overtime there's no punting, and more than 3 down a field goal loses: go
- * (last: the other team has had its turn, so 3 points win a tied game). From the
- * third overtime (the two-point shootout) it's go only.
- */
-export function fourthDownCall(drive: Drive, lead: number, quarter: number, clock: number, ot = 0, last = false): 'go' | 'fg' | 'punt' {
-  if (ot >= 3) return 'go';
-  const inRange = fgDistance(drive.ballOn) <= 50;
-  if (ot) return inRange && lead >= -3 && (last || drive.toGo > 2) ? 'fg' : 'go';
-  if (quarter === 4 && lead < 0 && clock < 150) return lead >= -3 && inRange ? 'fg' : 'go'; // need points now
-  if (quarter === 4 && lead === 0 && clock < 60 && inRange) return 'fg'; // to win it
-  if (drive.ballOn >= 70) return drive.toGo <= 2 && Math.random() < 0.5 ? 'go' : inRange ? 'fg' : 'go'; // no punting in their 30
-  if (inRange && drive.toGo > 2) return 'fg';
-  if (drive.toGo <= 2 && drive.ballOn >= 45) return 'go';
-  if (drive.toGo <= 4 && drive.ballOn >= 65) return 'go';
-  return 'punt';
 }

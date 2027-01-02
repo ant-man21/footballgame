@@ -74,6 +74,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    teams' lines; catches and tackles are the ones from the plays on the field), your
    season and career are tabs on your page, the team's numbers a tab on the team's.
 
+14. Jan 2027, the clock (`coach.ts`): the coach (yours when he calls the plays, and
+   the other team's) hurries, throws and saves timeouts when he's behind, runs the
+   ball and the clock with a lead, kicks on an earlier down when time runs out and
+   takes a knee when it's won. The simulated games follow the same rules.
+
 **Asked for next:** nothing open from the owner's list of Jan 1, 2027. Ideas not asked
 for yet: practice on defense (the MIKE), the halftime highlight show, abilities.
 
