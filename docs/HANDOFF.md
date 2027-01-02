@@ -51,6 +51,16 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    throw, a punch when a block hits, heads that look around before the snap,
    men who get up, signal a first down, or flex over a stop.
 
+9. Jan 2027, the menus: real typefaces; the home screen is your stadium with you
+   on it; the newspaper is one part of the game (news, schedule, standings,
+   stats, the morning after), not all of it (the owner turned down both an all
+   dark-card version and an all-newspaper version).
+
+**Asked for next (Jan 1, 2027), in this order:** college rivalry games in the
+right week and a better non-conference schedule; the playoff's size as an
+option, and real bowl games; practice (free practice of any play, and the
+coach's weekly script that is then used in the game if you start).
+
 **Ideas that came up while building it** (not asked for yet): option runs (the
 QB reads the end), jet sweeps, under-center and I-formation looks, a second
 back, career abilities for backs.

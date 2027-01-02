@@ -4,13 +4,14 @@
 import type { Theme } from './arena';
 import { type Look, type Outfit, SKIN, lookOf, outfit } from './body';
 import { C } from './config';
-import { drawText, textWidth } from './font';
+import { write } from './type';
 import type { Side } from './match';
 import { type Px, pack, shade } from './px';
 import type { Extra, Sideline, Zone } from './sideline';
 import type { TeamColor } from './sprites';
-import { contrast, inkOn } from './ui/kit';
-import { badge, lowerThird, plate, swoosh, wipe } from './ui/tv';
+import { contrast, fill, inkOn, rect, slant } from './ui/kit';
+import { nice } from './ui/words';
+import { PLATE, lowerThird, plate, swoosh, wipe } from './ui/tv';
 import { clamp, lerp } from './util';
 import type { View } from './view';
 import { SIDE, letters } from './arena';
@@ -132,7 +133,7 @@ export class Intro {
       if (t > cut - WIPE && t < cut) wipe(ctx, v, color, (t - cut + WIPE) / WIPE, false);
       else if (t >= cut && t < cut + WIPE) wipe(ctx, v, color, (t - cut) / WIPE, true);
     }
-    if (t > 0.6 && t < TOSS_END - 0.4) drawText(ctx, 'TAP TO SKIP', v.w - v.right - 5, 6, { align: 'right', color: 'rgba(255,241,232,0.7)', shadow: 'rgba(0,0,0,0.5)' });
+    if (t > 0.6 && t < TOSS_END - 0.4) write(ctx, 'Tap to skip', v.w - v.right - 6, 7, { align: 'right', color: 'rgba(247,242,230,0.8)', outline: 'rgba(11,12,18,0.5)' });
   }
 
   private set(host: IntroHost) { return { clock: this.t, theme: host.theme, left: host.left, right: host.right, hype: this.hype }; }
@@ -249,30 +250,22 @@ export class Intro {
   private matchup(ctx: CanvasRenderingContext2D, v: View): void {
     const { info } = this, { home, colors, abbrs, names, mascots, tags } = info, away: Side = home === 'you' ? 'cpu' : 'you';
     const k = swoosh((this.t - 0.5) / 0.45); if (k <= 0) return;
-    const w = Math.min(300, v.w - v.left - v.right - 16), h = 46, x = Math.round(v.w / 2 - w / 2), y = Math.round(lerp(v.h + 4, v.h - Math.min(v.bottom, 8) - 8 - h, k));
-    plate(ctx, { x, y, w, h });
-    ctx.fillStyle = colors[away][0]; ctx.fillRect(x, y, Math.ceil(w / 2), 2); ctx.fillStyle = colors[home][0]; ctx.fillRect(x + Math.ceil(w / 2), y, Math.floor(w / 2), 2);
-    const bw = 54, half = w / 2 - bw - 22, mid = v.w / 2;
-    badge(ctx, { x: x + 7, y: y + 9, w: bw, h: 20 }, abbrs[away], colors[away], 2);
-    badge(ctx, { x: x + w - 7 - bw, y: y + 9, w: bw, h: 20 }, abbrs[home], colors[home], 2);
-    const put = (s: Side, at: number, align: 'left' | 'right') => {
-      const lines = names[s] === mascots[s] ? [names[s]] : [names[s], mascots[s]];
-      lines.forEach((l, i) => drawText(ctx, textWidth(l) <= half ? l : l.slice(0, Math.floor(half / 4)), at, y + (lines.length > 1 ? 12 : 17) + i * 10, { align, color: i ? C.grey : C.white }));
-      if (tags?.[s]) drawText(ctx, tags[s], s === away ? x + 7 + bw / 2 : x + w - 7 - bw / 2, y + 35, { align: 'center', color: C.yellow });
-    };
-    put(away, x + bw + 13, 'left');
-    put(home, x + w - bw - 13, 'right');
-    drawText(ctx, 'AT', mid, y + 17, { align: 'center', color: C.yellow });
-    const top = info.top, tw = textWidth(top) + 14;
-    ctx.fillStyle = '#23233a'; ctx.fillRect(Math.round(mid - tw / 2) - 1, y - 7, tw + 2, 13);
-    ctx.fillStyle = '#ffd83d'; ctx.fillRect(Math.round(mid - tw / 2), y - 6, tw, 11);
-    drawText(ctx, top, mid, y - 3, { align: 'center', color: '#23233a' });
-    if (!tags?.[away] || !tags?.[home] || w > 250) drawText(ctx, info.big ? 'THE WHOLE STATE IS WATCHING' : 'KICKOFF IS NEXT', mid, y + 35, { align: 'center', color: C.grey });
+    const w = Math.min(310, v.w - v.left - v.right - 16), h = 44, x = Math.round(v.w / 2 - w / 2), y = Math.round(lerp(v.h + 4, v.h - Math.min(v.bottom, 8) - 8 - h, k)), half = w / 2, mid = x + half;
+    plate(ctx, rect(x, y, w, h));
+    ([away, home] as const).forEach((s, i) => { // each side in its own colour: the visitors on the left
+      const X = x + i * half, ink = inkOn(colors[s][0]), align = i ? 'right' as const : 'left' as const, at = i ? X + half - 10 : X + 10, small = [names[s] === mascots[s] ? '' : nice(mascots[s]), tags?.[s] ? nice(tags[s]) : ''].filter(Boolean).join(', ');
+      fill(ctx, rect(X, y + 13, half, h - 13), colors[s][0]);
+      write(ctx, names[s], at, y + 18.5, { size: 9.5, face: 'show', color: ink, align, max: half - 26 });
+      write(ctx, small || abbrs[s], at, y + 33, { color: ink, align, max: half - 26 });
+    });
+    slant(ctx, rect(mid - 10, y + 20, 20, 15), PLATE, 3);
+    write(ctx, 'AT', mid, y + 25, { face: 'bold', align: 'center', color: C.yellow });
+    write(ctx, info.top, mid, y + 4, { size: 5.4, face: 'bold', align: 'center', color: C.yellow, max: w - 16 });
   }
 
   private tossResult(ctx: CanvasRenderingContext2D, v: View): void {
     const age = this.t - RUN_END - 2.25, { abbrs, names, colors, mascots } = this.info, r = this.receiving, you = names.you === 'YOU';
     if (age < 0) { if (this.t > RUN_END + 0.3) lowerThird(ctx, v, 'COIN TOSS', '', '#ffd83d', '#ffd83d', this.t - RUN_END - 0.3); return; }
-    lowerThird(ctx, v, you ? (r === 'you' ? 'YOU WIN THE TOSS' : 'CPU WINS THE TOSS') : `${abbrs[r]} WINS THE TOSS`, you ? 'AND GETS THE BALL FIRST'.replace('GETS', r === 'you' ? 'GET' : 'GETS') : `THE ${mascots[r]} GET THE BALL FIRST`, colors[r][0], C.white, age);
+    lowerThird(ctx, v, you ? (r === 'you' ? 'YOU WIN THE TOSS' : 'CPU WINS THE TOSS') : `${abbrs[r]} WINS THE TOSS`, you ? (r === 'you' ? 'And get the ball first' : 'And gets the ball first') : `The ${nice(mascots[r])} get the ball first`, colors[r][0], C.white, age);
   }
 }

@@ -70,7 +70,7 @@ Reuses the league engine: recruiting a whole class, roster management, depth cha
 - New code under `src/career/` (models, league, schedule, quick-sim, recruiting, progression, save) and `src/ui/` for the new screens; keep the on-field game (`sim.ts`, `match.ts`, `game.ts`) reusable. `Game` will need an entry point like `playCareerGame(matchSetup, teams, onFinish)` instead of always starting a fresh exhibition.
 - Exhibition (the current quick game from the title screen) stays as is; the title screen gets a **CAREER** button.
 - Your QB's ratings already flow into the sim (`accFactor`, `maxThrow`, `rd()`), so progression is immediately felt on the field.
-- Screens must work in portrait and landscape (`view.ts`), with the 3x5 font and existing button/box helpers.
+- Screens must work in portrait and landscape (`view.ts`), made of the parts in `ui/book.ts`, `ui/pages.ts` (the game's look) and `ui/press.ts` (the newspaper: news, standings, stats).
 - Tests: extend `scripts/smoke.cjs` (create a career, sim a week, play a scenario drive, check the save round-trips, finish a season into recruiting). Add a balance script that quick-sims many seasons and checks score/stat distributions against auto-played games.
 
 ## Status

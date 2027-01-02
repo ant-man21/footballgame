@@ -5,7 +5,7 @@ import { C, CLOCK_SCALE, CX, FIELD_LEFT, FIELD_RIGHT, LOS_Y, PLAY_TIME, PULL_POW
 import { CpuQb, FG_MAX, callPlay, fgDistance, fourthDownCall } from './cpu';
 import { type Call, beats, rushLabel } from './defense/calls';
 import { PACKS, type Pack, runTrend, subs } from './defense/subs';
-import { drawText, textWidth } from './font';
+import { widthOf, write } from './type';
 import { type PlayLine, type Units, simDrive } from './career/quicksim';
 import { type TeamStats, rawFromSim } from './drive';
 import { type Banner, Match, PLAY_CLOCK, type Side } from './match';
@@ -15,12 +15,13 @@ import { CAMERA_LOOK, DIFFICULTY_TUNING, type Difficulty, SPEED_FACTOR, loadSett
 import { HASH_YD, type Move, Sim, type Tendency, throwSpread } from './sim';
 import { type Kit, type TeamColor, shade } from './sprites';
 import type { Light, Theme } from './arena';
-import { INK, outfit } from './body';
+import { outfit } from './body';
 import { PlayLog } from './playlog';
 import { copyText } from './ui/export';
 import { PACE } from './highlights';
 import { DriveShow } from './driveshow';
 import { TitleShow } from './title';
+import { Photographer } from './photo';
 import { type BoxScore, Halftime, statsCard } from './halftime';
 import { Sideline } from './sideline';
 import { type Shot, Stage } from './stage';
@@ -30,7 +31,9 @@ import { type Vec, clamp, dist } from './util';
 import { type Roster, jerseyOf, loadRoster, makeRoster, rosterUnits, saveRoster, shiftRoster, trenches } from './ratings';
 import { RosterView } from './roster';
 import { PORTRAIT, type View, pageView } from './view';
-import { button, inkOn, label } from './ui/kit';
+import { button, fill, go, inkOn, label, rect } from './ui/kit';
+import { PLATE, plate } from './ui/tv';
+import { nice, playing, say } from './ui/words';
 
 export type AimMode = 'pull' | 'aim';
 
@@ -84,20 +87,22 @@ export interface CareerGameSetup {
 
 /** The career screens (src/ui/career.ts) as the Game sees them. */
 export interface Screens {
-  tap(p: Vec, v: View): void;
+  down(p: Vec): void;
+  move(p: Vec): void;
+  up(p: Vec, v: View): void;
   render(ctx: CanvasRenderingContext2D, v: View): void;
 }
 
 const HALFTIME_SECS = 30; // the halftime show waits this long for a tap
 
 /** A stadium in the home school's colours (or the classic one). */
-const makeTheme = (c: CareerGameSetup['crowd'], light: Light, snow: boolean): Theme => ({
+export const makeTheme = (c: CareerGameSetup['crowd'], light: Light, snow: boolean): Theme => ({
   light, snow, big: !!c?.big, logo: c?.abbr ?? (c ? c.homeName.slice(0, 1) : null),
   home: c?.home ?? ['#2f7fe8', '#24408f'], away: c?.away ?? ['#e2463f', '#8c2230'],
   signs: c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
 });
 /** The colour of a school's end zone. */
-const zoneColor = (k: Kit): string => shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3);
+export const zoneColor = (k: Kit): string => shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3);
 
 /** What to call a catch (or a pick) that wasn't an ordinary one. */
 function howCaught(sim: Sim): string | null {
@@ -108,6 +113,8 @@ function howCaught(sim: Sim): string | null {
   if (picked) return null;
   return sim.mossed ? 'OVER THE DEFENDER' : sim.how === 'onehand' ? 'ONE-HANDED' : sim.how === 'toe' ? 'TOE TAP' : null;
 }
+
+const BOLD = { face: 'bold' as const }, SCORE = { face: 'show' as const, size: 6 }; // the score strip's lettering
 
 export class Game {
   settings = loadSettings();
@@ -190,6 +197,7 @@ export class Game {
   introEnabled = !(navigator as unknown as { webdriver?: boolean }).webdriver;
   private cardAt: number | null = null; // career games: when the who's-who card went up (null = not yet shown)
   careerScreens: Screens | null = null; // the career hub and its screens (screen 'career')
+  photos = new Photographer(); // what goes in the paper the next morning
   onCareer: (() => void) | null = null; // the title screen's CAREER button (set up in main.ts)
   /** Work that needs the finger to lift first (the clipboard needs a user activation): main.ts runs it on pointerup. */
   afterTap: (() => void) | null = null;
@@ -255,7 +263,7 @@ export class Game {
   }
   private renderFlag(ctx: CanvasRenderingContext2D): void {
     const b = this.flagButton, done = !!this.log.last?.flag;
-    if (b) button(ctx, b, done ? 'FLAGGED' : 'FLAG LAST', done ? C.orange : C.grey);
+    if (b) button(ctx, b, done ? 'Flagged' : 'Flag last', done ? C.orange : C.white);
   }
   private copyLog(): void {
     const menu = this.menu;
@@ -302,6 +310,7 @@ export class Game {
     this.careerGame = setup;
     setup.form ??= gauss() * SIM_DEF.formSd; // this week the other offense is hot, cold or in between
     this.match = setup.match;
+    this.photos.load();
     this.hookMatch();
     this.cpuTeam = setup.opp;
     this.history = []; this.runs = []; this.gains = { you: [], cpu: [] }; this.defPack = 'auto'; this.trendWas = { you: 0, cpu: 0 };
@@ -356,6 +365,7 @@ export class Game {
 
   /** You make your own try and kickoff choices when you call your own plays (not with the coach calling them, or on auto-play). */
   private hookMatch(): void {
+    playing([this.match.names.you, this.match.names.cpu]);
     this.match.asks = (side) => side === 'you' && !this.autoplay && !this.careerGame?.coachCalls;
   }
 
@@ -707,13 +717,8 @@ export class Game {
   }
 
   pointerDown(p: Vec): void {
-    if (this.screen === 'career' && this.careerScreens && !this.rosterView) { this.careerScreens.tap(p, this.view); return; }
-    if (this.rosterView) { // the TEAM screen
-      const a = this.rosterView.tap({ x: p.x - this.view.left, y: p.y }, pageView(this.view));
-      if (a === 'new') { this.team = makeRoster('YOU'); saveRoster(this.team); this.rosterView.team = this.team; }
-      if (a === 'back') { this.rosterView = null; if (this.rosterFrom === 'pause') this.pauseOpen = true; }
-      return;
-    }
+    if (this.screen === 'career' && this.careerScreens && !this.rosterView) { this.careerScreens.down(p); return; } // (a touch counts when the finger lifts: a drag scrolls the page)
+    if (this.rosterView) { this.rosterView.down(this.onPage(p)); return; } // the TEAM screen
     if (this.screen === 'intro') { this.intro?.skip(); return; } // tap to skip the pregame show
     if (this.screen === 'halftime') { if (this.clock - this.halftimeAt > 1) this.startHuddle(); return; } // on to the second half
     if (this.screen === 'drive') { this.drive?.tap(p, this.view); return; }
@@ -798,12 +803,26 @@ export class Game {
     else if (hit(b.team, p)) this.openRoster('pause');
   }
 
+  /** A point on the page between the notch and the other side. */
+  private onPage(p: Vec): Vec { return { x: p.x - this.view.left, y: p.y }; }
+
   pointerMove(p: Vec): void {
+    if (this.rosterView) { this.rosterView.move(this.onPage(p)); return; }
+    if (this.screen === 'career') { this.careerScreens?.move(p); return; }
     if (this.drag) this.drag.cur = p;
     if (this.stick) this.stick.cur = p;
   }
 
   pointerUp(p: Vec): void {
+    const R = this.rosterView;
+    if (R) { // the TEAM screen
+      R.up(this.onPage(p), pageView(this.view));
+      if (R.asked === 'new') { this.team = makeRoster('YOU'); saveRoster(this.team); R.team = this.team; }
+      if (R.asked === 'back') { this.rosterView = null; if (this.rosterFrom === 'pause') this.pauseOpen = true; }
+      R.asked = null;
+      return;
+    }
+    if (this.screen === 'career') { this.careerScreens?.up(p, this.view); return; }
     const st = this.stick;
     this.stick = null;
     if (st && this.onOffense && this.clock - this.touchedAt < FLICK_SECS) { // a tap: his best move; a flick: juke that way, up: through or over him, down: spin
@@ -1099,7 +1118,7 @@ export class Game {
     }, sim !== this.driveSim);
   }
   /** A picture from the sideline camera on the field's canvas. A phone that needs too long for it gets a steady 30 a second. */
-  private film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void, cut = false): void {
+  film(draw: (side: Sideline, field: CanvasRenderingContext2D) => void, cut = false): void {
     if (!this.fieldCtx || (this.filmMs > 11.5 && (this.filmSkip = !this.filmSkip) && !cut)) return;
     const t0 = performance.now();
     this.sideline.size(this.stage.W, this.stage.H, this.stage.unit);
@@ -1139,15 +1158,6 @@ export class Game {
     this.half.render(ctx, { view: this.view, theme, left: zones.near, right: zones.far, film: (draw) => this.film(draw) }, this.clock - this.halftimeAt);
   }
 
-  private teamChip(ctx: CanvasRenderingContext2D, side: Side, x: number, y: number): number {
-    const k = this.careerGame!.kits![side], ab = this.match.names[side], w = textWidth(ab) + 6;
-    if (side === 'you') { ctx.fillStyle = C.yellow; ctx.fillRect(x - 1, y - 1, w + 2, 11); }
-    ctx.fillStyle = k.trim; ctx.fillRect(x, y, w, 9);
-    ctx.fillStyle = k.jersey; ctx.fillRect(x + 1, y + 1, w - 2, 7);
-    drawText(ctx, ab, x + 3, y + 2, { color: inkOn(k.jersey) });
-    return w; // its width
-  }
-
   private cardEnd = 60; // where that card or the result ends (a toast goes under it)
   /** Career games: who's who as you take the field (both schools, which one is you), the storyline and the weather. */
   private renderCard(ctx: CanvasRenderingContext2D): void {
@@ -1156,25 +1166,19 @@ export class Game {
     if (this.cardAt === null) this.cardAt = this.clock;
     const t = this.clock - this.cardAt;
     if (t > 4.5) return;
-    const story = cg.card?.story, h = story ? 56 : 46;
-    const longest = Math.max(...(['you', 'cpu'] as const).map((q) => textWidth(`${cg.schools![q].name} ${cg.schools![q].mascot}`) + textWidth(this.match.names[q])));
-    const { x: x0, y: y0, w } = this.topSpot(Math.max(longest + 34, 160)), mid = x0 + w / 2;
-    ctx.globalAlpha = t > 3.8 ? Math.max(0, (4.5 - t) / 0.7) : 1;
-    ctx.fillStyle = 'rgba(17,24,48,0.92)';
-    ctx.fillRect(x0, y0, w, h);
+    const story = cg.card?.story, sky = cg.card?.weather, lines = [story, sky].filter((q): q is string => !!q), h = 31 + lines.length * 9;
+    const N = { size: 7, face: 'show' as const }, name = (q: Side) => `${cg.schools![q].name} ${cg.schools![q].mascot}`;
+    const { x: x0, y: y0, w } = this.topSpot(Math.max(widthOf(name('you'), N), widthOf(name('cpu'), N)) + 46), fade = t > 3.8 ? Math.max(0, (4.5 - t) / 0.7) : 1;
+    ctx.globalAlpha = fade;
+    fill(ctx, rect(x0, y0, w, h), PLATE);
     this.cardEnd = y0 + h;
-    let y = y0 + 4;
-    if (story) { drawText(ctx, story, mid, y, { align: 'center', color: /RIVAL/.test(story) ? C.orange : C.yellow }); y += 10; }
-    const row = (side: Side) => {
-      const chip = this.teamChip(ctx, side, x0 + 4, y);
-      const sc = cg.schools![side];
-      drawText(ctx, `${sc.name} ${sc.mascot}`, x0 + 8 + Math.max(chip, 18), y + 2, { color: C.white });
-      if (side === 'you') drawText(ctx, 'YOU', x0 + w - 4, y + 2, { align: 'right', color: C.yellow });
-      y += 13;
-    };
-    row('you');
-    row('cpu');
-    if (cg.card?.weather) drawText(ctx, cg.card.weather, mid, y + 1, { align: 'center', color: C.grey });
+    (['you', 'cpu'] as const).forEach((side, i) => {
+      const k = cg.kits![side], y = y0 + i * 14;
+      fill(ctx, rect(x0, y, w, 13.5), k.jersey);
+      write(ctx, name(side), x0 + 8, y + 3.4, { ...N, color: inkOn(k.jersey), max: w - 36 });
+      if (side === 'you') write(ctx, 'You', x0 + w - 7, y + 4.2, { face: 'bold', align: 'right', color: inkOn(k.jersey) });
+    });
+    lines.forEach((q, i) => write(ctx, nice(q), x0 + w / 2, y0 + 32 + i * 9, { align: 'center', color: i === 0 && /RIVAL/.test(q) ? C.orange : i === 0 && story ? C.yellow : C.grey, max: w - 8 }));
     ctx.globalAlpha = 1;
   }
 
@@ -1205,36 +1209,34 @@ export class Game {
 
   private renderPauseButton(ctx: CanvasRenderingContext2D): void {
     const b = this.pauseButton;
-    button(ctx, b, 'PAUSE', C.white);
+    button(ctx, b, 'Pause');
   }
 
   private renderToast(ctx: CanvasRenderingContext2D): void {
     const t = this.toast;
     if (!t || this.clock > t.until) return;
-    const v = this.view, tw = textWidth(t.text) + 10;
+    const v = this.view, text = t.text === t.text.toUpperCase() ? say(t.text) : t.text, tw = widthOf(text) + 14;
     const card = this.careerGame?.schools && this.cardAt !== null && this.clock - this.cardAt < 4.5; // under the who's-who card
     const mid = v.w / 2, y = this.screen === 'huddle' ? 16 : (card || this.screen === 'banner' ? this.cardEnd : this.under) + 6;
-    ctx.fillStyle = 'rgba(17,24,48,0.92)';
-    ctx.fillRect(Math.round(mid - tw / 2), y - 3, tw, 11);
-    drawText(ctx, t.text, mid, y, { align: 'center', color: t.color });
+    fill(ctx, rect(mid - tw / 2, y - 3.5, tw, 12), PLATE);
+    write(ctx, text, mid, y, { align: 'center', color: t.color });
   }
 
   private renderPause(ctx: CanvasRenderingContext2D): void {
     const v = this.view, m = this.match;
-    ctx.fillStyle = 'rgba(17,24,48,0.93)';
-    ctx.fillRect(0, 0, v.w, v.h);
-    drawText(ctx, 'PAUSED', v.w / 2, v.landscape ? 10 : 60, { scale: 2, color: C.yellow, align: 'center' });
-    drawText(ctx, `${m.names.you} ${m.score.you} - ${m.names.cpu} ${m.score.cpu}   ${m.periodText}`, v.w / 2, v.landscape ? 26 : 80, { align: 'center', color: C.grey });
+    fill(ctx, rect(0, 0, v.w, v.h), 'rgba(16,18,24,0.94)');
+    write(ctx, 'PAUSED', v.w / 2, 10, { size: 10, face: 'show', align: 'center' });
+    write(ctx, `${m.names.you} ${m.score.you}, ${m.names.cpu} ${m.score.cpu}   ${m.periodText}`, v.w / 2, 24, { align: 'center', color: C.grey });
     const b = this.pauseButtons;
-    button(ctx, b.resume, 'RESUME', C.green);
-    button(ctx, b.timeout, `TIMEOUT (${m.timeouts.you} LEFT)`, this.canTimeout() ? C.white : C.darkGrey);
-    button(ctx, b.settings, 'SETTINGS', C.white);
-    button(ctx, b.team, 'TEAM', C.blue);
+    go(ctx, b.resume, 'RESUME');
+    button(ctx, b.timeout, `Timeout (${m.timeouts.you} left)`, this.canTimeout() ? C.white : C.darkGrey);
+    button(ctx, b.settings, 'Settings');
+    button(ctx, b.team, 'Team');
     if (this.inCareer) {
-      button(ctx, b.restart, this.confirmSim ? 'TAP AGAIN TO SIM' : 'SIM REST OF GAME', this.confirmSim ? C.orange : C.white);
+      button(ctx, b.restart, this.confirmSim ? 'Sure? Sim the rest' : 'Sim the rest', this.confirmSim ? C.orange : C.white);
     } else {
-      button(ctx, b.restart, this.confirmRestart ? 'TAP AGAIN TO RESTART' : 'RESTART GAME', this.confirmRestart ? C.orange : C.white);
-      button(ctx, b.title, 'MAIN MENU', C.white);
+      button(ctx, b.restart, this.confirmRestart ? 'Sure? Start over' : 'Start over', this.confirmRestart ? C.orange : C.white);
+      button(ctx, b.title, 'Main menu');
     }
   }
 
@@ -1298,7 +1300,7 @@ export class Game {
       ctx.fillStyle = 'rgba(255,241,232,0.5)';
       for (let i = 0; i <= n; i++) ctx.fillRect(Math.round(start.x + ((cur.x - start.x) * i) / n), Math.round(start.y + ((cur.y - start.y) * i) / n), 1, 1);
     }
-    if (this.isScramble(to)) { const q = this.stage.project(this.sim.qb); drawText(ctx, 'RUN', q.x, Math.min(q.y + 4, this.view.h - 8), { align: 'center', color: C.yellow, shadow: '#000' }); }
+    if (this.isScramble(to)) { const q = this.stage.project(this.sim.qb); write(ctx, 'Run', q.x, Math.min(q.y + 4, this.view.h - 8), { align: 'center', face: 'bold', color: C.yellow, outline: 'rgba(11,12,18,0.85)' }); }
   }
 
   /** The joystick under your thumb: your linebacker, or your man with the ball. */
@@ -1330,38 +1332,29 @@ export class Game {
   private renderScore(ctx: CanvasRenderingContext2D): void {
     const m = this.match, d = m.drive, cg = this.careerGame, y = 3, h = 11;
     let x = this.edge.l;
-    const plate = (w: number, f: string) => {
-      ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-      ctx.fillStyle = f; ctx.fillRect(x, y, w, h);
-      ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x, y, w, 1);
-      ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.fillRect(x, y + h - 1, w, 1);
-    };
     for (const side of ['you', 'cpu'] as const) {
-      const bg = cg?.kits ? cg.kits[side].jersey : outfit(side === 'you' ? 'blue' : 'red').jersey, ink = inkOn(bg), name = m.names[side], w = Math.max(16, textWidth(name)) + 17;
-      plate(w, bg);
-      drawText(ctx, name, x + 3, y + 2, { color: ink });
-      drawText(ctx, String(m.score[side]), x + w - 3, y + 2, { align: 'right', color: ink });
-      for (let i = 0; i < 3; i++) { // timeouts left
-        ctx.globalAlpha = i < m.timeouts[side] ? 1 : 0.25; ctx.fillStyle = ink;
-        ctx.fillRect(x + 3 + i * 5, y + 8, 3, 1);
-      }
+      const bg = cg?.kits ? cg.kits[side].jersey : outfit(side === 'you' ? 'blue' : 'red').jersey, ink = inkOn(bg), name = m.names[side], pts = String(m.score[side]), w = Math.max(16, widthOf(name, BOLD)) + Math.max(8, widthOf(pts, SCORE)) + 13;
+      fill(ctx, rect(x, y, w, h), bg);
+      write(ctx, name, x + 4, y + 2, { ...BOLD, color: ink });
+      write(ctx, pts, x + w - 4, y + 2.2, { ...SCORE, align: 'right', color: ink });
+      for (let i = 0; i < 3; i++) { ctx.globalAlpha = i < m.timeouts[side] ? 1 : 0.25; fill(ctx, rect(x + 4 + i * 4.5, y + 9, 3, 0.9), ink); } // timeouts left
       ctx.globalAlpha = 1;
-      if (cg?.kits && side === 'you') { ctx.fillStyle = C.yellow; ctx.fillRect(x, y + h, w, 1); } // which one is you
-      x += w + 1;
+      if (cg?.kits && side === 'you') fill(ctx, rect(x, y + h, w, 1.2), C.yellow); // which one is you
+      x += w;
     }
-    const time = m.over ? 'FINAL' : m.periodText, tw = textWidth(time) + 6;
-    plate(tw, '#f6f3ea');
-    label(ctx, { x, y, w: tw, h }, time, INK);
-    x += tw + 1;
+    const time = m.over ? 'FINAL' : m.periodText, tw = widthOf(time, BOLD) + 9;
+    fill(ctx, rect(x, y, tw, h), '#f7f2e6');
+    label(ctx, rect(x, y, tw, h), time, C.ink, BOLD);
+    x += tw;
     this.scoreEnd = x;
     if (this.screen !== 'play') return;
-    const before = this.sim.phase === 'presnap', playClock = m.clockRunning && before ? Math.max(0, Math.ceil(PLAY_CLOCK - this.runoff)) : null, spot = this.onOffense ? d.spotText : flipSpot(d.spotText);
-    const w1 = textWidth(d.downText), w2 = textWidth(spot), w = w1 + w2 + 12 + (playClock !== null ? 18 : 0);
-    plate(w, '#24305f');
-    drawText(ctx, d.downText, x + 3, y + 3, { color: C.yellow });
-    drawText(ctx, spot, x + 9 + w1, y + 3, { color: C.white });
-    if (playClock !== null) drawText(ctx, `:${String(playClock).padStart(2, '0')}`, x + w - 3, y + 3, { align: 'right', color: playClock <= 5 ? C.orange : C.grey });
-    this.scoreEnd = x + w + 1;
+    const before = this.sim.phase === 'presnap', playClock = m.clockRunning && before ? Math.max(0, Math.ceil(PLAY_CLOCK - this.runoff)) : null, spot = nice(this.onOffense ? d.spotText : flipSpot(d.spotText)), down = nice(d.downText);
+    const w1 = widthOf(down, BOLD), w = w1 + widthOf(spot) + 13 + (playClock !== null ? 15 : 0);
+    fill(ctx, rect(x, y, w, h), PLATE);
+    write(ctx, down, x + 4, y + 3.2, { ...BOLD, color: C.yellow });
+    write(ctx, spot, x + 9 + w1, y + 3.2);
+    if (playClock !== null) write(ctx, `:${String(playClock).padStart(2, '0')}`, x + w - 4, y + 3.2, { align: 'right', color: playClock <= 5 ? C.orange : C.grey });
+    this.scoreEnd = x + w;
   }
   private scoreEnd = 0; // where the strip ends
   private packBelow = false; // the personnel sign is under it
@@ -1370,12 +1363,12 @@ export class Game {
   private renderPack(ctx: CanvasRenderingContext2D): void {
     this.packBelow = false;
     if (this.screen !== 'play' || this.sim.phase !== 'presnap') return;
-    const p = this.sim.pack, text = { dime: 'DIME: 6 BACKS', nickel: 'NICKEL: 5 BACKS', base: 'BASE: 3 LINEBACKERS', heavy: 'HEAVY: 4 LINEBACKERS' }[p], w = textWidth(text) + 6;
-    const beside = this.scoreEnd + 3 + w < this.pauseButton.x - 3; this.packBelow = !beside;
-    const x = beside ? this.scoreEnd + 3 : this.edge.l, y = beside ? 4 : 17;
-    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, 11);
-    ctx.fillStyle = { dime: '#1f6b45', nickel: '#24305f', base: '#24305f', heavy: '#8c3a1c' }[p]; ctx.fillRect(x, y, w, 9);
-    drawText(ctx, text, x + 3, y + 2, { color: C.white });
+    const p = this.sim.pack, text = { dime: 'Dime, 6 backs', nickel: 'Nickel, 5 backs', base: 'Base, 3 linebackers', heavy: 'Heavy, 4 linebackers' }[p], w = widthOf(text) + 8;
+    const beside = this.scoreEnd + 4 + w < this.pauseButton.x - 3; this.packBelow = !beside;
+    const x = beside ? this.scoreEnd + 4 : this.edge.l, y = beside ? 3 : 17;
+    fill(ctx, rect(x, y, w, 11), PLATE);
+    fill(ctx, rect(x, y, 1.5, 11), { dime: C.green, nickel: C.grey, base: C.grey, heavy: C.orange }[p]);
+    write(ctx, text, x + 5, y + 3.2);
   }
 
   private renderHud(ctx: CanvasRenderingContext2D): void {
@@ -1384,55 +1377,48 @@ export class Game {
     this.renderScore(ctx);
     this.renderPack(ctx);
     if (this.screen !== 'final') this.renderPauseButton(ctx);
+    const over = (t: string, x: number, y: number, color: string = C.white, align: 'center' | 'left' = 'center') => write(ctx, t, x, y, { face: 'bold', align, color, outline: 'rgba(11,12,18,0.85)' });
     if (this.screen === 'play' && offense) {
       const change = this.playsButton;
-      if (change) button(ctx, change, 'CHANGE PLAY', C.white);
-      drawText(ctx, this.play.name, change ? change.x + change.w + 5 : e.l, e.b - 10, { color: C.yellow, shadow: '#000' });
+      if (change) button(ctx, change, 'Change play');
+      over(nice(this.play.name), change ? change.x + change.w + 6 : e.l, e.b - 10, C.yellow, 'left');
     }
     if (before && offense) {
-      if (Math.floor(this.clock * 2.5) % 2 === 0) drawText(ctx, this.play.run === 'hand' ? 'TOUCH TO SNAP - DRAG TO RUN' : this.play.run ? 'TOUCH TO SNAP' : 'TOUCH TO SNAP + THROW', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
-      if (this.repeats(this.play) >= 3) drawText(ctx, "THEY'VE SEEN THIS PLAY", fieldMid, e.b - 20, { align: 'center', color: C.orange, shadow: '#000' });
+      if (Math.floor(this.clock * 2.5) % 2 === 0) over(this.play.run === 'hand' ? 'Touch to snap, drag to run' : this.play.run ? 'Touch to snap' : 'Touch to snap and throw', fieldMid, e.b - 10);
+      if (this.repeats(this.play) >= 3) over("They've seen this play", fieldMid, e.b - 20, C.orange);
     } else if (this.screen === 'play' && offense && sim.phase === 'run' && this.hintRuns > 0 && !this.stick && !this.autoplay) {
-      drawText(ctx, 'DRAG: STEER - TAP OR FLICK: MOVES', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
+      over('Drag to steer, tap or flick for a move', fieldMid, e.b - 10);
     } else if (this.screen === 'play' && !offense && sim.phase !== 'done') {
-      if (before) drawText(ctx, `${sim.call.name} - YOU: ${this.assignment()}`, fieldMid, e.b - 20, { align: 'center', color: C.yellow, shadow: '#000' });
-      if (!this.stick) drawText(ctx, 'YOU: MIKE LB - DRAG TO TAKE OVER', fieldMid, e.b - 10, { align: 'center', color: C.white, shadow: '#000' });
+      if (before) over(`${nice(sim.call.name)}. You: ${nice(this.assignment())}`, fieldMid, e.b - 20, C.yellow);
+      if (!this.stick) over('You are the middle linebacker. Drag to take over', fieldMid, e.b - 10);
     }
 
     this.renderFlag(ctx);
     const b = this.banner;
     if (this.screen === 'banner' && b) {
       // up top under the score, so you still see the tackle or the celebration
-      const call = b.kind === 'play' ? `${sim.call.name} - ${rushLabel(sim.call)}` : '';
-      const wide = Math.max(textWidth(b.headline) * 2, textWidth(b.detail), textWidth(b.note ?? ''), textWidth(call)) + 14;
-      const { x: bx, y: by, w: bw } = this.topSpot(wide), mid = bx + Math.round(bw / 2), y = by + 4;
-      const h = 27 + (b.note ? 9 : 0) + (call ? 9 : 0);
-      this.cardEnd = y - 4 + h;
-      ctx.fillStyle = INK; ctx.fillRect(bx - 1, y - 5, bw + 2, h + 2);
-      ctx.fillStyle = 'rgba(24,36,74,0.94)'; ctx.fillRect(bx, y - 4, bw, h);
-      ctx.fillStyle = b.color; ctx.fillRect(bx, y - 4, bw, 1);
-      drawText(ctx, b.headline, mid, y, { scale: 2, color: b.color, shadow: '#000', align: 'center' });
-      drawText(ctx, b.detail, mid, y + 15, { align: 'center', color: C.white });
-      let ly = y + 24;
-      if (b.note) { drawText(ctx, b.note, mid, ly, { align: 'center', color: C.yellow }); ly += 9; }
-      if (call) drawText(ctx, call, mid, ly, { align: 'center', color: C.grey });
+      const call = b.kind === 'play' ? `${nice(sim.call.name)}, ${nice(rushLabel(sim.call)).toLowerCase()}` : '', H = { size: 9.5, face: 'show' as const }, calm = (t: string) => say(t).replace(/ - /g, ', '), rows: [string, string][] = [[calm(b.detail), C.white], ...(b.note ? [[calm(b.note), C.yellow] as [string, string]] : []), ...(call ? [[call, C.grey] as [string, string]] : [])];
+      const wide = Math.max(widthOf(b.headline, H), ...rows.map(([t]) => widthOf(t))) + 18;
+      const { x: bx, y: by, w: bw } = this.topSpot(wide), mid = bx + bw / 2, h = 17 + rows.length * 8.5;
+      this.cardEnd = by + h;
+      plate(ctx, rect(bx, by, bw, h), b.color, true);
+      write(ctx, b.headline, mid, by + 5, { ...H, color: b.color, align: 'center', max: bw - 8 });
+      rows.forEach(([t, color], i) => write(ctx, t, mid, by + 18 + i * 8.5, { align: 'center', color, max: bw - 8 }));
       if (b.kind === 'kick') {
         const k = this.kickButtons;
-        ctx.fillStyle = 'rgba(17,24,48,0.9)';
-        ctx.fillRect(k.deep.x - 6, k.deep.y - 12, k.onside.x + k.onside.w - k.deep.x + 12, 32);
-        drawText(ctx, 'YOUR KICKOFF', fieldMid, k.deep.y - 9, { align: 'center', color: C.grey });
-        button(ctx, k.deep, 'KICK DEEP', C.green);
-        button(ctx, k.onside, 'ONSIDE', C.orange);
+        fill(ctx, rect(k.deep.x - 8, k.deep.y - 13, k.onside.x + k.onside.w - k.deep.x + 16, 35), PLATE);
+        write(ctx, 'Your kickoff', fieldMid, k.deep.y - 8.5, { align: 'center', color: C.grey });
+        go(ctx, k.deep, 'KICK DEEP');
+        button(ctx, k.onside, 'Onside');
       }
     }
   }
 
   private renderFinal(ctx: CanvasRenderingContext2D): void {
     const v = this.view, m = this.match, d = m.score.you - m.score.cpu;
-    ctx.fillStyle = 'rgba(17,24,48,0.55)';
-    ctx.fillRect(0, 0, v.w, v.h);
-    const [head, color] = d > 0 ? ['YOU WIN!', C.green] : d < 0 ? [`${this.careerGame?.schools?.cpu.name ?? m.names.cpu} WIN${this.careerGame?.schools ? '' : 'S'}`, C.red] : [this.careerGame ? 'TIED - OVERTIME' : 'TIE GAME', C.grey];
-    statsCard(ctx, v, this.boxScore(), Math.round(v.w / 2 - 94), m.ot ? `FINAL - ${m.periodText}` : 'FINAL', this.inCareer ? 'TAP TO CONTINUE' : 'TAP FOR A NEW GAME', this.clock, { text: head, color });
+    fill(ctx, rect(0, 0, v.w, v.h), 'rgba(11,12,18,0.5)');
+    const [head, color] = d > 0 ? ['YOU WIN', C.green] : d < 0 ? [`${this.careerGame?.schools?.cpu.name ?? m.names.cpu} WIN${this.careerGame?.schools ? '' : 'S'}`, C.red] : [this.careerGame ? 'TIED, OVERTIME' : 'TIE GAME', C.grey];
+    statsCard(ctx, v, this.boxScore(), Math.round(v.w / 2 - 94), m.ot ? `Final, ${m.periodText}` : 'Final', this.inCareer ? 'Tap to continue' : 'Tap for a new game', this.clock, { text: head, color });
   }
 }
 

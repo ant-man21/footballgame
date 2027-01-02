@@ -671,11 +671,22 @@ export class Stage {
     jobs.sort((p, q) => q[0] - p[0]);
     for (const j of jobs) j[1]();
 
+    if (this.shutter) this.snapshot();
     if (s.players) this.marker(s);
     if (s.players && s.aim) this.arcDots(s);
     if (s.party) this.confetti(s); else this.partyAt = -1;
     ctx.putImageData(this.img, 0, 0);
     if (A.tint) { ctx.fillStyle = A.tint; ctx.fillRect(0, 0, this.W, this.H); }
+  }
+
+  /** Somebody wants a photo (photo.ts): of whom, how many yards of field across, and what shape. Taken with the next picture, before the marks over the players. */
+  shutter: { p: Vec; yards: number; shape: number; got: (shot: { w: number; h: number; dots: Uint32Array }) => void } | null = null;
+  private snapshot(): void {
+    const q = this.shutter!, u = uOf(q.p.x), d = dOf(q.p.y), k = this.sc(u, d), w = Math.min(this.W, R(q.yards * k)), h = Math.min(this.H, R(w / q.shape));
+    this.shutter = null;
+    const x0 = clamp(R(this.X(u, d) - w / 2), 0, this.W - w), y0 = clamp(R(this.Y(u, d) - h * 0.72), 0, this.H - h), dots = new Uint32Array(w * h);
+    for (let y = 0; y < h; y++) dots.set(this.scr.d.subarray((y0 + y) * this.W + x0, (y0 + y) * this.W + x0 + w), y * w);
+    q.got({ w, h, dots });
   }
 
   protected dust(jobs: [number, () => void][]): void {

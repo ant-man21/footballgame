@@ -7,7 +7,7 @@ import { type Acting, Clip, PACE, type Teams } from './highlights';
 import type { Shot } from './stage';
 import type { Sideline, Zone } from './sideline';
 import type { TeamColor } from './sprites';
-import { HD } from './hd';
+import { fontOf, widthOf } from './type';
 import { bar } from './ui/kit';
 import type { View } from './view';
 
@@ -75,59 +75,35 @@ export class TitleShow {
 }
 
 // ---------- the name ----------
-const LETTERS: Record<string, string[]> = {
-  F: ['#########', '#########', '###......', '###......', '#######..', '#######..', '###......', '###......', '###......', '###......'],
-  O: ['.#######.', '#########', '###...###', '###...###', '###...###', '###...###', '###...###', '###...###', '#########', '.#######.'],
-  T: ['#########', '#########', '...###...', '...###...', '...###...', '...###...', '...###...', '...###...', '...###...', '...###...'],
-  B: ['########.', '#########', '###...###', '###...###', '########.', '########.', '###...###', '###...###', '#########', '########.'],
-  A: ['..#####..', '.#######.', '####.####', '###...###', '###...###', '#########', '#########', '###...###', '###...###', '###...###'],
-  L: ['###......', '###......', '###......', '###......', '###......', '###......', '###......', '###......', '#########', '#########'],
-};
-const pictures = new Map<number, HTMLCanvasElement>();
-export const LOGO = { w: 41, h: 23 }; // in cells
-/** FOOT over BALL, leaning forward: gold letters with a red side and an ink line, on the fine pixel grid. */
-function picture(cell: number): HTMLCanvasElement {
-  const have = pictures.get(cell);
-  if (have) return have;
-  const c = document.createElement('canvas'), q = cell * HD, x = c.getContext('2d')!, pad = q * 2;
-  c.width = q * 45 + pad * 2; c.height = q * 23 + pad * 2;
-  const each = (dx: number, dy: number, grow: number, color: (row: number) => string) => {
-    ['FOOT', 'BALL'].forEach((word, line) => [...word].forEach((ch, i) => LETTERS[ch].forEach((bits, row) => {
-      const y = line * 11 + row, lean = Math.round((22 - y) * q * 0.16);
-      x.fillStyle = color(row);
-      for (let k = 0; k < 9; k++) if (bits[k] === '#') x.fillRect(pad + (i * 10 + k) * q + lean + dx - grow, pad + y * q + dy - grow, q + grow * 2, q + grow * 2);
-    })));
-  };
-  const line = Math.round(q * 0.62), deep = Math.round(q * 1.1);
-  for (let d = 0; d <= deep; d += Math.max(1, q >> 2)) each(0, d, line, () => '#1a1230'); // the ink line, around the letters and their sides
-  for (let d = deep; d > 0; d--) each(0, d, 0, () => '#c8323c');
-  each(0, 0, 0, (row) => (row < 1 ? '#fff3b0' : row < 5 ? '#ffd83d' : '#ffb02e'));
-  pictures.set(cell, c);
-  return c;
-}
-export function drawLogo(ctx: CanvasRenderingContext2D, mid: number, y: number, cell: number): void {
-  const p = picture(cell), w = p.width / HD, h = p.height / HD;
-  ctx.drawImage(p, Math.round(mid - w / 2), Math.round(y - cell * 2), w, h);
+/** FOOT over BALL, leaning forward: gold letters with a red side and an ink line. size: how high a line's letters are. */
+export function drawLogo(ctx: CanvasRenderingContext2D, mid: number, y: number, size: number): void {
+  const style = { size, face: 'show' as const }, gap = size * 1.13, deep = size * 0.1, k = 1.06, w = [widthOf('FOOT', style) * k, widthOf('BALL', style) * k], lean = size * 0.1;
+  ctx.save();
+  ctx.font = fontOf('show', size); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+  const each = (dx: number, dy: number, draw: (t: string) => void) => ['FOOT', 'BALL'].forEach((t, i) => { ctx.save(); ctx.translate(mid - w[i] / 2 + (i ? -lean : lean) + dx, y + size + i * gap + dy); ctx.scale(k, 1); draw(t); ctx.restore(); });
+  ctx.strokeStyle = '#0b0c12'; ctx.lineWidth = size * 0.26;
+  for (const d of [0, deep * 0.5, deep]) each(0, d, (t) => ctx.strokeText(t, 0, 0));
+  ctx.fillStyle = '#c42f3b'; ctx.strokeStyle = '#c42f3b'; ctx.lineWidth = size * 0.04;
+  for (let d = 1; d > 0; d -= 0.2) each(0, deep * d, (t) => { ctx.fillText(t, 0, 0); ctx.strokeText(t, 0, 0); });
+  const gold = ctx.createLinearGradient(0, -size, 0, 0);
+  gold.addColorStop(0, '#fff0a8'); gold.addColorStop(0.16, '#ffdb4a'); gold.addColorStop(0.56, '#ffcf33'); gold.addColorStop(0.58, '#ffae28'); gold.addColorStop(1, '#ff9d1f');
+  ctx.fillStyle = gold; ctx.strokeStyle = gold;
+  each(0, 0, (t) => { ctx.fillText(t, 0, 0); ctx.strokeText(t, 0, 0); });
+  ctx.restore();
 }
 
-/** The dark plate the buttons are on, with a slanted edge and two stripes: along the left of a wide screen, along the bottom of a tall one. */
+const GROUND = '16,18,24';
+/** What the buttons lie on, with a slanted edge: along the left of a wide screen, along the bottom of a tall one. dark: how much of the picture is still dark. */
 export function titlePlate(ctx: CanvasRenderingContext2D, v: View, dark: number, edge: number): void {
   const top = -v.top, bottom = v.h + v.below, x0 = -v.before, W = v.w + v.before + v.after;
-  bar.color = '#0e122a';
-  if (dark > 0) { ctx.fillStyle = `rgba(14,18,42,${dark.toFixed(2)})`; ctx.fillRect(x0, top, W, bottom - top); }
-  if (!v.landscape) for (let i = 0; i < 24; i++) { ctx.fillStyle = `rgba(14,18,42,${(0.85 * (1 - i / 24)).toFixed(2)})`; ctx.fillRect(0, top + i * 5, v.w, 5); } // (darker toward the top, behind the name)
+  bar.color = `rgb(${GROUND})`;
+  if (dark > 0) { ctx.fillStyle = `rgba(${GROUND},${dark.toFixed(2)})`; ctx.fillRect(x0, top, W, bottom - top); }
+  if (!v.landscape) { const g = ctx.createLinearGradient(0, top, 0, top + 130); g.addColorStop(0, `rgba(${GROUND},0.92)`); g.addColorStop(1, `rgba(${GROUND},0)`); ctx.fillStyle = g; ctx.fillRect(0, top, v.w, 130); } // (darker toward the top, behind the name)
   const strip = (from: number, color: string) => {
     ctx.fillStyle = color; ctx.beginPath();
     if (v.landscape) { ctx.moveTo(x0, top); ctx.lineTo(edge + 26 - from, top); ctx.lineTo(edge - 8 - from, bottom); ctx.lineTo(x0, bottom); }
     else { ctx.moveTo(0, edge + 16 + from); ctx.lineTo(v.w, edge + from); ctx.lineTo(v.w, bottom); ctx.lineTo(0, bottom); }
     ctx.fill();
   };
-  strip(-9, 'rgba(10,14,34,0.5)'); strip(0, C.red); strip(3, C.yellow); strip(6, '#141a35');
-  ctx.fillStyle = 'rgba(255,255,255,0.03)';
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath();
-    if (v.landscape) { const x = x0 + i * 48 - 20; ctx.moveTo(x + 34, top); ctx.lineTo(x + 54, top); ctx.lineTo(x + 20, bottom); ctx.lineTo(x, bottom); }
-    else { const y = edge + 40 + i * 44; ctx.moveTo(0, y + 16); ctx.lineTo(v.w, y); ctx.lineTo(v.w, y + 20); ctx.lineTo(0, y + 36); }
-    ctx.fill();
-  }
+  strip(0, C.yellow); strip(2.5, `rgb(${GROUND})`);
 }

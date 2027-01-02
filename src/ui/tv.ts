@@ -1,39 +1,25 @@
 // The look of the broadcast: the graphics that lie over the pictures (the drive highlights, the pregame show, halftime).
-import { C } from '../config';
-import { drawText, textWidth } from '../font';
+import { widthOf, write } from '../type';
 import { clamp, lerp } from '../util';
 import type { View } from '../view';
-import { type Rect, inkOn } from './kit';
+import { type Rect, slant } from './kit';
+import { say } from './words';
 
-export const INK = '#23233a', PLATE = 'rgba(17,24,48,0.94)', NIGHT = '#18244a', BLUE = '#2f3f74';
+export const INK = '#0b0c12', PLATE = 'rgba(18,20,26,0.95)', NIGHT = '#1b1e27', BLUE = '#2b2f3a';
 type Ctx = CanvasRenderingContext2D;
 
 /** 0 at the start, 1 at the end, quick at first. */
 export const swoosh = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
 
-/** A dark plate with an ink line around it, and a bar in a team's colour along its left side or its top. */
+/** A dark plate with a bar in a team's colour along its left side or its top. */
 export function plate(ctx: Ctx, r: Rect, color?: string, top = false): void {
-  ctx.fillStyle = INK; ctx.fillRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
   ctx.fillStyle = PLATE; ctx.fillRect(r.x, r.y, r.w, r.h);
-  if (color) { ctx.fillStyle = color; if (top) ctx.fillRect(r.x, r.y, r.w, 2); else ctx.fillRect(r.x, r.y, 3, r.h); }
-}
-
-/** A team's name on its colour, with its second colour along the bottom. */
-export function badge(ctx: Ctx, r: Rect, text: string, colors: [string, string] | string, scale = 1): void {
-  const [c0, c1] = typeof colors === 'string' ? [colors, colors] : colors;
-  ctx.fillStyle = INK; ctx.fillRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-  ctx.fillStyle = c0; ctx.fillRect(r.x, r.y, r.w, r.h);
-  ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(r.x, r.y, r.w, Math.round(r.h / 2));
-  if (c1 !== c0) { ctx.fillStyle = c1; ctx.fillRect(r.x, r.y + r.h - 2, r.w, 2); }
-  const s = scale > 1 && textWidth(text, scale) > r.w - 6 ? 1 : scale;
-  drawText(ctx, text, r.x + r.w / 2, r.y + (r.h - (c1 !== c0 ? 2 : 0)) / 2 - (7 / 3) * s, { scale: s, align: 'center', color: inkOn(c0) });
+  if (color) { ctx.fillStyle = color; if (top) ctx.fillRect(r.x, r.y, r.w, 1.5); else ctx.fillRect(r.x, r.y, 2.5, r.h); }
 }
 
 export function smallButton(ctx: Ctx, r: Rect, text: string): void {
-  ctx.fillStyle = INK; ctx.fillRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-  ctx.fillStyle = BLUE; ctx.fillRect(r.x, r.y, r.w, r.h);
-  ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(r.x, r.y, r.w, 1);
-  drawText(ctx, text, r.x + r.w / 2, r.y + r.h / 2 - 7 / 3, { align: 'center', color: C.white });
+  slant(ctx, r, 'rgba(18,20,26,0.88)', 2);
+  write(ctx, text, r.x + r.w / 2, r.y + r.h / 2 - 2.5, { face: 'bold', align: 'center', max: r.w - 4 });
 }
 
 /** From one picture to the next: slanted bands in a team's colours. k: 0..1; out = they leave again. */
@@ -50,8 +36,8 @@ export function wipe(ctx: Ctx, v: View, color: string, k: number, out: boolean):
 
 /** A caption at the lower left that slides in: a headline, and a line under it. age: seconds since it came. */
 export function lowerThird(ctx: Ctx, v: View, head: string, line: string, bar: string, color: string, age: number): void {
-  const w = Math.max(textWidth(head, 2), textWidth(line)) + 18, h = line ? 28 : 19, x = Math.round(lerp(-w - 4, v.left + 4, swoosh(age / 0.22))), y = v.h - Math.min(v.bottom, 8) - 10 - h;
+  const H = { size: 9.5, face: 'show' as const }, small = line === line.toUpperCase() ? say(line).replace(' - ', ', ') : line, w = Math.max(widthOf(head, H), widthOf(small, { size: 5.4 })) + 20, h = line ? 27 : 18, x = Math.round(lerp(-w - 4, v.left + 4, swoosh(age / 0.22))), y = v.h - Math.min(v.bottom, 8) - 10 - h;
   plate(ctx, { x, y, w, h }, bar);
-  drawText(ctx, head, x + 9, y + 4, { scale: 2, color });
-  if (line) drawText(ctx, line, x + 9, y + 19, { color: C.white });
+  write(ctx, head, x + 10, y + 5, { ...H, color });
+  if (line) write(ctx, small, x + 10, y + 17.5, { size: 5.4 });
 }

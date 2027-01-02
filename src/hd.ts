@@ -1,5 +1,7 @@
-// The fine pixel grid of the HUD and the menus: canvas pixels per logical pixel (main.ts sets the transform).
-export const HD = 3;
+// How fine the HUD and the menus are drawn: canvas pixels per logical pixel. The phone's own screen pixels in the menus
+// (about 6.5 on an iPhone), two thirds of that during a game (main.ts sets it, and the transform that goes with it).
+export let HD = 3;
+export const setHD = (n: number): void => { HD = n; };
 
 /** A stable jersey number and skin tone for a player (from his name and position). */
 export function identity(name: string, kind: string): { num: number; skin: number } {

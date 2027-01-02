@@ -635,9 +635,9 @@ export class CollegeCareer {
     for (const g of s.games) {
       if (g.week !== wk || !played(g) || this.mine(g)) continue;
       const w = winnerOf(g), l = w === g.home ? g.away : g.home, score = `${Math.max(g.hs!, g.as!)}-${Math.min(g.hs!, g.as!)}`;
-      if (g.round === 'F') out.push(`${this.team(w).name} WIN THE NATIONAL TITLE, ${score}`);
-      else if (g.ccg) out.push(`${this.team(w).name} WIN THE ${g.ccg}, ${score}`);
-      else if (rk(l) && (!rk(w) || rk(w)! > rk(l)! + 5)) out.push(`UPSET: ${this.team(w).name} STUN NO.${rk(l)} ${this.team(l).name}, ${score}`);
+      if (g.round === 'F') out.push(`${this.team(w).name} WINS THE NATIONAL TITLE, ${score}`);
+      else if (g.ccg) out.push(`${this.team(w).name} WINS THE ${g.ccg}, ${score}`);
+      else if (rk(l) && (!rk(w) || rk(w)! > rk(l)! + 5)) out.push(`UPSET: ${this.team(w).name} STUNS NO.${rk(l)} ${this.team(l).name}, ${score}`);
     }
     return out.slice(0, 4);
   }

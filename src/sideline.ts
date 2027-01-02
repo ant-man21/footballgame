@@ -1,7 +1,7 @@
 // The other camera: beside the field and low, looking across it, like the concept the owner liked
 // (docs/concept). It's for watching, not for playing: the opposition's drive, the pregame show, halftime and the
 // title. The players, their moves, the ball and the stadium are the stage's own; only the way you look at them changes.
-import { AIR, SIDE, SIDE_F, SIDE_X0, type SideField, type Theme, paintSide } from './arena';
+import { AIR, ROWS, SIDE, SIDE_F, SIDE_X0, type SideField, type Theme, paintSide, paintSky } from './arena';
 import { type Bones, type Hold, type Look, POSES, type PoseName, drawBody, effort, lookOf, running, turnOver } from './body';
 import { YD } from './config';
 import { Px, pack, shade } from './px';
@@ -44,11 +44,14 @@ export class Sideline extends Stage {
   /** How much closer the camera is in plays than usual. */
   closer = 1;
   private grass: SideField | null = null;
+  private skyKey = '';
+  private air: Px | null = null;
   private grassKey = '';
   private shotAt = -1;
   private x0 = 0; // the yard (from the left goal line) where the line of scrimmage is
   private who2 = new Map<string, { b: Bones; c: Px; k: number; yaw: number; age: number; look: string }>();
 
+  /** The dots of the last picture (the title page prints them). The next one is drawn afresh. */
   constructor(private main: Stage) {
     super();
     this.lens = { ...BESIDE };
@@ -175,6 +178,7 @@ export class Sideline extends Stage {
     const wall = R(this.py(WALL));
     g.d.fill(pack(shade('#3c4168', A.dim - 0.2)));
     const start = -150 - this.x0;
+    if (wall > 0) this.above(g, t);
     if (wall > 0) this.bowl(g, s, WALL, start);
     // the grass, a row at a time
     const F = this.f * cam.zoom, { back, sn, cs, low } = this.lens, rows = this.fine > 1.4 ? 2 : 1, out = g.d;
@@ -192,6 +196,27 @@ export class Sideline extends Stage {
     for (let x = Math.max(0, Math.ceil((c - half) / 5) * 5); x <= Math.min(100, c + half); x += 5) this.across(x, x % 100 ? 0.24 : 0.46, WHITE);
     if (wall > 0) this.signs(g, t, WALL, start + 13 * 6, 16);
     for (const [x, side] of [[-17, -1], [117, 1]] as const) this.stand(g, s, x - this.x0, side, WALL, Math.max(NEAR - 8, this.behind));
+  }
+
+  /** What's over the stands: the sky and the floodlights. */
+  private above(g: Px, t: Theme): void {
+    const { W, H } = this, A = AIR[t.light], [back, up] = this.rowAt(ROWS - 1, t.big), deep = WALL + back + 2, top = R(this.py(deep, up + 1.5));
+    if (top <= 0) return;
+    const key = `${t.light}${W}${H}`;
+    if (this.skyKey !== key) { this.skyKey = key; this.air = paintSky(W, H * 0.5, t.light); }
+    const sky = this.air!, at = Math.min(top - sky.h, 0); // (its lowest, lightest part is always right over the stands)
+    g.stamp(sky, 0, at);
+    if (at + sky.h < top) g.rect(0, at + sky.h, W, top - at - sky.h, sky.d[sky.d.length - 1]);
+    const k = this.scale(deep, up), lit = t.light !== 'day', steel = pack(shade('#39406a', A.dim)), frame = pack(shade('#272c4c', A.dim)), lamp = pack(lit ? '#fff6d0' : '#dfe6ee'), glow = pack('#ffeeb0');
+    for (let x = -50; x <= 150; x += 40) {
+      const X = R(this.px(x - this.x0, deep, up)), z = up + 15, Y = R(this.py(deep, z)), w = R(8 * k), h = R(3.6 * k), a = X - (w >> 1);
+      if (X < -w * 2 || X > W + w * 2) continue;
+      if (lit) for (const q of [2.1, 1.5]) for (let j = -R(h * q); j <= R(h * q); j++) { const m = R(w * 0.5 * q * Math.sqrt(1 - (j / (h * q)) ** 2)); g.mix(X - m, Y + (h >> 1) + j, m * 2, 1, glow, 0.07); }
+      g.rect(X - R(0.45 * k), Y + h, Math.max(2, R(0.9 * k)), Math.max(1, top - Y - h + 2), steel);
+      g.rect(a - 1, Y - 1, w + 2, h + 2, frame);
+      const d = w / 6, e = h / 2, r = Math.max(1, R(Math.min(d, e) * 0.66));
+      for (let i = 0; i < 12; i++) g.rect(R(a + (i % 6) * d + (d - r) / 2), R(Y + Math.floor(i / 6) * e + (e - r) / 2), r, r, lamp);
+    }
   }
 
   /** Nearer than this (below the picture) nothing is drawn: what's behind the camera would come out upside down. */

@@ -230,16 +230,16 @@ function number(g: Px, n: number, ink: Two, shirt: Two, k: number, yaw: number, 
   const cs = Math.cos(yaw), R = round * k, off = -Math.sin(yaw) * Math.sign(cs) * R;
   if (Math.abs(cs) < 0.3) return; // side-on: there is nothing to read
   const lo = spot(0.15), hi = spot(1), x0 = g.zx(lo[0]), y0 = g.zy(lo[1]), x1 = g.zx(hi[0]), y1 = g.zy(hi[1]), tall = y0 - y1, s = String(n);
-  const size = k >= 0.86 ? 2 : k >= 0.56 ? 1 : 0, W = [3, 5, 6][size], H = [5, 7, 10][size], w = s.length * (W + 1) - 1;
+  const size = k >= 0.86 ? 2 : k >= 0.56 ? 1 : 0, W = [3, 5, 6][size], H0 = [5, 7, 10][size], dot = k > 1.7 ? Math.max(1, Math.round(tall * 0.056)) : 1, H = H0 * dot, w = (s.length * (W + 1) - 1) * dot; // (a close-up: bigger dots)
   if (tall < H * 0.95) return; // bent over
   const top = Math.round(y1 + tall * (cs > 0 ? 0.2 : 0.3) + Math.max(0, tall * 0.56 - H) / 2), slide = Math.round(off - w / 2);
   for (let j = 0; j < H; j++) {
     const mid = Math.round(lerp(x1, x0, (top + j + 0.5 - y1) / tall) + 0.01), y = top + j;
     if (y < 0 || y >= g.h) continue;
     for (let i = 0; i < w; i++) {
-      const at = i % (W + 1), x = slide + i, ch = s[Math.floor(i / (W + 1))];
+      const col = Math.floor(i / dot), at = col % (W + 1), x = slide + i, ch = s[Math.floor(col / (W + 1))], row = Math.floor(j / dot);
       if (at >= W || Math.abs(x + 0.5) >= R) continue;
-      if (size === 2 ? BLOCK[+ch][j * W + at] !== '#' : (size ? FINE : GLYPHS)[ch][j * W + at] !== '1') continue;
+      if (size === 2 ? BLOCK[+ch][row * W + at] !== '#' : (size ? FINE : GLYPHS)[ch][row * W + at] !== '1') continue;
       const o = y * g.w + mid + x, was = g.d[o];
       if (was === shirt[0]) g.d[o] = ink[0]; else if (was === shirt[1]) g.d[o] = ink[1];
     }

@@ -4,8 +4,9 @@ import * as collegeMod from './career/college';
 import { CpuQb, callPlay, onsideCall, readReceiver, twoPointCall } from './cpu';
 import { Game, SIM_DEF } from './game';
 import * as highlights from './highlights';
-import { HD } from './hd';
+import { HD, setHD } from './hd';
 import { PLAYS } from './playbook/plays';
+import { loadType } from './type';
 import { CareerScreens } from './ui/career';
 import { watchForUpdates } from './update';
 import { bar } from './ui/kit';
@@ -81,17 +82,18 @@ function fit(): void {
   const all = v.h + v.top + v.below, wide = v.w + v.before + v.after, scale = Math.min(w / wide, h / all);
   const cover = (size: number, room: number) => (room - size < 5 ? room : Math.floor(size)), cw = cover(wide * scale, w), ch = cover(all * scale, h); // (no dark line along the edge for a pixel or two)
   if (JSON.stringify(v) !== JSON.stringify(game.view)) game.setView(v); // (only a real change lets go of a finger that's down)
-  if (canvas.width !== wide * HD || canvas.height !== all * HD) {
-    canvas.width = wide * HD; // HD: a finer pixel grid; everything draws in logical pixels
-    canvas.height = all * HD;
-  }
+  const dpr = window.devicePixelRatio || 1, own = (cw * dpr) / wide; // the screen's own pixels per logical pixel; a game's HUD is redrawn every frame: two thirds are plenty
+  const pw = Math.round(wide * (game.sideways ? Math.min(own, Math.max(3, own * 0.67)) : Math.min(own, 8)));
+  setHD(pw / wide);
+  const ph = Math.round(all * HD);
+  if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
   box.style.width = canvas.style.width = `${cw}px`;
   box.style.height = canvas.style.height = `${ch}px`;
   box.style.transform = turned ? 'rotate(90deg)' : '';
   box.style.left = `${Math.round((iw - cw) / 2)}px`; // (the middle of the screen, turned or not)
   box.style.top = `${Math.round((ih - ch) / 2)}px`;
   ctx.imageSmoothingEnabled = false;
-  const dpr = window.devicePixelRatio || 1, dot = Math.max(1, Math.round((Math.max(cw, ch) * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
+  const dot = Math.max(1, Math.round((Math.max(cw, ch) * dpr) / ART)) + Math.max(0, ease - 1); // screen pixels per art dot
   const fw = Math.ceil((cw * dpr) / dot), fh = Math.ceil((ch * dpr) / dot);
   if (field.width !== fw || field.height !== fh) { field.width = fw; field.height = fh; }
   field.style.width = `${(fw * dot) / dpr}px`;
@@ -153,7 +155,7 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 /** The strip with the clock and the battery is the phone's own, above our screen: it takes the colour the page starts with. */
 const themeColor = document.querySelector('meta[name="theme-color"]')!;
 function statusBar(): void {
-  const c = game.sideways || game.view.landscape ? '#141a35' : bar.color;
+  const c = game.sideways ? '#141a35' : bar.color;
   if (themeColor.getAttribute('content') === c) return;
   themeColor.setAttribute('content', c);
   document.documentElement.style.background = document.body.style.background = c;
@@ -179,10 +181,11 @@ function frame(now: number) {
   statusBar();
   const work = performance.now() - start;
   game.log.tick(game, gap, work);
+  game.photos.tick(game);
   keepUp(work);
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+void loadType().then(() => requestAnimationFrame(frame));
 
 // a newer deploy reloads the app, but only on a menu (the title or the career screens), never mid-game
 watchForUpdates(() => game.screen === 'title' || (game.screen === 'career' && !game.rosterView));

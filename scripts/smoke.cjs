@@ -32,6 +32,9 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
 
   // 0. Title screen: PLAY NOW / CAREER / TEAM / SETTINGS; the game options live in SETTINGS.
   const mid = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+  // the career's pages know where everything on them is: touch it by its name, with a real finger
+  const spot = (id) => G((id) => window.__careerUI.spot(id, window.__game.view), id);
+  const press = async (id) => { const r = await spot(id); if (!r) throw new Error(`nothing called ${id} on this page (${await G(() => window.__careerUI.screen)})`); await tap(mid(r)); };
   check(await G(() => window.__game.screen === 'title' && !window.__game.menu.showSettings), 'the game opens on the title screen (no settings on it)');
   const tt = await G(() => { const g = window.__game; return g.menu.titleLayout(g.view); });
   await page.screenshot({ path: `${OUT}/smoke-title.png` });
@@ -56,7 +59,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   // TEAM: your roster, NEW TEAM rolls a fresh one (tap twice), BACK returns
   const tb = tt.team;
   await tap({ x: tb.x + tb.w / 2, y: tb.y + tb.h / 2 });
-  const rv = await G(() => { const g = window.__game; return g.rosterView && { ...g.rosterView.layout(g.view), n: g.team.players.length, first: g.team.players[0].name }; });
+  const rv = await G(() => { const g = window.__game; const r = g.rosterView; return r && { fresh: r.spot('new', g.view), back: r.spot('back', g.view), n: g.team.players.length, first: g.team.players[0].name }; });
   check(!!rv && rv.n === 24, `TEAM shows your roster (${rv && rv.n} players)`);
   await tap({ x: rv.fresh.x + rv.fresh.w / 2, y: rv.fresh.y + rv.fresh.h / 2 });
   await tap({ x: rv.fresh.x + rv.fresh.w / 2, y: rv.fresh.y + rv.fresh.h / 2 });
@@ -893,17 +896,31 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const cb = await G(() => { const g = window.__game; return g.menu.titleLayout(g.view).career; });
   await tap({ x: cb.x + cb.w / 2, y: cb.y + cb.h / 2 });
   check(await G(() => window.__game.screen === 'career' && window.__careerUI.screen === 'create'), 'CAREER on the title screen opens character creation');
-  const cl = await G(() => { const ui = window.__careerUI; return ui.createLayout(window.__game.view); });
-  await tap({ x: cl.archR.x + 5, y: cl.archR.y + 5 }); // gunslinger
-  await tap({ x: cl.start.x + cl.start.w / 2, y: cl.start.y + cl.start.h / 2 });
+  await press('arch+'); // gunslinger
+  await press('start');
   const made = await G(() => { const c = window.__careerUI.career; return c && { scr: window.__careerUI.screen, arch: c.player.archetype, games: c.s.games.length, role: c.s.role, saved: !!localStorage.getItem('footballgame.career.v1') }; });
   check(made && made.scr === 'hub' && made.arch === 'gunslinger' && made.games === 160 && made.role === 'backup' && made.saved,
     `START CAREER: a sophomore backup gunslinger, a 160-game schedule (32 teams), saved (${JSON.stringify(made)})`);
   await page.screenshot({ path: `${OUT}/smoke-career-hub.png` });
-  // practice focus from the hub
-  const hl = await G(() => window.__careerUI.hubLayout(window.__game.view));
-  await tap({ x: hl.focusR.x + 5, y: hl.focusR.y + 5 });
-  check(await G(() => window.__careerUI.career.s.focus === 'arm' && JSON.parse(localStorage.getItem('footballgame.career.v1')).focus === 'arm'), 'practice focus steps (ARM) and saves');
+  // the home screen: your stadium behind the page (the camera's picture shows through), you, the paper, the next game
+  const home = await G(() => {
+    const g = window.__game, u = window.__careerUI, c = document.getElementById('game'), h = c.getContext('2d'), v = g.view, hd = c.width / (v.before + v.w + v.after), f = document.getElementById('field');
+    const t0 = performance.now(); for (let i = 0; i < 20; i++) { h.setTransform(hd, 0, 0, hd, v.before * hd, v.top * hd); g.render(h); } const ms = (performance.now() - t0) / 20;
+    let grass = 0, n = 0; const d = f.getContext('2d').getImageData(0, Math.floor(f.height * 0.5), f.width, 40).data; for (let i = 0; i < d.length; i += 4, n++) if (d[i + 1] > d[i] + 10 && d[i + 1] > d[i + 2] + 10) grass++;
+    const open = h.getImageData(0, Math.floor(c.height * 0.5), c.width, 10).data; let clear = 0; for (let i = 3; i < open.length; i += 4) if (open[i] < 250) clear += 4 / open.length;
+    return { ms, grass: grass / n, clear, spots: ['paper', 'gear', 'play', 'nav0', 'nav1', 'nav2', 'nav3', 'nav4'].filter((id) => u.spot(id, v)).length };
+  });
+  check(home.grass > 0.3 && home.clear > 0.1 && home.spots === 8 && home.ms < 60, `home: your stadium live behind the page (${Math.round(home.grass * 100)}% grass, ${home.ms.toFixed(1)} ms a frame), the paper, options, PLAY and the five sections`);
+  await press('paper');
+  check(await G(() => { const u = window.__careerUI; u.spot('', window.__game.view); return u.screen === 'paper' && u.paperTab === 0 && u.paper; }), 'touching the folded paper opens it at the news');
+  for (let i = 1; i < 5; i++) { await press(`tab${i}`); check(await G((i) => window.__careerUI.paperTab === i, i), `...page ${i + 1}: ${['', 'schedule', 'standings', 'rankings', 'stats'][i]}`); }
+  await page.screenshot({ path: `${OUT}/smoke-career-paper.png` });
+  // what you practice, on your own page (which isn't the paper)
+  await press('nav2');
+  check(await G(() => { const u = window.__careerUI; u.spot('', window.__game.view); return u.screen === 'you' && !u.paper; }), 'YOU opens your own page, in the game\'s look');
+  await press('train-arm');
+  check(await G(() => window.__careerUI.career.s.focus === 'arm' && JSON.parse(localStorage.getItem('footballgame.career.v1')).focus === 'arm'), 'touching a rating (ARM) trains it, and saves');
+  await press('nav0');
   // game day as the backup: sit until a scenario comes up (forcing one if needed)
   const sc = await G(() => {
     const ui = window.__careerUI; let sat = 0;
@@ -915,8 +932,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     return { label: null, sat };
   });
   check(!!sc.label, `a backup sits (${sc.sat} weeks) until a scenario snap: ${sc.label}`);
-  const go = await G(() => window.__careerUI.gamedayLayout(window.__game.view).go);
-  await tap({ x: go.x + go.w / 2, y: go.y + go.h / 2 });
+  await press('go');
   const cg = await G(() => { const g = window.__game; return { career: !!g.careerGame, screen: g.screen, you: g.match.names.you, team: g.yourTeam.tier, qb: g.yourTeam.players.find((p) => p.slot === 'QB').name, me: window.__careerUI.career.player.last }; });
   check(cg.career && cg.screen !== 'huddle' && cg.team === -16 && cg.qb.endsWith(cg.me), `TAKE THE FIELD: no huddle (coach calls), high school tier, you at QB (${cg.qb}) for ${cg.you}`);
   // on offense: the coach's call is lined up, one touch snaps and throws
@@ -947,15 +963,13 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await G(() => { window.__game.onCareer(); });
   // EXPORT SAVE copies the whole save as text (the copy runs when the finger lifts)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(URL).origin });
-  const exb = await G(() => window.__careerUI.startLayout(window.__game.view).exp);
-  await tap({ x: exb.x + exb.w / 2, y: exb.y + exb.h / 2 });
+  await press('export');
   await page.waitForFunction(() => window.__careerUI.exportNote, null, { timeout: 5000 });
   const ex = await G(async () => { const t = await navigator.clipboard.readText(); const j = JSON.parse(t);
     return { game: j.game, build: j.build, same: JSON.stringify(j.career) === localStorage.getItem('footballgame.career.v1'), kb: Math.ceil(t.length / 1024), note: window.__careerUI.exportNote.text }; });
   check(ex.game === 'footballgame' && ex.same && !!ex.build, `EXPORT SAVE copies the whole save (${ex.kb} KB, build ${ex.build}): "${ex.note}"`);
   await page.screenshot({ path: `${OUT}/smoke-career-export.png` });
-  const cont = await G(() => window.__careerUI.startLayout(window.__game.view).cont);
-  await tap({ x: cont.x + cont.w / 2, y: cont.y + cont.h / 2 });
+  await press('continue');
   check(await G((b) => window.__careerUI.screen === 'hub' && JSON.stringify(window.__careerUI.career.s) === b, saved0), 'the career save round-trips through a page reload (CONTINUE)');
   // simulated defense: as the starter, the other team's drive is simulated
   const simd = await G(() => {
@@ -970,19 +984,18 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(simd.kind === 'full' && / DRIVE$/.test(simd.banner || '') && simd.scr === 'result', `DEFENSE: SIMULATED: ${simd.banner} (${simd.detail}); SIM REST OF GAME finishes it`);
   // PLAYS: YOU CALL: a career game runs like an exhibition, with your own calls in the huddle on both sides
-  const gpb = await G(() => { const ui = window.__careerUI; ui.screen = 'hub'; window.__game.showCareer(ui); return ui.hubLayout(window.__game.view).gamePlan; });
-  await tap({ x: gpb.x + gpb.w / 2, y: gpb.y + gpb.h / 2 });
-  const ycl = await G(() => { const ui = window.__careerUI; return ui.screen === 'gameplan' && { you: ui.gamePlanLayout(window.__game.view).callsYou, done: ui.bottomButton(window.__game.view) }; });
-  check(!!ycl, 'GAME PLAN on the hub opens the game plan screen');
-  await tap({ x: ycl.you.x + ycl.you.w / 2, y: ycl.you.y + ycl.you.h / 2 });
-  await tap({ x: ycl.done.x + ycl.done.w / 2, y: ycl.done.y + ycl.done.h / 2 });
-  check(await G(() => window.__careerUI.screen === 'hub' && window.__careerUI.career.s.calls === 'you' && JSON.parse(localStorage.getItem('footballgame.career.v1')).calls === 'you'), 'GAME PLAN: YOU CALL is picked, saved, and DONE returns to the hub');
-  const cq = await G(() => {
-    const ui = window.__careerUI, c = ui.career, v = window.__game.view, was = c.s.quarter, L = ui.gamePlanLayout(v), hit = (r) => ui.tap({ x: r.x + 5, y: r.y + 5 }, v);
-    ui.screen = 'gameplan'; hit(L.qR); const up = c.s.quarter, saved = JSON.parse(localStorage.getItem('footballgame.career.v1')).quarter, game = c.prepareGame()?.match.quarterSeconds; hit(L.qL); ui.screen = 'hub';
-    return { was, up, saved, game, now: c.s.quarter };
-  });
-  check(cq.up === cq.was + 30 && cq.saved === cq.up && cq.game === cq.up && cq.now === cq.was, `GAME PLAN: quarters go up 30 seconds, saved, and the next game has them (${cq.was} -> ${cq.game})`);
+  await G(() => { const ui = window.__careerUI; ui.screen = 'hub'; window.__game.showCareer(ui); });
+  await press('gear');
+  check(await G(() => window.__careerUI.screen === 'gameplan'), 'the gear on the home screen opens the options');
+  await press('calls+');
+  check(await G(() => window.__careerUI.career.s.calls === 'you' && JSON.parse(localStorage.getItem('footballgame.career.v1')).calls === 'you'), 'options: YOU call the plays, saved');
+  const q0 = await G(() => window.__careerUI.career.s.quarter);
+  await press('quarter+');
+  const cq = await G(() => { const c = window.__careerUI.career; return { up: c.s.quarter, saved: JSON.parse(localStorage.getItem('footballgame.career.v1')).quarter, game: c.prepareGame()?.match.quarterSeconds }; });
+  await press('quarter-');
+  check(cq.up === q0 + 30 && cq.saved === cq.up && cq.game === cq.up && (await G(() => window.__careerUI.career.s.quarter)) === q0, `options: quarters go up 30 seconds, saved, and the next game has them (${q0} -> ${cq.game})`);
+  await press('nav0');
+  check(await G(() => window.__careerUI.screen === 'hub'), '...and HOME goes back');
   const dpc = await G(() => {
     const ui = window.__careerUI, c = ui.career, g = window.__game;
     const before = c.difficulty; g.settings.difficulty = 'allpro'; // an exhibition setting doesn't touch the career
@@ -1069,7 +1082,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     const recOk = full.filter(eq).length >= full.length - 3;
     const leaders = c.leaders(), opp = c.team(c.rivalId), qb = c.opponentRoster(opp).players.find((p) => p.slot === 'QB').name;
     const lead = leaders.find((l) => l.school === opp.id);
-    ui.screen = 'stats'; ui.statsTab = 'state';
+    ui.screen = 'paper'; ui.paperTab = 4;
     return { sums: sums && recOk, team: !!(sl.team && sl.team.rec.length && sl.team.def.length), leaders: leaders.length, sameQb: !!lead && lead.name === qb,
       lines: !!(sl.banquet.mrFootball.line || sl.banquet.allStateQb.line), mine: leaders.some((l) => l.you) };
   });
@@ -1077,8 +1090,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.screenshot({ path: `${OUT}/smoke-career-state-leaders.png` });
   await G(() => { window.__careerUI.screen = 'summary'; });
   await page.screenshot({ path: `${OUT}/smoke-career-summary.png` });
-  const offs = await G(() => window.__careerUI.bottomButton(window.__game.view));
-  await tap({ x: offs.x + offs.w / 2, y: offs.y + offs.h / 2 }); // OFF-SEASON
+  await press('next'); // the next season
   const jr = await G(() => { const c = window.__careerUI.career; return { yr: c.s.year, wk: c.s.week, games: c.s.games.filter((g) => g.hs === undefined).length, scr: window.__careerUI.screen }; });
   check(jr.yr === 1 && jr.wk === 1 && jr.games === 160 && jr.scr === 'hub', 'OFF-SEASON: on to the junior year with a new schedule');
   // a QB who wins it on his legs gets credit for it, and a game graded the old way is graded again when the save is opened (the scout too)
@@ -1115,52 +1127,50 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     return { scores, watching: Object.values(c.s.recruit.interest).filter((v) => v >= 5).length, stars: c.s.recruit.stars };
   });
   check(new Set(jrRec.scores).size > 3 && jrRec.watching > 0, `junior year: the recruiting score moves every week (${jrRec.scores.slice(0, 4).join(', ')}...), ${jrRec.watching} colleges watching, ${jrRec.stars} stars`);
-  const rb = await G(() => { const ui = window.__careerUI; ui.career.nextSeason(); ui.screen = 'hub'; window.__game.showCareer(ui); return ui.hubLayout(window.__game.view).recruiting; });
-  await tap({ x: rb.x + rb.w / 2, y: rb.y + rb.h / 2 });
+  await G(() => { const ui = window.__careerUI; ui.career.nextSeason(); ui.screen = 'hub'; window.__game.showCareer(ui); });
+  await press('nav4');
   const row = await G(() => {
-    const ui = window.__careerUI, rs = ui.career.s.recruit;
-    const rows = ui.recruitRows(window.__game.view);
-    if (!rows.length) return null;
-    if (!rs.offers.includes(rows[0].c.id)) rs.offers.push(rows[0].c.id); // make sure there's an offer to commit to
-    const rr = ui.recruitRows(window.__game.view).find((x) => rs.offers.includes(x.c.id));
-    return { id: rr.c.id, x: rr.r.x + rr.r.w / 2, y: rr.r.y + rr.r.h / 2, scr: ui.screen, offers: rs.offers.length };
+    const ui = window.__careerUI, rs = ui.career.s.recruit, best = window.__recruiting.board(rs, 1)[0];
+    if (!best) return null;
+    if (!rs.offers.includes(best.id)) rs.offers.push(best.id); // make sure there's an offer to commit to
+    return { id: best.id, scr: ui.screen, offers: rs.offers.length };
   });
   check(row && row.scr === 'recruiting', `RECRUITING opens the board (${row && row.offers} offers)`);
   await page.screenshot({ path: `${OUT}/smoke-career-recruiting.png` });
-  await tap({ x: row.x, y: row.y }); // pick the school: the action bar shows VISIT and COMMIT
-  const act = await G(() => window.__careerUI.recruitActions(window.__game.view));
-  check(!!act && !!act.commit, 'tapping an offered school shows VISIT and COMMIT');
-  await tap({ x: act.commit.x + act.commit.w / 2, y: act.commit.y + act.commit.h / 2 });
+  await press(`school-${row.id}`); // pick the school: VISIT and COMMIT come up
+  check(!!(await spot('visit')) && !!(await spot('commit')), 'touching a school that offered shows VISIT and COMMIT');
+  await press('commit');
   check(await G((id) => window.__careerUI.career.s.recruit.committed === id && JSON.parse(localStorage.getItem('footballgame.career.v1')).recruit.committed === id, row.id), `COMMIT: committed to ${row.id} (saved)`);
-  // official visits: pick a school that hasn't offered, VISIT raises its interest; one visit a week
+  // official visits: pick a school that hasn't offered, VISIT raises its interest; one visit a week. The board scrolls under a finger.
   const vrow = await G(() => {
-    const ui = window.__careerUI, rs = ui.career.s.recruit;
-    let rr = null; // a school that hasn't offered yet, on whatever page it is
-    for (let pg = 0; pg < ui.recruitPages(window.__game.view) && !rr; pg++) {
-      ui.listPage = pg;
-      rr = ui.recruitRows(window.__game.view).find((x) => !rs.offers.includes(x.c.id) && !rs.visits.includes(x.c.id));
-    }
-    return rr && { id: rr.c.id, x: rr.r.x + rr.r.w / 2, y: rr.r.y + rr.r.h / 2, before: rs.interest[rr.c.id] || 0 };
+    const ui = window.__careerUI, rs = ui.career.s.recruit, v = window.__game.view, q = window.__recruiting.board(rs, 999).find((x) => !rs.offers.includes(x.id) && !rs.visits.includes(x.id));
+    return q && { id: q.id, before: rs.interest[q.id] || 0, w: v.w, h: v.h };
   });
-  await tap({ x: vrow.x, y: vrow.y });
-  const va = await G(() => window.__careerUI.recruitActions(window.__game.view));
-  await tap({ x: va.visit.x + va.visit.w / 2, y: va.visit.y + va.visit.h / 2 });
+  let drags = 0;
+  for (; drags < 30; drags++) {
+    const r = await spot(`school-${vrow.id}`); if (r && r.h > 8) break;
+    const from = await toScreen({ x: vrow.w / 2, y: vrow.h * 0.7 }), to = await toScreen({ x: vrow.w / 2, y: vrow.h * 0.45 });
+    await touch('touchStart', [from]); for (let i = 1; i <= 5; i++) await touch('touchMove', [{ x: from.x, y: from.y + ((to.y - from.y) * i) / 5 }]);
+    await page.waitForTimeout(120); await touch('touchEnd', []);
+  }
+  check(await G(() => !window.__careerUI.pick), `the board scrolls under a finger without picking a school (${drags} drags)`);
+  await press(`school-${vrow.id}`);
+  await press('visit');
   const v1 = await G((id) => { const rs = window.__careerUI.career.s.recruit; return { n: rs.visits.length, interest: rs.interest[id], saved: JSON.parse(localStorage.getItem('footballgame.career.v1')).recruit.visits.length }; }, vrow.id);
   check(v1.n === 1 && v1.saved === 1 && v1.interest >= Math.min(100, vrow.before + 30) - 0.01, `official visit to ${vrow.id}: interest ${Math.round(vrow.before)} -> ${Math.round(v1.interest)} (saved)`);
   await page.screenshot({ path: `${OUT}/smoke-career-visit.png` });
   const v2 = await G(() => { const ui = window.__careerUI, c = ui.career; const other = window.__recruiting.COLLEGES.find((x) => !c.s.recruit.visits.includes(x.id)); return c.visitBlocked(other.id); });
   check(v2 === 'ONE VISIT A WEEK', `a second visit the same week is refused (${v2})`);
-  // lots of offers: the board pages through all of them with < >
+  // lots of offers: all of them are on the board
   const pg = await G(() => {
-    const ui = window.__careerUI, rs = ui.career.s.recruit, C = window.__recruiting;
-    ui.listPage = 0; // (the visit search above may have left it on another page)
-    for (const c of C.COLLEGES.slice(0, 30)) { if (!rs.offers.includes(c.id)) rs.offers.push(c.id); rs.interest[c.id] = Math.max(rs.interest[c.id] || 0, 70); }
-    const v = window.__game.view; return { pages: ui.recruitPages(v), first: ui.recruitRows(v)[0].c.id, next: ui.pagerLayout(v).next, offers: rs.offers.length, lp: ui.listPage, scr: ui.screen };
+    const ui = window.__careerUI, rs = ui.career.s.recruit, v = window.__game.view, seen = new Set(); ui.pick = null;
+    for (const c of window.__recruiting.COLLEGES.slice(0, 30)) { if (!rs.offers.includes(c.id)) rs.offers.push(c.id); rs.interest[c.id] = Math.max(rs.interest[c.id] || 0, 70); }
+    ui.scroll.y = 0; ui.spot('', v);
+    for (let y = 0; y <= ui.scroll.max; y += 40) { ui.scroll.y = y; for (const id of rs.offers) if (ui.spot(`school-${id}`, v)) seen.add(id); }
+    ui.scroll.y = 0; return { offers: rs.offers.length, seen: seen.size };
   });
-  await tap(mid(pg.next));
-  const pg2 = await G(() => { const ui = window.__careerUI; return { page: ui.listPage, first: ui.recruitRows(window.__game.view)[0].c.id }; });
-  check(pg.pages >= 3 && pg2.page === 1 && pg2.first !== pg.first, `${pg.offers} offers page through the board (${pg.pages} pages, > shows the next page: ${pg.lp} -> ${pg2.page} on ${pg.scr})`);
-  await page.screenshot({ path: `${OUT}/smoke-career-recruiting-pages.png` });
+  check(pg.offers >= 30 && pg.seen === pg.offers, `all ${pg.offers} offers are on the board`);
+  await page.screenshot({ path: `${OUT}/smoke-career-recruiting-offers.png` });
   const sr = await G(() => {
     const ui = window.__careerUI, c = ui.career, Q = window.__quicksim; let n = 0;
     while (c.s.phase === 'season' && n++ < 20) { const p = c.prepareGame(); if (p.kind !== 'none') Q.simToEnd(p.match, p.units); c.finishGame(p); }
@@ -1169,13 +1179,11 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(sr.summary === 'summary' && sr.phase === 'signing' && sr.scr === 'signing' && sr.year === 2, 'after the senior season: SIGNING DAY');
   await page.screenshot({ path: `${OUT}/smoke-career-signing.png` });
-  const spg = await G(() => { const ui = window.__careerUI, v = window.__game.view; return { pages: ui.signingPages(v), n: ui.career.s.recruit.offers.length }; });
-  check(spg.pages >= 2, `signing day pages through all ${spg.n} offers (${spg.pages} pages)`);
-  const sg = await G(() => { const ui = window.__careerUI, rr = ui.signingRows(window.__game.view)[0]; return { id: rr.c.id, x: rr.r.x + rr.r.w / 2, y: rr.r.y + rr.r.h / 2 }; });
-  await tap({ x: sg.x, y: sg.y }); await tap({ x: sg.x, y: sg.y });
-  check(await G((id) => { const c = window.__careerUI.career; return c.s.phase === 'done' && c.s.recruit.signed === id && window.__careerUI.screen === 'ceremony'; }, sg.id), `signed with ${sg.id}: the signing day ceremony`);
-  const cb2 = await G(() => window.__careerUI.bottomButton(window.__game.view));
-  await tap({ x: cb2.x + cb2.w / 2, y: cb2.y + cb2.h / 2 });
+  const sg = await G(() => { const ui = window.__careerUI, rs = ui.career.s.recruit; return { id: rs.committed ?? window.__recruiting.offerList(rs)[0].id, n: rs.offers.length }; });
+  await press(`school-${sg.id}`); await press('sign');
+  check(await G((id) => { const c = window.__careerUI.career; return c.s.phase === 'done' && c.s.recruit.signed === id && window.__careerUI.screen === 'ceremony'; }, sg.id), `signed with ${sg.id} out of ${sg.n} offers: the signing day ceremony`);
+  await G(() => { window.__careerUI.ceremonyAt -= 20000; });
+  await press('next');
   check(await G(() => window.__careerUI.screen === 'done'), 'CONTINUE: high school is done (the trophy case)');
   const hist = await G(() => {
     const ui = window.__careerUI, c = ui.career, rec = JSON.parse(localStorage.getItem('footballgame.history.v1') || '[]').find((r) => r.id === c.s.seed);
@@ -1254,29 +1262,27 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     await np.evaluate(watch);
     const n = await np.evaluate(() => {
       const g = window.__game, u = window.__careerUI, bad = [], see = (what) => window.__texts().forEach((t) => bad.push(`${what}: ${t}`));
-      see('title'); u.open(); see('start'); const L = u.startLayout(g.view); u.tap({ x: L.fresh.x + 5, y: L.fresh.y + 5 }, g.view); u.arch = 'dual'; see('create');
-      u.create(); u.toHubForTest(); u.career.s.role = 'starter'; see('hub');
-      for (const s of ['schedule', 'recruiting', 'gameplan', 'standings', 'stats']) { u.screen = s; see(s); }
-      u.screen = 'hub'; g.render(document.getElementById('game').getContext('2d'));
-      // where the label is on the button, in canvas pixels: what's left of it and right of it
-      const v = g.view, H = u.hubLayout(v), c = document.getElementById('game').getContext('2d'), off = [];
-      for (const k of ['schedule', 'stats']) {
-        const b = H[k], w = Math.round(b.w * 3) - 12, h = Math.round(b.h * 3) - 18, d = c.getImageData(Math.round((b.x + v.before) * 3) + 6, Math.round((b.y + v.top) * 3) + 6, w, h).data;
-        let x0 = w, x1 = -1; for (let i = 0; i < w * h; i++) if (d[i * 4] > 240 && d[i * 4 + 1] > 230) { x0 = Math.min(x0, i % w); x1 = Math.max(x1, i % w); }
-        off.push(Math.abs(x0 - (w - 1 - x1)));
-      }
-      const at = (x, y) => window.__toPage({ x, y }), a = at(H.left.x, 0), e = at(v.w - 4, H.menu.y + H.menu.h), b = H.schedule;
-      return { bad, off, left: a.x, top: a.y, right: innerWidth - e.x, under: innerHeight - e.y, tap: at(b.x + b.w / 2, b.y + b.h / 2), color: u.career.school.colors[0] };
+      see('title'); u.open(); see('start'); if (u.screen === 'start') u.press('new', g.view); u.arch = 'dual'; see('create');
+      u.create(); u.toHubForTest(); u.career.s.role = 'starter'; see('home');
+      for (const s of ['you', 'team', 'recruiting', 'gameplan']) { u.screen = s; see(s); }
+      for (let i = 0; i < 5; i++) { u.screen = 'paper'; u.paperTab = i; see(`paper ${i}`); }
+      // where the word is on the big button, in canvas pixels: what's left of it and right of it
+      u.screen = 'hub'; const v = g.view, cv = document.getElementById('game'), c = cv.getContext('2d'), hd = cv.width / (v.before + v.w + v.after); window.__texts();
+      const b = u.spot('play', v), w = Math.round((b.w - 14) * hd), h = Math.round((b.h - 10) * hd), d = c.getImageData(Math.round((b.x + 7 + v.before) * hd), Math.round((b.y + 5 + v.top) * hd), w, h).data;
+      let x0 = w, x1 = -1, y0 = h, y1 = -1; for (let i = 0; i < w * h; i++) if (d[i * 4] < 90) { x0 = Math.min(x0, i % w); x1 = Math.max(x1, i % w); y0 = Math.min(y0, Math.floor(i / w)); y1 = Math.max(y1, Math.floor(i / w)); }
+      const at = (x, y) => window.__toPage({ x, y }), G0 = u.spot('gear', v), N = u.spot('nav0', v), a = at(N.x, G0.y), e = at(G0.x + G0.w, N.y + N.h), t = u.spot('nav2', v);
+      u.screen = 'you'; window.__texts();
+      return { bad, off: [Math.abs(x0 - (w - 1 - x1)) / hd, Math.abs(y0 - (h - 1 - y1)) / hd], left: a.x, top: a.y, right: innerWidth - e.x, under: innerHeight - at(0, v.h - 4).y, tap: at(t.x + t.w / 2, t.y + t.h / 2), home: (u.screen = 'hub'), color: u.career.school.colors[0] };
     });
+    await np.touchscreen.tap(n.tap.x, n.tap.y);
+    const hit = await np.waitForFunction(() => window.__careerUI.screen === 'you', null, { timeout: 2000 }).then(() => true, () => false);
     const bar = () => np.evaluate(() => document.querySelector('meta[name="theme-color"]').content.toLowerCase());
     const same = await np.waitForFunction((c) => document.querySelector('meta[name="theme-color"]').content.toLowerCase() === c.toLowerCase(), n.color, { timeout: 2000 }).then(() => true, () => false), seen = await bar(); // (the frame loop sets it)
-    await np.touchscreen.tap(n.tap.x, n.tap.y);
-    const hit = await np.waitForFunction(() => window.__careerUI.screen === 'schedule', null, { timeout: 2000 }).then(() => true, () => false);
     await np.screenshot({ path: `${OUT}/smoke-notch-${way}.png` });
     check(!n.bad.length, `iPhone ${way}: no text runs off the page or into other text${n.bad.length ? ` (${n.bad.slice(0, 3).join('; ')})` : ''}`);
-    check(n.off.every((d) => d <= 2), `iPhone ${way}: labels are in the middle of their buttons (off by ${n.off.join(', ')} thirds of a pixel)`);
-    check(hit && (way === 'upright' ? n.top <= 8 && n.under >= 34 : n.left >= 47 && n.right >= 16 && n.under >= 12), `iPhone ${way}: the hub is clear of the notch and the home bar (left ${Math.round(n.left)}, right ${Math.round(n.right)}, top ${Math.round(n.top)}, bottom ${Math.round(n.under)}), and a touch lands on its button`);
-    if (way === 'upright') check(same, `...and the bar with the clock has the school's colour (${seen})`);
+    check(n.off.every((d) => d <= 1.2), `iPhone ${way}: PLAY is in the middle of its button (off by ${n.off.map((d) => d.toFixed(1)).join(', ')})`);
+    check(hit && (way === 'upright' ? n.top <= 12 && n.under >= 30 : n.left >= 44 && n.right >= 14 && n.under >= 12), `iPhone ${way}: the home screen is clear of the notch and the home bar (left ${Math.round(n.left)}, right ${Math.round(n.right)}, top ${Math.round(n.top)}, bottom ${Math.round(n.under)}), and a touch lands where it should`);
+    if (way === 'upright') check(same, `...and the bar with the clock has the school's colour on YOU (${seen})`);
     await np.context().close();
   }
 
@@ -1288,7 +1294,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const LG = (fn, arg) => lp.evaluate(fn, arg);
   const ltouch = (type, pts) => lcdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
   const lscreen = (q) => LG((q) => window.__toPage(q), q);
-  const lw = await LG(() => window.__game.view.landscape ? document.getElementById('game').width / 3 : 0);
+  const lw = await LG(() => window.__game.view.landscape ? Math.round(window.__game.view.before + window.__game.view.w + window.__game.view.after) : 0);
   check(lw >= 320, `landscape: ${lw}x180 view (fills a ${(915/412).toFixed(2)}:1 phone) when the phone is sideways`);
   const ldone = await LG(() => { const g = window.__game; return g.menu.titleLayout(g.view).play; });
   const ld = await lscreen({ x: ldone.x + ldone.w / 2, y: ldone.y + ldone.h / 2 });
@@ -1323,7 +1329,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const [fast, first, second, third, fourth] = slow.out;
   check(!fast[0] && fast[1] === slow.from && first[0] && first[1] === slow.from && second[1] < first[1] && second[2] === first[1] && third[1] < second[1] && fourth[1] === third[1], `a slow phone gets a coarser picture between plays (${slow.out.map((o) => o[1]).join(', ')} dots wide), a fast one doesn't`);
   await LG(() => { window.__game.showTitle(); });
-  check(await LG(() => !window.__game.view.landscape && document.getElementById('game').width === 180 * 3), '...and the title screen is upright again (canvas at 3x for HD)');
+  check(await LG(() => !window.__game.view.landscape && Math.abs(document.getElementById('game').width - 412 * devicePixelRatio) < 3), '...and the title screen is upright again, at the phone\'s own sharpness');
 
   await browser.close();
   if (errors.length) throw new Error('page errors: ' + errors.join('; '));

@@ -1,58 +1,86 @@
-// Small pixel pictures for the career screens: your QB's portrait, trophies,
-// plaques, medals and game balls. Each is a grid of palette letters ('.' = clear).
-import { C } from '../config';
-import { drawText } from '../font';
+// The things on the shelf: cups, medals, plaques, game balls and your framed jersey, drawn like the helmets (flat
+// colours with an ink line). x is the middle, y the foot, h how high it is.
+import { HD } from '../hd';
+import { kitsFor } from '../sprites';
+import { passer } from './portrait';
+import { drawBody, POSES } from '../body';
+import { Px } from '../px';
+import { inkOn } from './kit';
+import { write } from '../type';
 
-export function pixelArt(ctx: CanvasRenderingContext2D, x: number, y: number, rows: string[], pal: Record<string, string>, scale = 1): void {
-  rows.forEach((row, ry) => [...row].forEach((ch, rx) => {
-    if (ch === '.' || !pal[ch]) return;
-    ctx.fillStyle = pal[ch];
-    ctx.fillRect(Math.round(x) + rx * scale, Math.round(y) + ry * scale, scale, scale);
-  }));
+type Ctx = CanvasRenderingContext2D;
+const INK = '#0b0c12', GOLD = '#f4bd2b', GOLD_DARK = '#b87d14', WOOD = '#7a4526', WOOD_DARK = '#54301c', SHINE = 'rgba(255,255,255,0.45)';
+/** Draws in a box 100 high with (0, 0) at its foot in the middle. */
+function inBox(ctx: Ctx, x: number, y: number, h: number, draw: () => void): void {
+  ctx.save(); ctx.translate(x, y); ctx.scale(h / 100, h / 100); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.strokeStyle = INK; ctx.lineWidth = 7; draw(); ctx.restore();
 }
+const shape = (ctx: Ctx, color: string, path: () => void) => { ctx.beginPath(); path(); ctx.closePath(); ctx.stroke(); ctx.fillStyle = color; ctx.fill(); };
+const base = (ctx: Ctx, w: number, h: number) => { shape(ctx, WOOD, () => ctx.rect(-w / 2, -h, w, h)); ctx.fillStyle = WOOD_DARK; ctx.fillRect(-w / 2, -h * 0.4, w, h * 0.4); };
 
-// a QB from the chest up: helmet (h), stripe (s), face (f), mask (m), jersey (j), number (n)
-const BUST = [
-  '...hhhhh...', '..hhhhhhh..', '.hhhhhhhhs.', '.hhhhhhssss', '.hhhhhffmff', '.hhhhhffmff', '..hhhhfffm.', '...hh.fff..',
-  '..jjjjjjjj.', '.jjjjjjjjjj', 'jjjjnjnjjjj', 'jjjjnjnjjjj', 'jjjjnjnjjjj', 'jjjjjjjjjjj',
-];
-export const BUST_W = 11, BUST_H = 14;
-/** Your QB in school colours: the helmet in the accent colour, the jersey in the main one. */
-export function qbBust(ctx: CanvasRenderingContext2D, x: number, y: number, colors: [string, string], scale = 1): void {
-  pixelArt(ctx, x, y, BUST, { h: colors[1], s: C.white, f: '#e0a070', m: C.grey, j: colors[0], n: colors[1] === colors[0] ? C.white : colors[1] }, scale);
+export function cup(ctx: Ctx, x: number, y: number, h: number): void {
+  inBox(ctx, x, y, h, () => {
+    ctx.lineWidth = 15; ctx.beginPath(); ctx.ellipse(0, -72, 42, 17, 0, 0, 7); ctx.stroke();
+    ctx.strokeStyle = GOLD_DARK; ctx.lineWidth = 7; ctx.beginPath(); ctx.ellipse(0, -72, 42, 17, 0, 0, 7); ctx.stroke(); // the handles
+    ctx.strokeStyle = INK; ctx.lineWidth = 7;
+    base(ctx, 50, 16);
+    shape(ctx, GOLD_DARK, () => { ctx.moveTo(-16, -16); ctx.lineTo(16, -16); ctx.lineTo(5, -26); ctx.lineTo(5, -42); ctx.lineTo(-5, -42); ctx.lineTo(-5, -26); });
+    shape(ctx, GOLD, () => { ctx.moveTo(-30, -98); ctx.lineTo(30, -98); ctx.bezierCurveTo(30, -62, 18, -42, 0, -42); ctx.bezierCurveTo(-18, -42, -30, -62, -30, -98); });
+    ctx.fillStyle = GOLD_DARK; ctx.beginPath(); ctx.moveTo(12, -95); ctx.lineTo(27, -95); ctx.bezierCurveTo(27, -64, 16, -46, 4, -45); ctx.bezierCurveTo(12, -58, 14, -76, 12, -95); ctx.fill();
+    ctx.fillStyle = SHINE; ctx.fillRect(-21, -90, 6, 24);
+  });
 }
-
-const GOLD = '#ffcc00', WOOD = '#7a3a26';
-export const CUP = ['.gggggggg.', 'ggggggggggg', 'g.gggggggg.g', '..gggggggg..', '...gggggg...', '....gggg....', '.....gg.....', '.....gg.....', '....gggg....', '...bbbbbb...', '...bbbbbb...'];
-export const PLAQUE = ['ssssssss', 'swwwwwws', 'swyyyyws', 'swwwwwws', 'swyyyyws', 'swwwwwws', 'ssssssss'];
-export const MEDAL = ['r...r', '.r.r.', '..r..', '.ggg.', 'ggggg', 'ggggg', '.ggg.'];
-export const BALL = ['...bbbb...', '.bbbbbbbb.', 'bbbwwwwbbb', 'bbbwbwbwbb', 'bbbbbbbbbb', '.bbbbbbbb.', '...bbbb...'];
-export const TROPHY_PAL: Record<string, string> = { g: GOLD, b: WOOD, s: C.grey, w: '#3a3a4a', y: C.yellow, r: C.red };
-export const BALL_PAL: Record<string, string> = { b: '#8a4b2a', w: C.white };
-export const artW = (rows: string[]) => Math.max(...rows.map((r) => r.length));
-
-// Mr. Football: a gold player on a wooden base
-export const STATUE = ['....gg....', '...gggg...', '....gg....', '..gggggg..', '.g.gggg.g.', '...gggg...', '...g..g...', '..gg..gg..', '.bbbbbbbb.', '.bbbbbbbb.'];
-
-// signing day: you without the helmet (hair h, face f, eyes e, mouth m, shirt j) and a college cap (crown c, logo s, brim b)
-const KID = [
-  '...hhhhh...', '..hhhhhhh..', '..hfffffh..', '..fefffef..', '..fffffff..', '..ffmmmff..', '...fffff...', '....fff....',
-  '..jjjjjjj..', '.jjjjjjjjj.', 'jjjjjjjjjjj', 'jjjjjjjjjjj', 'jjjjjjjjjjj', 'jjjjjjjjjjj',
-];
-export function signee(ctx: CanvasRenderingContext2D, x: number, y: number, shirt: string, scale = 1): void {
-  pixelArt(ctx, x, y, KID, { h: '#5a3a22', f: '#e0a070', e: C.ink, m: '#a05030', j: shirt }, scale);
+export function medal(ctx: Ctx, x: number, y: number, h: number, ribbon = '#d3354a'): void {
+  inBox(ctx, x, y, h, () => {
+    shape(ctx, ribbon, () => { ctx.moveTo(-26, -98); ctx.lineTo(-8, -98); ctx.lineTo(8, -52); ctx.lineTo(-8, -46); });
+    shape(ctx, ribbon, () => { ctx.moveTo(26, -98); ctx.lineTo(8, -98); ctx.lineTo(-8, -52); ctx.lineTo(8, -46); });
+    shape(ctx, GOLD, () => ctx.arc(0, -28, 25, 0, 7));
+    ctx.fillStyle = GOLD_DARK; ctx.beginPath();
+    for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + (k * Math.PI) / 5, q = k % 2 ? 6.5 : 15; ctx.lineTo(Math.cos(a) * q, -27 + Math.sin(a) * q); }
+    ctx.fill();
+  });
 }
-const CAP = ['...cccccc.....', '..cccccccc....', '.ccccsscccc...', '.ccccsscccc...', '.cccccccccc...', '.ccccccccccbbb'];
-export const CAP_W = 14, CAP_H = 6;
-export function cap(ctx: CanvasRenderingContext2D, x: number, y: number, colors: [string, string], scale = 1): void {
-  pixelArt(ctx, x, y, CAP, { c: colors[0], s: colors[1], b: colors[0] === '#000000' ? '#222222' : colors[0] }, scale);
+export function plaque(ctx: Ctx, x: number, y: number, h: number): void {
+  inBox(ctx, x, y, h, () => {
+    shape(ctx, WOOD, () => { ctx.moveTo(-36, -92); ctx.lineTo(36, -92); ctx.lineTo(36, -36); ctx.quadraticCurveTo(30, -10, 0, -3); ctx.quadraticCurveTo(-30, -10, -36, -36); });
+    ctx.fillStyle = GOLD; ctx.fillRect(-25, -80, 50, 32);
+    ctx.fillStyle = GOLD_DARK; for (const [i, w] of [34, 24, 30].entries()) ctx.fillRect(-w / 2, -74 + i * 8, w, 3.5);
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.ellipse(0, -30, 14, 8.5, 0, 0, 7); ctx.fill();
+  });
 }
-
-/** A retired jersey in a frame: your number in your school's colours. */
-export function framedJersey(ctx: CanvasRenderingContext2D, x: number, y: number, colors: [string, string], no: number): void {
-  ctx.fillStyle = '#7a3a26'; ctx.fillRect(x, y, 32, 34);
-  ctx.fillStyle = '#2a2236'; ctx.fillRect(x + 2, y + 2, 28, 30);
-  const J = ['..jj....jj..', '.jjjjjjjjjj.', 'jjjjjjjjjjjj', 'jj.jjjjjj.jj', '...jjjjjj...', '...jjjjjj...', '...jjjjjj...'];
-  pixelArt(ctx, x + 4, y + 6, J, { j: colors[0] }, 2);
-  drawText(ctx, String(no), x + 16, y + 13, { align: 'center', color: colors[1] === colors[0] ? C.white : colors[1] });
+/** A game ball lying on its side. */
+export function ball(ctx: Ctx, x: number, y: number, h: number): void {
+  inBox(ctx, x, y, h, () => {
+    shape(ctx, '#a9542f', () => { ctx.moveTo(-84, -50); ctx.bezierCurveTo(-45, -112, 45, -112, 84, -50); ctx.bezierCurveTo(45, 12, -45, 12, -84, -50); });
+    ctx.save(); ctx.clip();
+    ctx.fillStyle = '#7c3a20'; ctx.beginPath(); ctx.ellipse(0, 12, 80, 34, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#f2ede0'; ctx.fillRect(-58, -110, 9, 120); ctx.fillRect(49, -110, 9, 120);
+    ctx.restore();
+    ctx.fillRect(-26, -66, 52, 6); for (let i = -2; i <= 2; i++) ctx.fillRect(i * 11 - 2.5, -73, 5, 20);
+  });
+}
+/** Your jersey in a frame, its number retired. */
+export function framed(ctx: Ctx, x: number, y: number, h: number, colors: [string, string], no: number): void {
+  inBox(ctx, x, y, h, () => {
+    shape(ctx, WOOD, () => ctx.rect(-44, -98, 88, 98));
+    ctx.fillStyle = '#e9e2d0'; ctx.fillRect(-36, -90, 72, 82);
+    ctx.lineWidth = 5;
+    shape(ctx, colors[0], () => { ctx.moveTo(-14, -80); ctx.lineTo(14, -80); ctx.lineTo(32, -66); ctx.lineTo(25, -48); ctx.lineTo(18, -52); ctx.lineTo(18, -16); ctx.lineTo(-18, -16); ctx.lineTo(-18, -52); ctx.lineTo(-25, -48); ctx.lineTo(-32, -66); });
+  });
+  write(ctx, `${no}`, x, y - h * 0.5, { size: h * 0.22, face: 'bold', align: 'center', color: inkOn(colors[0]) });
+}
+let gold: { c: HTMLCanvasElement; hd: number } | null = null;
+/** Mr. Football: a passer cast in gold, on a wooden base. */
+export function statue(ctx: Ctx, x: number, y: number, h: number): void {
+  const k = (h * 0.84 * HD) / 78;
+  if (!gold || gold.hd !== k) {
+    const g = Object.assign(new Px(Math.ceil(110 * k), Math.ceil(112 * k)), { ox: Math.round(50 * k), oy: Math.round(96 * k) });
+    const f = passer('STATUE', kitsFor(['#b9b9b9', '#e4e4e4'], ['#203060', '#ffffff']).home, 0, 'cock', 2.3);
+    drawBody(g, f.look, POSES.cock, k, 2.3, 2.3, 'hold');
+    for (let i = 0; i < g.d.length; i++) { const p = g.d[i]; if (!p) continue; const l = ((p & 255) * 0.5 + ((p >> 8) & 255) * 0.35 + ((p >> 16) & 255) * 0.15) / 255; g.d[i] = l < 0.24 ? 0xff120c0b : l < 0.52 ? 0xff147db8 : l < 0.8 ? 0xff2bbdf4 : 0xff8ae3ff; }
+    const c = document.createElement('canvas'); c.width = g.w; c.height = g.h;
+    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(g.d.buffer as ArrayBuffer), g.w, g.h), 0, 0);
+    gold = { c, hd: k };
+  }
+  inBox(ctx, x, y, h, () => base(ctx, 58, 14));
+  ctx.drawImage(gold.c, x - Math.round(50 * k) / HD, y - h * 0.14 - Math.round(96 * k) / HD, gold.c.width / HD, gold.c.height / HD);
 }

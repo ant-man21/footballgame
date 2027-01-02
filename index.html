@@ -14,7 +14,8 @@
              touch-action: none; user-select: none; -webkit-user-select: none;
              -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
       #screen { position: absolute; overflow: hidden; } /* sized, placed (and turned sideways for a game) in main.ts */
-      canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; }
+      canvas { position: absolute; left: 0; top: 0; }
+      #field { image-rendering: pixelated; image-rendering: crisp-edges; } /* pixel art; the menus and the HUD over it are as sharp as the screen */
       #safe { position: fixed; visibility: hidden; pointer-events: none; /* measures the notch and the home bar */
               padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
     </style>

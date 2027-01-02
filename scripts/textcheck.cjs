@@ -2,34 +2,44 @@
 // into other text, and says where. The smoke test uses `watch` on a few screens; run this after changing a layout:
 //   node scripts/textcheck.cjs [folder for pictures of the bad ones]      (needs the preview server; GAME_URL overrides)
 
-/** In the page: window.__texts() draws the screen once and returns what's wrong with its text. Every run of small rectangles of one colour is a text. */
+/** In the page: window.__texts() draws the screen once and returns what's wrong with its text (off the page, or two texts on top of each other). */
 function watch() {
   window.__texts = () => {
-    const g = window.__game, u = window.__careerUI, v = g.view, ctx = document.getElementById('game').getContext('2d');
-    const P = CanvasRenderingContext2D.prototype, was = { fillRect: P.fillRect, clip: P.clip, save: P.save, restore: P.restore }, runs = [], stack = [];
-    let cur = null, clipped = false;
-    P.clip = function (...a) { clipped = true; return was.clip.apply(this, a); };
-    P.save = function () { stack.push(clipped); return was.save.call(this); };
-    P.restore = function () { clipped = stack.pop() ?? false; return was.restore.call(this); };
-    P.fillRect = function (x, y, w, h) {
-      was.fillRect.call(this, x, y, w, h);
-      if (this !== ctx) return;
-      const s = Math.abs(h - 2 / 3) < 0.03 ? 1 : Math.abs(h - 4 / 3) < 0.03 ? 2 : 0; // a row of a letter, at size 1 or 2
-      if (!s || w > h * 5.1) { if (!s) cur = null; return; }
-      x += this.getTransform().e / 3 - v.before;
-      const same = cur && cur.c === this.fillStyle && cur.s === s && y >= cur.y1 - 7 * h - 0.01 && y + h <= cur.y0 + 7 * h + 0.01 && x > cur.last - 4 * s && x < cur.last + 22 * s;
-      if (!same) runs.push(cur = { c: this.fillStyle, s, x0: x, x1: x, y0: y, y1: y, n: 0, clipped });
-      Object.assign(cur, { x0: Math.min(cur.x0, x), x1: Math.max(cur.x1, x + w), y0: Math.min(cur.y0, y), y1: Math.max(cur.y1, y + h), last: x, n: cur.n + 1 });
-    };
+    const g = window.__game, v = g.view, ctx = document.getElementById('game').getContext('2d'), hd = ctx.canvas.width / (v.before + v.w + v.after);
+    const P = CanvasRenderingContext2D.prototype, names = ['fillText', 'beginPath', 'rect', 'moveTo', 'lineTo', 'clip', 'save', 'restore', 'fillRect'], was = {}, texts = [], stack = [], ALL = [-1e9, -1e9, 1e9, 1e9];
+    for (const n of names) was[n] = P[n];
+    let path = null, clipped = ALL;
+    const at = (x, y) => { const m = ctx.getTransform(); return [(m.a * x + m.c * y + m.e) / hd - v.before, (m.b * x + m.d * y + m.f) / hd - v.top]; };
+    const cut = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+    const grow = (x, y) => { const [X, Y] = at(x, y); path = path ? [Math.min(path[0], X), Math.min(path[1], Y), Math.max(path[2], X), Math.max(path[3], Y)] : [X, Y, X, Y]; };
+    const on = (name, f) => { P[name] = function (...a) { if (this === ctx) f(...a); return was[name].apply(this, a); }; };
+    on('beginPath', () => { path = null; });
+    on('rect', (x, y, w, h) => { grow(x, y); grow(x + w, y + h); });
+    on('moveTo', grow); on('lineTo', grow);
+    on('clip', () => { if (path) clipped = cut(clipped, path); });
+    on('save', () => { stack.push(clipped); });
+    on('restore', () => { clipped = stack.pop() ?? ALL; });
+    // (something solid painted over a text hides it: that's a new page or a panel, not a fault)
+    on('fillRect', (x, y, w, h) => {
+      const m = ctx.getTransform(); if (m.b || !/^#/.test(ctx.fillStyle) || ctx.globalAlpha < 1) return;
+      const [X, Y] = at(x, y), [X2, Y2] = at(x + w, y + h);
+      for (let i = texts.length - 1; i >= 0; i--) { const t = texts[i].box; if (t[0] >= X - 0.5 && t[2] <= X2 + 0.5 && t[1] >= Y - 0.5 && t[3] <= Y2 + 0.5) texts.splice(i, 1); }
+    });
+    on('fillText', (t, x, y) => {
+      const m = ctx.getTransform(), size = parseFloat(ctx.font.match(/([\d.]+)px/)[1]) * (m.d / hd);
+      if (Math.abs(m.b) > 1e-3 || size > 32 || !t.trim()) return; // (the folded paper lies crooked; a poster's faint letters are its ground)
+      const q = ctx.measureText(t), [x0, y0] = at(x - q.actualBoundingBoxLeft, y - q.actualBoundingBoxAscent), [x1, y1] = at(x + q.actualBoundingBoxRight, y + q.actualBoundingBoxDescent);
+      const whole = [Math.min(x0, x1), y0, Math.max(x0, x1), y1], box = cut(whole, clipped);
+      if (box[2] - box[0] > 0.5 && box[3] - box[1] > 0.5) texts.push({ t, whole, box, size });
+    });
+    ctx.setTransform(hd, 0, 0, hd, v.before * hd, v.top * hd); // (what every frame starts with)
     try { g.render(ctx); } finally { Object.assign(P, was); }
-    const news = g.screen === 'career' && u.screen === 'hub' ? u.hubLayout(v).ticker : null; // (it scrolls past the edge)
-    const list = runs.filter((r) => r.n > 6 && !r.clipped && !(news && r.y0 > news.y - 1 && r.y1 < news.y + news.h + 1 && r.x0 < news.x + news.w));
-    const n = (z) => Math.round(z * 10) / 10, at = (r) => `${n(r.x0)}-${n(r.x1)}, ${n(r.y0)}-${n(r.y1)}`, bad = [];
-    for (const r of list) if (r.x0 < 1 || r.x1 > v.w - 1 || r.y0 < 0 || r.y1 > v.h + 1) bad.push(`off the ${v.w}x${v.h} page: ${at(r)}`);
-    list.forEach((a, i) => list.slice(i + 1).forEach((b) => {
-      const x = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), y = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0), d = (a.s * 2) / 3;
-      const shadow = Math.abs(Math.abs(b.x0 - a.x0) - d) < 0.2 && Math.abs(Math.abs(b.y0 - a.y0) - d) < 0.2;
-      if (x > -1 && y > 0.05 && !shadow) bad.push(`into each other: ${at(a)} and ${at(b)}`);
+    const n = (z) => Math.round(z * 10) / 10, say = (r) => `"${r.t}" (${r.box.map(n).join(' ')})`, bad = [], L = v.landscape ? -v.before : 0, R = v.landscape ? v.w + v.after : v.w;
+    for (const r of texts) if (r.whole[0] < L + 1 || r.whole[2] > R - 1 || r.box[1] < (v.landscape ? 0 : -1) || r.box[3] > v.h + 1) bad.push(`off the ${n(v.w)}x${n(v.h)} page: ${say(r)}`);
+    texts.forEach((a, i) => texts.slice(i + 1).forEach((b) => {
+      const x = Math.min(a.box[2], b.box[2]) - Math.max(a.box[0], b.box[0]), y = Math.min(a.box[3], b.box[3]) - Math.max(a.box[1], b.box[1]);
+      const line = Math.abs(a.whole[3] - b.whole[3]) < Math.min(a.size, b.size) * 0.5, big = Math.min(a.size, b.size); // (words of one line may touch, and a tail may reach into the next line's capitals)
+      if (x > (line ? 0.18 * big : 0.3) && y > (line ? 0.45 : Math.max(0.45, 0.26 * big)) && !(a.t === b.t && Math.abs(a.whole[0] - b.whole[0]) < 1.5)) bad.push(`into each other: ${say(a)} and ${say(b)}`); // (the same text twice, a little off: its shadow)
     }));
     return [...new Set(bad)];
   };
@@ -74,39 +84,43 @@ if (require.main === module) (async () => {
     for (const camera of ['close', 'normal', 'wide']) await look(`settings in a game ${camera}`, (c) => { const g = window.__game; if (!g.menu) { g.log.data.rows.push({ n: 1 }); g.pauseOpen = true; const b = g.pauseButtons.settings, P = { x: b.x + 5, y: b.y + 5 }; g.pointerDown(P); g.pointerUp(P); } g.settings.camera = c; g.applySettings(); }, camera);
     await page.evaluate(() => { const g = window.__game; g.settings.camera = 'normal'; g.settings.defense = 'play'; g.applySettings(); });
     await look('start', () => { window.__game.showTitle(); window.__careerUI.open(); });
-    await look('create', () => { const u = window.__careerUI, L = u.startLayout(window.__game.view); u.tap({ x: L.fresh.x + 5, y: L.fresh.y + 5 }, window.__game.view); });
+    await look('create', () => { const u = window.__careerUI; if (u.screen === 'start') u.press('new', window.__game.view); });
     for (const arch of ['gunslinger', 'manager', 'dual']) await look(`create ${arch}`, career, { arch });
     await page.evaluate(() => {
-      window.__weeks = (c, n) => { for (let i = 0; i < n && c.s.phase === 'season'; i++) { const p = c.prepareGame(); if (!p) return; if (p.kind !== 'none') window.__quicksim.simToEnd(p.match, p.units); c.finishGame(p); } };
+      window.__weeks = (c, n) => { for (let i = 0; i < n && c.s.phase === 'season'; i++) { const p = c.prepareGame(); if (!p) return; if (p.kind !== 'none') window.__quicksim.simToEnd(p.match, p.units); c.finishGame(p, p.match ? { ...p.match.stats.you } : undefined); } };
       window.__careerUI.create(); window.__careerUI.toHubForTest();
     });
+    // a page that scrolls is looked at from the top and from the bottom
+    const pages = async (what, set, o) => { await look(what, set, o); if (await page.evaluate((c) => { const u = c ? window.__careerUI.college : window.__careerUI; if (u.scroll.max <= 0) return false; u.scroll.y = u.scroll.max; return true; }, set === college)) await look(`${what}, further down`, () => {}); };
     for (let year = 0; year < 3; year++) {
       for (const week of [1, 4, 9]) {
         const when = `year ${year + 1} week ${week}`;
         await page.evaluate((n) => window.__weeks(window.__careerUI.career, n), { 1: 0, 4: 3, 9: 5 }[week]);
-        await look(`hub ${when}`, () => { const u = window.__careerUI; u.toHubForTest(); u.screen = 'hub'; if (u.career.s.year) u.career.s.role = 'starter'; });
-        for (const screen of ['schedule', 'recruiting', 'gameplan']) await look(`${screen} ${when}`, career, { screen });
-        for (const standingsTab of ['regions', 'top10', 'nation']) await look(`standings ${standingsTab} ${when}`, career, { screen: 'standings', standingsTab });
-        for (const statsTab of ['you', 'team', 'state']) await look(`stats ${statsTab} ${when}`, career, { screen: 'stats', statsTab });
+        await look(`home ${when}`, () => { const u = window.__careerUI; u.toHubForTest(); u.screen = 'hub'; if (u.career.s.year) u.career.s.role = 'starter'; });
+        for (const screen of ['you', 'team', 'recruiting', 'gameplan']) await pages(`${screen} ${when}`, career, { screen });
+        for (let paperTab = 0; paperTab < 5; paperTab++) await pages(`paper ${paperTab} ${when}`, career, { screen: 'paper', paperTab });
         await look(`game day ${when}`, () => { const u = window.__careerUI; u.screen = 'hub'; u.gameDay(); });
+        await pages(`result ${when}`, () => { const u = window.__careerUI, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });
       }
       await page.evaluate(() => window.__weeks(window.__careerUI.career, 20));
-      for (const screen of ['banquet', 'summary', 'schedule', 'stats', 'hub']) await look(`${screen} after year ${year + 1}`, career, { screen });
-      await look(`playoffs after year ${year + 1}`, career, { screen: 'standings', standingsTab: 'playoffs' });
+      for (const screen of ['banquet', 'summary', 'you', 'hub']) await pages(`${screen} after year ${year + 1}`, career, { screen });
+      for (let paperTab = 0; paperTab < 5; paperTab++) await pages(`paper ${paperTab} after year ${year + 1}`, career, { screen: 'paper', paperTab });
       await page.evaluate(() => { window.__careerUI.career.nextSeason(); });
     }
-    await look('signing', career, { screen: 'signing' });
-    await look('trophy case', () => { const u = window.__careerUI; u.career.sign(u.signingRows(window.__game.view)[0].c.id); u.screen = 'done'; });
+    await pages('signing', career, { screen: 'signing' });
+    await pages('trophy case', () => { const u = window.__careerUI, r = u.career.s.recruit; u.career.sign(r.offers[0] ?? window.__recruiting.walkOns(r, u.career.s.state)[0].id); u.screen = 'done'; });
     await look('start again', career, { screen: 'start' });
-    await look('past careers', career, { screen: 'history' });
+    await pages('past careers', () => { window.__careerUI.openHistory(); });
     await page.evaluate(() => { window.__careerUI.goToCollege(true); });
     for (const week of [1, 7, 13, 25]) {
       await page.evaluate((n) => window.__weeks(window.__careerUI.college.career, n), week === 1 ? 0 : week === 25 ? 12 : 6);
-      for (const screen of ['hub', 'schedule', 'stats', 'plan']) await look(`college ${screen} week ${week}`, college, { screen });
-      for (const tab of ['top25', 'conf', 'cfp']) await look(`college ${tab} week ${week}`, college, { screen: 'rankings', tab });
+      for (const screen of ['hub', 'you', 'team', 'plan']) await pages(`college ${screen} week ${week}`, college, { screen });
+      for (let paperTab = 0; paperTab < 6; paperTab++) await pages(`college paper ${paperTab} week ${week}`, college, { screen: 'paper', paperTab });
       await look(`college game day week ${week}`, () => { const u = window.__careerUI.college; u.screen = 'hub'; if (u.career.s.phase === 'season') u.gameDay(); });
+      await pages(`college result week ${week}`, () => { const u = window.__careerUI.college, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });
     }
-    await look('college summary', () => { const u = window.__careerUI.college; u.screen = u.career.s.phase === 'season' ? 'hub' : 'summary'; });
+    await pages('college summary', () => { const u = window.__careerUI.college; window.__weeks(u.career, 20); u.screen = 'summary'; });
+    await pages('the end of college', college, { screen: 'done' });
     await browser.close();
   };
   await Promise.all(Object.entries(PHONES).map(phone));

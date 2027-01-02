@@ -1,41 +1,57 @@
-// The college career screens (phase 1): the hub, game day, the result, your
-// schedule, the rankings (top 25, your conference, the playoff), stats, the
-// game plan, the season summary and the end of college. The games themselves
-// run through Game.playCareerGame, exactly like high school.
-import { C } from '../config';
+// The college career's pages: home, the season (schedule, top 25, your conference, the playoff), you, your team,
+// game day, the result, the season's end and the end of college. The games run through Game.playCareerGame, exactly
+// like high school, and the pages are made of the same parts (book.ts, pages.ts; the paper: press.ts).
 import {
-  CFP_ROUNDS, type CLog, type CPlan, type CGame, type CollegeCareer, LAST_WEEK, confOrder, gameTitle, played, playoffField, saveCollege, winnerOf,
+  CFP_ROUNDS, type CGame, type CLog, type CPlan, type CRound, type CollegeCareer, FCS_ROUNDS, collegePoll, confOrder, played, playoffField, saveCollege, winnerOf,
 } from '../career/college';
-import { FOCUSES, abilityOf, hasAbility, letterGrade, passerRating, qbOvr, RATING_NAMES } from '../career/player';
+import { ARCHETYPES, displayName, jerseyNo, letterGrade, passerRating, qbOvr } from '../career/player';
 import { type TeamStats, newStats } from '../drive';
-import { drawText, textWidth, wrap } from '../font';
 import type { Game } from '../game';
 import type { IntroInfo } from '../intro';
 import { DIFFICULTIES, type Difficulty, cycle, quarterName, stepQuarter } from '../settings';
-import { type Kit, kitsFor, shade } from '../sprites';
-import type { Vec } from '../util';
+import { type Kit, kitsFor } from '../sprites';
+import type { Photo } from '../photo';
 import type { View } from '../view';
-import { BUST_H, BUST_W, qbBust } from './art';
-import { type Rect, accentOn, badge, badgeWidth, band, box, button, hit, inkOn, labelY, meter, EDGE, screenBg, slab, stepper, tab, under } from './kit';
+import { type Rect, rect, screenBg, theme } from './kit';
+import { type Choice, SIDE, bottomButton, drawDuel, drawHome, frame, homeLayout, personTop, teamTop, title } from './pages';
+import { type Block, Book, type Filler, colW, head, menuRow, nice, para, ratingBlocks, rosterBlocks, say, space } from './book';
+import { P, caption, edition, fitHead, headline, spinIn } from './paper';
+import * as press from './press';
+import { dayText, masthead, weekday } from './press';
+import { type Side, type Story, after, before, cap, some } from './stories';
+import { line, surname } from './words';
+import { type Figure, passer } from './portrait';
+import { Backdrop } from './backdrop';
+import { paperName, yds } from '../career/news';
 
-type Screen = 'hub' | 'gameday' | 'result' | 'schedule' | 'rankings' | 'stats' | 'plan' | 'summary' | 'done';
-const r = (x: number, y: number, w: number, h: number): Rect => ({ x, y, w, h });
-const gradeColor = (g: number) => (g >= 74 ? C.green : g >= 59 ? C.yellow : g >= 45 ? C.orange : C.red);
-const passLine = (s: TeamStats) => `${s.cmp}/${s.att} ${s.yards} YDS ${s.tds} TD ${s.int} INT`;
-const rushLine = (s: TeamStats) => ((s.rush ?? 0) ? `RUSH ${s.rush}-${s.ryds ?? 0}${(s.rtd ?? 0) ? ` ${s.rtd} TD` : ''}` : '');
+type Screen = 'hub' | 'paper' | 'you' | 'team' | 'plan' | 'gameday' | 'result' | 'summary' | 'done';
+type Ctx = CanvasRenderingContext2D;
+const NAV = ['Home', 'Paper', 'You', 'Team'] as const, NAV_SCREENS: Screen[] = ['hub', 'paper', 'you', 'team'];
+/** The screens that are newspaper pages. */
+const PRINTED: Screen[] = ['paper', 'result', 'summary', 'done'];
+const PAPER = ['News', 'Schedule', 'Standings', 'Top 25', 'Playoff', 'Stats'] as const;
+const CLASSES: Record<string, string> = { FR: 'Freshman', SO: 'Sophomore', JR: 'Junior', SR: 'Senior' };
+const classText = (c: string) => (c.startsWith('RS ') ? `Redshirt ${CLASSES[c.slice(3)].toLowerCase()}` : CLASSES[c] ?? c);
+const DIFF_NOTE: Record<Difficulty, string> = { rookie: 'Weaker teams', pro: 'The standard career', allpro: 'Better teams' };
+/** A game's name in ordinary writing. */
+const named = (t: string) => nice(t).replace('Cfp', 'Playoff').replace(/ - /g, ', ');
 
-export class CollegeScreens {
+export class CollegeScreens extends Book {
   career: CollegeCareer | null = null;
   screen: Screen = 'hub';
-  tab: 'top25' | 'conf' | 'cfp' = 'top25';
+  paperTab = 0; // NEWS / SCHEDULE / STANDINGS / TOP 25 / PLAYOFF / STATS
   plan: CPlan | null = null;
   lastLog: CLog | null = null;
   battleBefore: number | null = null;
+  private picture: Photo | null = null; // from your last game
+  private printedAt = 0; // when the paper with your last game came out
 
-  constructor(private game: Game, private backToStart: () => void) {}
+  private backdrop: Backdrop;
+  constructor(private game: Game, private backToStart: () => void) { super(); this.backdrop = new Backdrop(game); }
 
   /** Opens a college career (the hub, or the screen for its phase). */
   open(c: CollegeCareer): void {
+    if (c.s.seed !== this.career?.s.seed) this.picture = null;
     this.career = c;
     this.toHub();
   }
@@ -95,440 +111,293 @@ export class CollegeScreens {
     this.lastLog = c.finishGame(this.plan!, stint);
     this.plan = null;
     this.screen = 'result';
+    this.printedAt = performance.now();
+    this.picture = stint || this.lastLog.kind !== 'none' ? this.game.photos.best : null;
+    this.game.photos.load();
     this.game.showCareer(this);
   }
 
-  // ---------- layouts ----------
+  // ---------- pages ----------
 
-  hubLayout(v: View) {
-    const land = v.landscape;
-    if (land) {
-      const lw = v.w / 2 - 9, rx = v.w / 2 + 3, rw = v.w / 2 - 9, half = (rw - 4) / 2;
-      return {
-        banner: 26, card: r(6, 30, lw, 46), you: r(6, 80, lw, 40), news: r(6, 124, lw, 24),
-        schedule: r(rx, 30, half, 16), rankings: r(rx + half + 4, 30, half, 16), stats: r(rx, 50, half, 16), plan: r(rx + half + 4, 50, half, 16),
-        team: r(rx, 70, half, 16), menu: r(rx + half + 4, 70, half, 16),
-        focusL: r(rx + 44, 90, 16, 12), focusR: r(rx + rw - 16, 90, 16, 12), focusX: rx,
-        gameDay: r(rx, 108, rw, 36),
-      };
-    }
-    const w = v.w - 12, x = 6, half = (w - 4) / 2, more = Math.min(v.h - 320, 60) + 22, a = 4 + Math.floor(more / 11), th = 16 + Math.floor(more / 14); // (a taller phone: more room, bigger buttons)
-    const card = 38 + a, you = card + 50 + a, news = you + 42 + a, y0 = news + 26 + a, row = (i: number) => y0 + i * (th + a), py = row(2) + th + a + 1;
-    return {
-      banner: 36, card: r(x, card, w, 50), you: r(x, you, w, 42), news: r(x, news, w, 26),
-      schedule: r(x, row(0), half, th), rankings: r(x + half + 4, row(0), half, th), stats: r(x, row(1), half, th), plan: r(x + half + 4, row(1), half, th),
-      team: r(x, row(2), half, th), menu: r(x + half + 4, row(2), half, th),
-      focusL: r(x + 44, py, 16, 12), focusR: r(x + w - 16, py, 16, 12), focusX: x + 1,
-      gameDay: r(x, py + 14 + a, w, 40),
-    };
-  }
-  bottomButton(v: View): Rect { return r(v.w / 2 - 40, v.h - 20, 80, 16); }
-  rankTabs(v: View) {
-    const y = v.landscape ? 4 : 24, w = 56, x = v.w / 2 - (3 * w + 4) / 2;
-    return { top25: r(x, y, w, 13), conf: r(x + w + 2, y, w, 13), cfp: r(x + 2 * (w + 2), y, w, 13), top: y + 20 };
-  }
-  planLayout(v: View) {
-    const w = Math.min(v.w - 16, 220), x = (v.w - w) / 2, half = (w - 4) / 2, y0 = v.landscape ? 26 : 50;
-    return {
-      defPlay: r(x, y0 + 10, half, 16), defSim: r(x + half + 4, y0 + 10, half, 16),
-      callsCoach: r(x, y0 + 46, half, 16), callsYou: r(x + half + 4, y0 + 46, half, 16),
-      diffL: r(x, y0 + 82, 22, 16), diffR: r(x + half - 22, y0 + 82, 22, 16), qL: r(x + half + 4, y0 + 82, 22, 16), qR: r(x + w - 22, y0 + 82, 22, 16), x, w, y0,
-    };
-  }
-  gamedayLayout(v: View) { return { go: r(v.w / 2 - 60, v.h - (v.landscape ? 44 : 64), 120, 22) }; }
-  doneLayout(v: View) { return { menu: this.bottomButton(v) }; }
+  protected where(): string { return [this.screen, this.paperTab].join(); }
 
-  // ---------- input ----------
-
-  tap(p: Vec, v: View): void {
+  /** Saturdays from the first weekend of September; the title games on the first one of December, then the bowls. */
+  private date(week: number, off = 0): Date { return week <= 14 ? new Date(2026, 8, 5 + 7 * (week - 1) + off) : new Date(2026, 11, [19, 32, 40, 50][Math.min(3, week - 15)] + off); }
+  private day(d: Date): string { return `${weekday(d)}, ${dayText(d)}`; }
+  protected page(ctx: Ctx, v: View): void {
     const c = this.career;
     if (!c) return;
-    const s = c.s;
-    switch (this.screen) {
-      case 'hub': {
-        const L = this.hubLayout(v);
-        if (hit(L.focusL, p)) { s.focus = cycle(FOCUSES, s.focus, -1) as typeof s.focus; saveCollege(s); }
-        if (hit(L.focusR, p)) { s.focus = cycle(FOCUSES, s.focus, 1) as typeof s.focus; saveCollege(s); }
-        if (hit(L.gameDay, p)) this.gameDay();
-        if (hit(L.schedule, p)) this.screen = 'schedule';
-        if (hit(L.rankings, p)) { this.screen = 'rankings'; this.tab = s.field ? 'cfp' : 'top25'; }
-        if (hit(L.stats, p)) this.screen = 'stats';
-        if (hit(L.plan, p)) this.screen = 'plan';
-        if (hit(L.team, p)) this.game.showRosterOf(c.rosterWithYou());
-        if (hit(L.menu, p)) this.backToStart();
-        return;
-      }
-      case 'gameday':
-        if (hit(this.gamedayLayout(v).go, p)) this.play();
-        return;
-      case 'result':
-        if (hit(this.bottomButton(v), p)) this.toHub();
-        return;
-      case 'rankings': {
-        const T = this.rankTabs(v);
-        if (hit(T.top25, p)) this.tab = 'top25';
-        if (hit(T.conf, p)) this.tab = 'conf';
-        if (hit(T.cfp, p)) this.tab = 'cfp';
-        if (hit(this.bottomButton(v), p)) this.screen = 'hub';
-        return;
-      }
-      case 'plan': {
-        const L = this.planLayout(v);
-        if (hit(L.defPlay, p)) s.defense = 'play';
-        if (hit(L.defSim, p)) s.defense = 'sim';
-        if (hit(L.callsCoach, p)) s.calls = 'coach';
-        if (hit(L.callsYou, p)) s.calls = 'you';
-        if (hit(L.diffL, p)) s.difficulty = cycle(DIFFICULTIES, s.difficulty, -1) as Difficulty;
-        if (hit(L.diffR, p)) s.difficulty = cycle(DIFFICULTIES, s.difficulty, 1) as Difficulty;
-        if (hit(L.qL, p)) s.quarter = stepQuarter(s.quarter, -1);
-        if (hit(L.qR, p)) s.quarter = stepQuarter(s.quarter, 1);
-        saveCollege(s);
-        if (hit(this.bottomButton(v), p)) this.screen = 'hub';
-        return;
-      }
-      case 'summary':
-        if (hit(this.bottomButton(v), p)) { c.nextSeason(); this.toHub(); }
-        return;
-      case 'done':
-        if (hit(this.doneLayout(v).menu, p)) this.backToStart();
-        return;
-      default:
-        if (hit(this.bottomButton(v), p)) this.screen = 'hub';
-    }
-  }
-
-  // ---------- drawing ----------
-
-  render(ctx: CanvasRenderingContext2D, v: View): void {
-    screenBg(ctx, v);
-    if (!this.career) return;
+    theme(c.school.colors);
+    if (PRINTED.includes(this.screen)) this.setType();
+    else if (this.screen !== 'hub') screenBg(ctx, v);
     switch (this.screen) {
       case 'hub': this.renderHub(ctx, v); break;
-      case 'gameday': this.renderGameDay(ctx, v); break;
-      case 'result': this.renderResult(ctx, v); break;
-      case 'schedule': this.renderSchedule(ctx, v); break;
-      case 'rankings': this.renderRankings(ctx, v); break;
-      case 'stats': this.renderStats(ctx, v); break;
+      case 'paper': press.sheet(this, ctx, v); this.renderPaper(ctx, v); break;
+      case 'you': this.renderYou(ctx, v); break;
+      case 'team': this.renderTeam(ctx, v); break;
       case 'plan': this.renderPlan(ctx, v); break;
-      case 'summary': this.renderSummary(ctx, v); break;
-      case 'done': this.renderDone(ctx, v); break;
+      case 'gameday': this.renderGameday(ctx, v); break;
+      case 'result': spinIn(ctx, v, (performance.now() - this.printedAt) / 1000, () => { press.sheet(this, ctx, v); this.renderResult(ctx, v); }); break;
+      case 'summary': press.sheet(this, ctx, v); this.renderSummary(ctx, v); break;
+      case 'done': press.sheet(this, ctx, v); this.renderDone(ctx, v); break;
     }
+    if (NAV_SCREENS.includes(this.screen) || this.screen === 'plan') this.nav(ctx, v, NAV, NAV_SCREENS.indexOf(this.screen), (i) => { this.screen = NAV_SCREENS[i]; });
+  }
+  /** The campus paper, today's date, and the second colour it's printed in. */
+  private setType(): void {
+    const c = this.career!, sc = c.school;
+    edition(sc.colors);
+    Object.assign(masthead, { paper: nice(paperName(sc.name, sc.name.length + sc.mascot.length)), day: c.s.phase === 'season' ? this.day(this.date(c.nextGame?.week ?? c.s.week)) : 'January' });
   }
 
-  private title(ctx: CanvasRenderingContext2D, v: View, text: string, color: string = C.yellow): number {
-    drawText(ctx, text, v.w / 2, v.landscape ? 4 : 8, { scale: textWidth(text, 2) <= v.w - 8 ? 2 : 1, color, shadow: C.navy, align: 'center' });
-    return v.landscape ? 20 : 26;
+  // ---------- home ----------
+
+  private passer(pose?: Figure['pose'], yaw?: number): Figure { const c = this.career!; return passer(displayName(c.player), kitsFor(c.school.colors, ['#ffffff', '#222222']).home, jerseyNo(c.player), pose, yaw); }
+  /** "6-1 (4-0)". */
+  private standing(id: string): string { const q = this.career!.record(id); return `${q.text}${q.cw + q.cl ? ` (${q.cw}-${q.cl})` : ''}`; }
+  private side(id: string): Side { const c = this.career!, t = c.team(id); return { town: nice(t.name), mascot: nice(t.mascot), rec: c.record(id).text, rank: c.rank(id) ?? 0 }; }
+  private totals(): TeamStats { return this.career!.s.log.reduce((t, l) => { for (const k of Object.keys(t) as (keyof TeamStats)[]) t[k] += l.line[k] ?? 0; return t; }, newStats()); }
+  /** What a big game is called in a sentence: "the Rose Bowl", "the SEC title game", "the playoff semifinal". */
+  private big(g: CGame): string | null {
+    const fin = g.fcs ? 'the FCS' : 'the playoff';
+    if (g.round) return g.round === 'F' ? 'the national championship' : `${fin} ${{ R1: 'first round', QF: 'quarterfinal', SF: 'semifinal' }[g.round]}`;
+    return g.bowl ? `the ${nice(g.bowl)}` : g.ccg ? `the ${nice(g.ccg)} title game` : null;
   }
-
-  private renderHub(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s, p = c.player, sc = c.school, L = this.hubLayout(v), land = v.landscape;
-    // the banner: school colours, your QB, rank and record
-    const fg = inkOn(sc.colors[0]), acc = accentOn(sc.colors);
-    band(ctx, v, 0, L.banner, sc.colors[0]);
-    band(ctx, v, L.banner, 2, sc.colors[1]);
-    const bs = land ? 1 : 2, bw = BUST_W * bs + 4, bh = BUST_H * bs + 4;
-    box(ctx, r(4, (L.banner - bh) / 2, bw, bh), shade(sc.colors[0], -0.45), sc.colors[1]);
-    qbBust(ctx, 6, (L.banner - bh) / 2 + 2, sc.colors, bs);
-    const tx = 4 + bw + 5, rank = c.rank(sc.id), rec = c.record();
-    const nameScale = textWidth(sc.name, 2) <= v.w - tx - 44 ? 2 : 1;
-    drawText(ctx, sc.name, tx, land ? 4 : 6, { scale: nameScale, color: fg, shadow: under(fg, sc.colors[0]) });
-    drawText(ctx, `${sc.mascot} - ${sc.conference}${land ? ` - ${c.classLabel}${s.walkOn ? ' - WALK-ON' : ''}` : ''}`, tx, land ? 16 : 20, { color: acc });
-    if (!land) drawText(ctx, `${c.classLabel} - YEAR ${s.year + 1}${s.walkOn ? ' - WALK-ON' : ''}`, tx, 28, { color: fg });
-    if (rank) drawText(ctx, `NO.${rank}`, v.w - 5, land ? 4 : 6, { scale: 2, align: 'right', color: acc, shadow: under(acc, sc.colors[0]) });
-    drawText(ctx, `${rec.text} (${rec.cw}-${rec.cl})`, v.w - 5, land ? 16 : 28, { align: 'right', color: fg });
-
-    // the next game
-    const g = c.nextGame, cr = L.card;
-    box(ctx, cr, C.navy, g?.round || g?.ccg || g?.bowl ? C.yellow : EDGE);
-    if (g) {
-      const o = c.team(c.opponentOf(g)), home = g.home === s.schoolId;
-      drawText(ctx, gameTitle(g), cr.x + cr.w / 2, cr.y + 4, { align: 'center', color: C.yellow });
-      const where = g.neutral ? 'VS' : home ? 'VS' : 'AT';
-      const mid = cr.x + cr.w / 2;
-      badge(ctx, mid - badgeWidth(sc.abbr, 2) - 14, cr.y + 14, sc.abbr, sc.colors, 2);
-      drawText(ctx, where, mid, cr.y + 19, { align: 'center', color: C.grey });
-      badge(ctx, mid + 14, cr.y + 14, o.abbr, o.colors, 2);
-      drawText(ctx, `${c.label(o.id)} ${c.record(o.id).text}`, mid, cr.y + cr.h - 10, { align: 'center', color: C.white });
-    } else drawText(ctx, c.s.phase === 'season' ? 'NO GAME' : c.finish(), cr.x + cr.w / 2, cr.y + 18, { align: 'center', color: C.grey });
-
-    // you
-    const Y = L.you;
-    box(ctx, Y, C.navy, EDGE);
-    drawText(ctx, `${p.first} ${p.last}`, Y.x + 4, Y.y + 4);
-    drawText(ctx, String(qbOvr(p)), Y.x + Y.w - 5, Y.y + 3, { scale: 2, align: 'right', color: C.yellow });
-    drawText(ctx, 'OVR', Y.x + Y.w - 24, Y.y + 4, { align: 'right', color: C.grey });
-    const backup = s.role === 'backup';
-    if (backup && s.starter) {
-      drawText(ctx, `BACKUP - BEHIND ${s.starter.name} (${s.starter.ovr})`, Y.x + 4, Y.y + 13, { color: C.grey });
-      drawText(ctx, 'QB BATTLE', Y.x + 4, Y.y + 25, { color: C.grey });
-      meter(ctx, r(Y.x + 42, Y.y + 25, Y.w - 66, 5), s.battle, s.battle >= 75 ? C.green : C.yellow);
-      drawText(ctx, String(s.battle), Y.x + Y.w - 4, Y.y + 25, { align: 'right', color: C.yellow });
-    } else {
-      const ab = abilityOf(p), got = hasAbility(p);
-      drawText(ctx, 'STARTER', Y.x + 4, Y.y + 13, { color: C.green });
-      drawText(ctx, got ? ab.name : `${ab.name} AT ${RATING_NAMES[ab.key]} ${ab.at}`, Y.x + 40, Y.y + 13, { color: got ? C.green : C.darkGrey });
-      drawText(ctx, `ACC ${p.r.acc} ARM ${p.r.arm} DEC ${p.r.dec} SPD ${p.r.spd} ELU ${p.r.elu}`, Y.x + 4, Y.y + 25, { color: C.darkGrey });
-    }
-
-    // the news
-    s.headlines.slice(0, 3).flatMap((h, i) => wrap(h, Math.floor((L.news.w - 2) / 4)).map((t) => ({ t, i }))).slice(0, 3).forEach(({ t, i }, k) => drawText(ctx, t, L.news.x + 2, L.news.y + 2 + k * 8, { color: i ? C.grey : C.white }));
-
-    const tile = (rr: Rect, label: string, color: string = C.white) => button(ctx, rr, label, color);
-    tile(L.schedule, 'SCHEDULE'); tile(L.rankings, s.field ? 'PLAYOFF' : 'RANKINGS'); tile(L.stats, 'STATS'); tile(L.plan, 'GAME PLAN', C.grey);
-    tile(L.team, 'TEAM', C.blue); tile(L.menu, 'MENU', C.darkGrey);
-    drawText(ctx, 'PRACTICE', L.focusX, labelY(L.focusL), { color: C.grey });
-    stepper(ctx, L.focusL, L.focusR, FOCUSES.find((f) => f.id === s.focus)!.name, C.yellow);
-    const gd = L.gameDay;
-    slab(ctx, gd, g ? C.green : '#222c56');
-    drawText(ctx, 'GAME DAY', gd.x + gd.w / 2, gd.y + (gd.h - 3) / 2 - (g ? 10 : 5), { scale: 2, align: 'center', color: g ? C.ink : C.darkGrey });
-    if (g) drawText(ctx, backup ? `WEEK ${g.week} - ON THE BENCH` : `WEEK ${g.week} - ${g.neutral ? 'NEUTRAL SITE' : g.home === s.schoolId ? 'HOME' : 'AWAY'}`, gd.x + gd.w / 2, gd.y + (gd.h - 3) / 2 + 5, { align: 'center', color: '#123a24' });
-  }
-
-  private renderGameDay(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, plan = this.plan!, sc = c.school, o = plan.opp, mid = v.w / 2;
-    let y = this.title(ctx, v, 'GAME DAY');
-    drawText(ctx, plan.title, mid, y, { align: 'center', color: C.yellow }); y += 14;
-    badge(ctx, mid - badgeWidth(sc.abbr, 2) - 16, y, sc.abbr, sc.colors, 2);
-    drawText(ctx, 'VS', mid, y + 5, { align: 'center', color: C.grey });
-    badge(ctx, mid + 16, y, o.abbr, o.colors, 2);
-    y += 22;
-    drawText(ctx, `${c.label(sc.id)} ${c.record().text}`, mid, y, { align: 'center', color: C.white }); y += 9;
-    drawText(ctx, `${c.label(o.id)} ${c.record(o.id).text}`, mid, y, { align: 'center', color: C.grey }); y += 16;
-    drawText(ctx, plan.label, mid, y, { align: 'center', scale: 2, color: C.green }); y += 16;
-    for (const t of wrap(plan.detail, Math.floor((v.w - 10) / 4))) { drawText(ctx, t, mid, y, { align: 'center', color: C.white }); y += 9; }
-    y += 1;
-    const m = plan.match;
-    if (plan.kind === 'scenario') drawText(ctx, `${m.periodText} - ${m.names.you} ${m.score.you}  ${m.names.cpu} ${m.score.cpu}`, mid, y, { align: 'center', color: C.grey });
-    button(ctx, this.gamedayLayout(v).go, 'TAKE THE FIELD', C.green);
-  }
-
-  private renderResult(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, l = this.lastLog!, sc = c.school, o = c.team(l.opp), mid = v.w / 2;
-    const won = l.us > l.them;
-    let y = this.title(ctx, v, won ? 'WIN!' : 'LOSS', won ? C.green : C.red);
-    drawText(ctx, l.title, mid, y, { align: 'center', color: C.yellow }); y += 12;
-    drawText(ctx, `${sc.abbr} ${l.us} - ${o.abbr} ${l.them}${l.ot ? ' (OT)' : ''}`, mid, y, { align: 'center', scale: 2 }); y += 16;
-    if (l.kind === 'none') { drawText(ctx, 'YOU DID NOT GET IN', mid, y, { align: 'center', color: C.grey }); y += 10; }
-    else {
-      drawText(ctx, passLine(l.line), mid, y, { align: 'center' }); y += 9;
-      if (rushLine(l.line)) { drawText(ctx, rushLine(l.line), mid, y, { align: 'center', color: C.grey }); y += 9; }
-      if (l.line.car) { drawText(ctx, `YOUR BACKS: ${l.line.car} CAR ${l.line.cyds} YDS${l.line.ctd ? ` ${l.line.ctd} TD` : ''}`, mid, y, { align: 'center', color: C.grey }); y += 9; }
-      if (l.grade !== null) { drawText(ctx, `GRADE ${letterGrade(l.grade)}`, mid, y, { align: 'center', scale: 2, color: gradeColor(l.grade) }); y += 15; }
-    }
-    if (l.battle !== null && this.battleBefore !== null) {
-      const d = l.battle - this.battleBefore;
-      drawText(ctx, `QB BATTLE ${this.battleBefore} -> ${l.battle} (${d >= 0 ? '+' : ''}${d})`, mid, y, { align: 'center', color: d >= 0 ? C.green : C.orange }); y += 10;
-    }
-    const gains = Object.entries(l.gains).filter(([, n]) => n).map(([k, n]) => `${k.toUpperCase()} +${n}`);
-    if (gains.length) { drawText(ctx, gains.join('  '), mid, y, { align: 'center', color: C.green }); y += 10; }
-    y += 4;
-    for (const n of [...l.news, ...c.s.headlines.filter((h) => !l.news.includes(h))].slice(0, v.landscape ? 5 : 9)) {
-      drawText(ctx, n.slice(0, Math.floor((v.w - 8) / 4)), mid, y, { align: 'center', color: l.news.includes(n) ? C.yellow : C.grey }); y += 9;
-    }
-    button(ctx, this.bottomButton(v), 'CONTINUE', C.green);
-  }
-
-  private renderSchedule(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s;
-    let y = this.title(ctx, v, 'SCHEDULE');
-    const mine = s.games.filter((g) => c.mine(g)).sort((a, b) => a.week - b.week);
-    const w = Math.min(v.w - 8, 260), x = (v.w - w) / 2, rowH = v.landscape ? 9 : 11;
-    for (const g of mine) {
-      const o = c.team(c.opponentOf(g)), home = g.home === s.schoolId, cur = g.week === s.week && !played(g);
-      if (cur) { ctx.fillStyle = C.navy; ctx.fillRect(x - 2, y - 2, w + 4, rowH - 1); }
-      const tag = g.round ? g.round : g.ccg ? 'CCG' : g.bowl ? 'BWL' : `W${g.week}`;
-      drawText(ctx, tag, x, y, { color: g.round || g.ccg || g.bowl ? C.yellow : C.grey });
-      drawText(ctx, g.neutral ? 'VS' : home ? 'VS' : 'AT', x + 18, y, { color: C.grey });
-      drawText(ctx, c.label(o.id).slice(0, Math.floor((w - 90) / 4)), x + 30, y, { color: g.conf ? C.white : C.grey });
-      if (played(g)) {
-        const us = home ? g.hs! : g.as!, them = home ? g.as! : g.hs!;
-        drawText(ctx, `${us > them ? 'W' : 'L'} ${us}-${them}${g.ot ? ' OT' : ''}`, x + w, y, { align: 'right', color: us > them ? C.green : C.red });
-      } else drawText(ctx, c.record(o.id).text, x + w, y, { align: 'right', color: C.darkGrey });
-      y += rowH;
-    }
-    y += 3;
-    if (y < this.bottomButton(v).y - 8) drawText(ctx, 'WHITE = CONFERENCE GAME', v.w / 2, y, { align: 'center', color: C.darkGrey });
-    button(ctx, this.bottomButton(v), 'BACK');
-  }
-
-  private renderRankings(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, T = this.rankTabs(v), land = v.landscape;
-    if (!land) this.title(ctx, v, 'RANKINGS');
-    for (const [t, rect, label] of [['top25', T.top25, 'TOP 25'], ['conf', T.conf, c.conf.length > 8 ? 'CONF' : c.conf], ['cfp', T.cfp, 'PLAYOFF']] as const) {
-      const on = this.tab === t;
-      tab(ctx, rect, label, on);
-    }
-    if (this.tab === 'top25') this.renderTop25(ctx, v, T.top);
-    else if (this.tab === 'conf') this.renderConf(ctx, v, T.top);
-    else this.renderPlayoff(ctx, v, T.top);
-    button(ctx, this.bottomButton(v), 'BACK');
-  }
-
-  private renderTop25(ctx: CanvasRenderingContext2D, v: View, top: number): void {
-    const c = this.career!, s = c.s, land = v.landscape, cols = land ? 2 : 1, per = Math.ceil(25 / cols);
-    const w = land ? Math.min((v.w - 24) / 2, 180) : Math.min(v.w - 12, 176);
-    const div = c.fcs ? 'FCS ' : '';
-    drawText(ctx, s.week <= 1 ? `PRESEASON ${div}TOP 25` : s.phase !== 'season' ? `FINAL ${div}TOP 25` : `${div}TOP 25 BEFORE WEEK ${Math.min(s.week, LAST_WEEK)}`, v.w / 2, top, { align: 'center', color: C.yellow });
-    s.poll.slice(0, 25).forEach((id, i) => {
-      const col = Math.floor(i / per), x = land ? v.w / 2 - w - 6 + col * (w + 12) : (v.w - w) / 2, y = top + 10 + (i % per) * 9;
-      const mine = id === s.schoolId, t = c.team(id);
-      if (mine) { ctx.fillStyle = C.navy; ctx.fillRect(x - 2, y - 2, w + 4, 8); }
-      drawText(ctx, `${i + 1}`, x + 8, y, { align: 'right', color: C.grey });
-      drawText(ctx, t.name.slice(0, Math.floor((w - 64) / 4)), x + 12, y, { color: mine ? C.yellow : t.conference === c.conf ? C.white : C.grey });
-      drawText(ctx, c.record(id).text, x + w - 18, y, { align: 'right', color: C.grey });
-      const was = s.pollPrev ? s.pollPrev.indexOf(id) + 1 : 0, d = was - (i + 1);
-      if (s.pollPrev) {
-        const [txt, cl] = !was || was > 25 ? ['NEW', C.yellow] : d > 0 ? [`+${d}`, C.green] : d < 0 ? [`${d}`, C.orange] : ['-', C.darkGrey];
-        drawText(ctx, txt, x + w, y, { align: 'right', color: cl });
-      }
+  private preview(g: CGame): Story {
+    const c = this.career!, s = c.s, p = c.player, o = c.team(c.opponentOf(g)), l = s.log.at(-1);
+    let streak = 0;
+    for (const q of s.log.slice().reverse()) { const won = q.us > q.them; if (streak && won !== streak > 0) break; streak += won ? 1 : -1; }
+    return before({
+      first: nice(p.first), last: nice(p.last), cls: classText(c.classLabel).toLowerCase(), style: say(ARCHETYPES.find((a) => a.id === p.archetype)!.name).toLowerCase(), seed: s.seed + s.week,
+      backup: s.role === 'backup' ? { starter: surname(s.starter?.name ?? 'A SENIOR'), battle: s.battle } : null,
+      us: this.side(s.schoolId), opp: this.side(o.id), at: g.neutral ? 'neutral' : g.home === s.schoolId ? 'home' : 'away', when: weekday(this.date(g.week)),
+      game: this.big(g), left: g.round ? { R1: 4, QF: 3, SF: 2, F: 1 }[g.round] : 0, title: 'a national title', rival: null,
+      tag: g.conf && !s.log.some((q) => s.games.some((x) => x.week === q.week && x.conf && c.mine(x))) ? `${nice(c.conf)} play starts ${g.home === s.schoolId ? 'with' : 'at'} ${nice(o.name)}` : null,
+      season: this.totals(), games: s.log.filter((x) => x.kind !== 'none').length, streak, was: l ? { opp: nice(c.team(l.opp).name), us: l.us, them: l.them } : null,
+      more: [...(s.headlines.includes('BYE WEEK') ? [`The ${nice(c.school.mascot)} had last week off.`] : []), ...(g.conf ? [`It counts in the ${nice(c.conf)}, where ${nice(c.school.name)} is ${c.record().cw}-${c.record().cl}.`] : [])],
     });
   }
 
-  private renderConf(ctx: CanvasRenderingContext2D, v: View, top: number): void {
-    const c = this.career!, s = c.s, rows = confOrder(c.conf, s.games), rowH = v.landscape ? 8 : 9;
-    // a big conference goes in two columns when the phone is sideways
-    const cols = top + 18 + rows.length * rowH > this.bottomButton(v).y - 2 ? 2 : 1, per = Math.ceil(rows.length / cols);
-    const w = cols > 1 ? Math.min((v.w - 24) / 2, 180) : Math.min(v.w - 12, 200), x0 = (v.w - cols * w - (cols - 1) * 12) / 2;
-    drawText(ctx, `${c.conf} STANDINGS`, v.w / 2, top, { align: 'center', color: C.yellow });
-    for (let k = 0; k < cols; k++) drawText(ctx, 'CONF  ALL', x0 + k * (w + 12) + w, top + 9, { align: 'right', color: C.darkGrey });
-    rows.forEach((st, i) => {
-      const x = x0 + Math.floor(i / per) * (w + 12), y = top + 18 + (i % per) * rowH, mine = st.id === s.schoolId;
-      if (mine) { ctx.fillStyle = C.navy; ctx.fillRect(x - 2, y - 2, w + 4, rowH - 1); }
-      drawText(ctx, `${i + 1} ${c.label(st.id)}`.slice(0, Math.floor((w - 50) / 4)), x, y, { color: mine ? C.yellow : i < 2 ? C.white : C.grey });
-      drawText(ctx, `${st.cw}-${st.cl}`, x + w - 28, y, { align: 'right', color: C.white });
-      drawText(ctx, `${st.w}-${st.l}`, x + w, y, { align: 'right', color: C.grey });
+  /** Home: your school's stadium on game day, you on the sideline, the next game; the paper lies there with what's new. */
+  private renderHub(ctx: Ctx, v: View): void {
+    const c = this.career!, s = c.s, p = c.player, sc = c.school, g = c.nextGame, backup = s.role === 'backup', L = homeLayout(v), rk = c.rank(s.schoolId), kit = kitsFor(sc.colors, ['#ffffff', '#222222']).home, big = g ? this.big(g) : null;
+    ctx.clearRect(-v.before, -v.top, v.w + v.before + v.after, v.h + v.top + v.below);
+    this.backdrop.draw(v, { name: sc.name, mascot: sc.mascot, colors: sc.colors, kit, big: true, light: (['day', 'sunset', 'night'] as const)[(s.seed + (g?.week ?? 0)) % 3], snow: false });
+    const team = (id: string) => { const t = c.team(id), k = c.rank(id); return { name: t.name, note: `${k ? `No. ${k}, ` : ''}${c.record(id).text}`, colors: t.colors, you: id === s.schoolId }; }, rec = c.record();
+    drawHome(ctx, v, {
+      school: sc, record: `${rec.text}${rec.cw + rec.cl ? `, ${rec.cw}-${rec.cl} in the ${nice(c.conf)}` : ''}${rk ? `, No. ${rk}` : ''}`, you: `${p.first} ${p.last}`, ovr: qbOvr(p), what: `${classText(c.classLabel)}${backup ? ', backup' : ''}`, figure: this.passer(backup ? 'hips' : 'hold', 2.75),
+      battle: backup ? { value: s.battle, starter: surname(s.starter?.name ?? 'THE STARTER') } : undefined,
+      next: g ? { over: big ? cap(big.replace(/^the /, '')) : `Week ${g.week}${g.conf ? `: ${nice(c.conf)}` : ''}`, hot: !!big, teams: [team(g.away), team(g.home)], middle: g.neutral ? 'vs' : 'at', line: `${this.day(this.date(g.week))}, ${g.neutral ? 'neutral field' : g.home === s.schoolId ? 'at home' : 'on the road'}` } : null,
+      done: say(c.finish()), play: 'PLAY', practice: null,
     });
+    this.setType();
+    const l = this.leadStory(ctx), N = L.paper;
+    press.folded(ctx, N.x, N.y, N.w, N.h, v.landscape ? -0.07 : -0.09, masthead.paper, l.story.head, l.photo);
+    this.on('paper', rect(N.x - N.w / 2, N.y - N.h / 2, N.w, N.h), () => { this.screen = 'paper'; this.paperTab = 0; });
+    this.on('gear', L.gear, () => { this.screen = 'plan'; });
+    if (g) this.on('play', rect(L.practice.x, L.play.y, L.play.x + L.play.w - L.practice.x, L.play.h), () => this.gameDay());
   }
 
-  private renderPlayoff(ctx: CanvasRenderingContext2D, v: View, top: number): void {
-    const c = this.career!, s = c.s, land = v.landscape;
-    if (c.fcs) { this.renderFcsPlayoff(ctx, v, top); return; }
-    const field = s.field ?? playoffField(s.poll, s.games).slice(0, 12);
-    drawText(ctx, s.field ? 'COLLEGE FOOTBALL PLAYOFF' : 'PROJECTED PLAYOFF FIELD', v.w / 2, top, { align: 'center', color: C.yellow });
-    const w = land ? Math.min((v.w - 24) / 2, 170) : Math.min(v.w - 12, 176);
-    let x = land ? v.w / 2 - w - 6 : (v.w - w) / 2, y = top + 11;
-    field.forEach((id, i) => {
-      const mine = id === s.schoolId;
-      drawText(ctx, `${i + 1} ${c.team(id).name}`.slice(0, Math.floor((w - 30) / 4)), x, y, { color: mine ? C.yellow : i < 4 ? C.white : C.grey });
-      drawText(ctx, c.record(id).text, x + w, y, { align: 'right', color: C.grey });
-      y += 8;
+  private renderPlan(ctx: Ctx, v: View): void {
+    const s = this.career!.s, F = frame(v), top = v.landscape ? F.top : 32;
+    title(ctx, v, 'OPTIONS');
+    const list: Choice[] = [
+      { id: 'calls', name: 'Play calling', value: s.calls === 'you' ? 'You' : 'Coach', hint: s.calls === 'you' ? 'You pick every play' : 'Coach calls, you run it' },
+      { id: 'defense', name: 'Defense', value: s.defense === 'play' ? 'You play' : 'Simulated', hint: s.defense === 'play' ? "You're the middle linebacker" : 'You only play offense' },
+      { id: 'diff', name: 'Difficulty', value: nice(DIFFICULTIES.find((d) => d.id === s.difficulty)!.name), hint: DIFF_NOTE[s.difficulty] },
+      { id: 'quarter', name: 'Quarters', value: nice(quarterName(s.quarter)).toLowerCase(), hint: 'From your next game on' },
+    ];
+    this.choices(ctx, v, list, top, (id, dir) => {
+      if (id === 'calls') s.calls = s.calls === 'you' ? 'coach' : 'you';
+      if (id === 'defense') s.defense = s.defense === 'play' ? 'sim' : 'play';
+      if (id === 'diff') s.difficulty = cycle(DIFFICULTIES, s.difficulty, dir) as Difficulty;
+      if (id === 'quarter') s.quarter = stepQuarter(s.quarter, dir);
+      saveCollege(s);
     });
-    if (!s.field) { drawText(ctx, 'TOP 4 SEEDS GET A BYE. FIVE CONFERENCE', v.w / 2, y + 4, { align: 'center', color: C.darkGrey }); drawText(ctx, 'CHAMPIONS ARE IN.', v.w / 2, y + 12, { align: 'center', color: C.darkGrey }); return; }
-    if (land) { x = v.w / 2 + 6; y = top + 11; } else y += 6;
-    for (const round of CFP_ROUNDS) {
-      const gs = s.games.filter((g) => g.round === round && !g.fcs);
-      if (!gs.length) continue;
-      drawText(ctx, round === 'F' ? 'TITLE' : round, x, y, { color: C.yellow }); y += 8;
-      for (const g of gs) { this.bracketRow(ctx, g, x, y, w); y += 8; }
-      y += 2;
+    const y = top + (v.landscape ? Math.ceil(list.length / 2) * 25 : list.length * 29) + 6, h = v.landscape ? 20 : 25;
+    menuRow(this, ctx, 'quit', rect(SIDE, y, v.w - 2 * SIDE, h), 'Leave', 'Your career is saved', () => this.backToStart());
+  }
+
+  // ---------- the season ----------
+
+  /** The paper: the news, the schedule, your conference, the top 25, the playoff, everybody's numbers. */
+  private renderPaper(ctx: Ctx, v: View): void {
+    const c = this.career!, i = this.paperTab, us = this.side(c.s.schoolId);
+    press.tabs(this, ctx, v, ['', 'Schedule', c.conf === 'INDEPENDENT' ? 'Independents' : nice(c.conf), 'Top 25', 'Playoff', 'Stats'][i], PAPER, i, (k) => { this.paperTab = k; }, i ? `${us.mascot}, ${us.rec}` : `${us.mascot} ${us.rec}${us.rank ? `, No. ${us.rank}` : ''}`, `C${i + 1}`);
+    this.flow(ctx, v, press.body(v), [() => this.newsBlocks(ctx, v), () => this.scheduleBlocks(ctx, v), () => this.confBlocks(ctx, v), () => this.pollBlocks(ctx, v), () => this.playoffBlocks(ctx, v), () => this.statBlocks(ctx, v)][i](), this.seasonPhoto(ctx));
+  }
+  /** What the front page is about: your last game, or the next one before there was any. */
+  private leadStory(ctx: Ctx): press.Lead {
+    const c = this.career!, s = c.s, p = c.player, l = s.log.at(-1), g = c.nextGame, last = nice(p.last), pic = this.picture, backup = s.role === 'backup';
+    const who = (r: Rect, pose: Figure['pose'], seed: number) => press.portrait(ctx, r, this.passer(pose, 2.95), c.school.colors, seed + 40, { x: seed % 2 ? 0.38 : 0.62 });
+    if (l) {
+      const won = l.us > l.them, q = s.games.find((x) => x.week === l.week && c.mine(x)), big = q ? this.big(q) : null;
+      return { over: big ? big.replace(/^the /, '') : `Week ${l.week}`, story: this.report(l), photo: (r) => (pic ? press.gamePhoto(ctx, r, pic) : who(r, won ? (['point', 'flex', 'cheer'] as const)[l.week % 3] : 'sad', l.week)), caption: pic ? press.photoText(pic, last) : l.kind === 'none' ? `${nice(p.first)} ${last} did not play.` : `${nice(p.first)} ${last} after the ${Math.max(l.us, l.them)}-${Math.min(l.us, l.them)} ${won ? 'win' : 'loss'}.` };
     }
+    const story: Story = g ? this.preview(g) : { head: `${nice(c.school.mascot)}: ${say(c.finish()).toLowerCase()}`, deck: `${nice(c.school.name)} finishes ${c.record().text}`, paras: [] };
+    return { over: 'The season starts', story, photo: (r) => who(r, backup ? 'idle' : 'hold', s.year), caption: backup ? `${nice(p.first)} ${last} (${jerseyNo(p)}) waits on the sideline.` : `${nice(p.first)} ${last} (${jerseyNo(p)}), ${classText(c.classLabel).toLowerCase()} quarterback.` };
   }
-
-  /** The FCS playoff: the top 8 (projected until the regular season ends) and the bracket. */
-  private renderFcsPlayoff(ctx: CanvasRenderingContext2D, v: View, top: number): void {
-    const c = this.career!, s = c.s, w = Math.min(v.w - 12, 176), x = (v.w - w) / 2;
-    const games = s.games.filter((g) => g.fcs);
-    drawText(ctx, games.length ? 'FCS PLAYOFF' : 'PROJECTED FCS PLAYOFF (TOP 8)', v.w / 2, top, { align: 'center', color: C.yellow });
-    let y = top + 11;
-    if (!games.length) {
-      s.poll.slice(0, 8).forEach((id, i) => {
-        drawText(ctx, `${i + 1} ${c.team(id).name}`, x, y, { color: id === s.schoolId ? C.yellow : C.white });
-        drawText(ctx, c.record(id).text, x + w, y, { align: 'right', color: C.grey }); y += 9;
+  private newsBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, w = colW(v), g = c.nextGame, next = g && s.log.length ? this.preview(g) : null, news = s.headlines.filter((h) => h !== 'BYE WEEK');
+    return [
+      ...press.lead(ctx, v, this.leadStory(ctx)),
+      ...(news.length ? [space(3), press.head(ctx, 'Around the country'), ...news.map((h) => press.para(ctx, line(h), w))] : []),
+      ...(next ? [space(6), ...press.feature(ctx, v, next.head, next.paras)] : []),
+    ];
+  }
+  private statBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, p = c.player, tot = this.totals();
+    return [
+      press.head(ctx, `${nice(p.first)} ${nice(p.last)}`), ...press.gameBlocks(ctx, v, tot, passerRating(tot).toFixed(1), s.log.map((l) => ({ lead: l.week <= 13 ? `${l.week}` : '', name: nice(c.team(l.opp).name), home: l.home, us: l.us, them: l.them, line: l.kind === 'none' ? null : l.line, grade: l.grade }))),
+      space(8), press.head(ctx, 'His career'), ...this.careerBlocks(ctx, v),
+    ];
+  }
+  /** Who's next, under the schedule; your helmet under the rest. */
+  private seasonPhoto(ctx: Ctx): Filler {
+    const c = this.career!, g = c.nextGame, sc = c.school, n = (id: string) => [...id].reduce((t, q) => t + q.charCodeAt(0), 0);
+    if (this.paperTab === 1 && g) { const o = c.team(c.opponentOf(g)); return { draw: (r) => press.still(ctx, r, o.colors, n(o.id)), text: `${nice(o.name)} (${c.record(o.id).text}) is next, ${g.neutral ? 'on a neutral field' : g.home === c.s.schoolId ? 'at home' : 'on the road'} ${dayText(this.date(g.week))}.` }; }
+    return { draw: (r) => press.still(ctx, r, sc.colors, n(sc.id)), text: `${nice(sc.name)} (${c.record().text}).` };
+  }
+  private scheduleBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, mine = s.games.filter((g) => c.mine(g)).sort((a, b) => a.week - b.week);
+    const line = (g: CGame) => {
+      const o = c.team(c.opponentOf(g)), home = g.home === s.schoolId, done = played(g), us = home ? g.hs! : g.as!, them = home ? g.as! : g.hs!, k = c.rank(o.id), now = g.week === s.week && !done;
+      return press.row(ctx, v, {
+        lead: g.week <= 13 ? `${g.week}` : '', name: `${home || g.neutral ? '' : 'at '}${k ? `No. ${k} ` : ''}${nice(o.name)}`, mine: now, bold: done && us > them,
+        note: g.ccg ? 'title game' : g.round || g.bowl ? cap(this.big(g)!.replace(/^the /, '')) : g.conf ? '' : 'non-conference',
+        cells: [done ? press.score(us, them, g.ot) : { t: `${dayText(this.date(g.week))}   ${c.record(o.id).text}`, w: 46, color: P.soft }],
       });
-      return;
+    };
+    const reg = mine.filter((g) => g.week <= 13), post = mine.filter((g) => g.week > 13), off = Array.from({ length: 13 }, (_, i) => i + 1).filter((w) => !reg.some((g) => g.week === w));
+    return [press.head(ctx, `${nice(c.school.name)}, year ${s.year + 1}`), ...reg.map(line), ...(off.length ? [press.aside(ctx, `Off in week${off.length > 1 ? 's' : ''} ${off.join(', ').replace(/, (\d+)$/, ' and $1')}.`, colW(v))] : []), ...(post.length ? [space(6), press.head(ctx, 'After the season'), ...post.map(line)] : [])];
+  }
+  private pollBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, mine = s.poll.indexOf(s.schoolId) + 1, last = s.games.filter(played).reduce((w, g) => Math.max(w, g.week), 0);
+    return [press.head(ctx, `${c.fcs ? 'FCS' : 'The nation'}, ${last ? (last > 13 ? 'after the season' : `after week ${last}`) : 'before the season'}`, [{ t: 'Record', w: 24 }, { t: '', w: 17 }]), ...s.poll.slice(0, 25).map((id, i) => {
+      const t = c.team(id);
+      return press.row(ctx, v, { lead: `${i + 1}`, name: nice(t.name), note: nice(t.conference), mine: id === s.schoolId, cells: [{ t: c.record(id).text, w: 24 }, s.pollPrev ? press.moveCell(s.pollPrev.indexOf(id) + 1, i + 1, 25) : { t: '', w: 17 }] });
+    }), ...(mine > 25 ? [space(5), press.aside(ctx, `${nice(c.school.name)} is No. ${mine} of ${s.poll.length}.`, colW(v))] : [])];
+  }
+  private confBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, ind = c.conf === 'INDEPENDENT';
+    return [press.head(ctx, ind ? 'Independents' : nice(c.conf), ind ? [{ t: 'All', w: 22 }] : [{ t: 'Conf.', w: 26 }, { t: 'All', w: 22 }]), ...confOrder(c.conf, s.games).map((st, i) => {
+      const t = c.team(st.id), k = c.rank(st.id);
+      return press.row(ctx, v, { lead: `${i + 1}`, name: nice(t.name), note: k ? `No. ${k}` : '', mine: st.id === s.schoolId, quiet: !ind && !c.fcs && i >= 2, cells: [...(ind ? [] : [{ t: `${st.cw}-${st.cl}`, w: 26 }]), { t: `${st.w}-${st.l}`, w: 22 }] });
+    }), ...(ind || c.fcs ? [] : [space(4), press.aside(ctx, 'The top two play for the title.', colW(v))])];
+  }
+  /** One game of a bracket: both teams, one over the other. */
+  private pair(ctx: Ctx, v: View, g: CGame, seeds: string[] = []): Block[] {
+    const c = this.career!, side = (id: string, pts: number | undefined) => {
+      const t = c.team(id), done = played(g), won = done && winnerOf(g) === id, seed = seeds.indexOf(id) + 1;
+      return press.row(ctx, v, { lead: seed ? `${seed}` : c.rank(id) ? `${c.rank(id)}` : '', name: nice(t.name), mine: id === c.s.schoolId, quiet: done && !won, bold: won, cells: [{ t: done ? `${pts}${g.ot && won ? ' OT' : ''}` : c.record(id).text, w: 26 }] });
+    };
+    return [side(g.home, g.hs), side(g.away, g.as), space(5)];
+  }
+  private playoffBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, order = c.fcs ? s.poll : collegePoll(s.teams, s.games, 'FBS');
+    const rounds = (c.fcs ? FCS_ROUNDS : CFP_ROUNDS).filter((rd) => s.games.some((g) => g.round === rd && !!g.fcs === c.fcs)), name = (rd: CRound) => ({ R1: 'First round', QF: 'Quarterfinals', SF: 'Semifinals', F: 'National championship' })[rd];
+    if (!rounds.length) {
+      const field = c.fcs ? order.slice(0, 8) : playoffField(order, s.games);
+      return [press.head(ctx, 'If it started today', [{ t: 'Record', w: 24 }]), ...field.map((id, i) => { const t = c.team(id); return press.row(ctx, v, { lead: `${i + 1}`, name: nice(t.name), note: nice(t.conference), mine: id === s.schoolId, cells: [{ t: c.record(id).text, w: 24 }] }); }),
+        space(4), press.aside(ctx, c.fcs ? 'The top eight of the FCS ranking play for the title.' : 'The five best conference champions and the next seven in the ranking. The top four skip the first round.', colW(v))];
     }
-    for (const round of ['QF', 'SF', 'F'] as const) {
-      const gs = games.filter((g) => g.round === round);
-      if (!gs.length) continue;
-      drawText(ctx, round === 'F' ? 'TITLE' : round, x, y, { color: C.yellow }); y += 9;
-      for (const g of gs) { this.bracketRow(ctx, g, x, y, w); y += 9; }
-      y += 3;
-    }
+    const seeds = c.fcs ? [] : s.field ?? [];
+    return rounds.reverse().flatMap((rd) => [press.head(ctx, name(rd)), ...s.games.filter((g) => g.round === rd && !!g.fcs === c.fcs).flatMap((g) => [...(g.bowl ? [press.aside(ctx, nice(g.bowl), colW(v))] : []), ...this.pair(ctx, v, g, seeds)]), space(4)]);
   }
 
-  private bracketRow(ctx: CanvasRenderingContext2D, g: CGame, x: number, y: number, w: number): void {
-    const c = this.career!, done = played(g), win = done ? winnerOf(g) : null;
-    const col = (id: string) => (id === c.s.schoolId ? C.yellow : !done || win === id ? C.white : C.darkGrey);
-    drawText(ctx, c.team(g.home).abbr, x, y, { color: col(g.home) });
-    drawText(ctx, done ? `${g.hs}-${g.as}` : 'VS', x + w / 2, y, { align: 'center', color: C.grey });
-    drawText(ctx, c.team(g.away).abbr, x + w, y, { align: 'right', color: col(g.away) });
+  // ---------- you and your team ----------
+
+  /** You: how good you are, and what you work on between games. */
+  private renderYou(ctx: Ctx, v: View): void {
+    const c = this.career!, s = c.s, p = c.player, B = personTop(ctx, v, c.school.colors, c.school.abbr, this.passer('cock', 2.8), `${p.first} ${p.last}`, `No. ${jerseyNo(p)}, ${classText(c.classLabel).toLowerCase()}, ${say(ARCHETYPES.find((a) => a.id === p.archetype)!.name).toLowerCase()}`, qbOvr(p));
+    this.flow(ctx, v, B.win, [...ratingBlocks(this, ctx, v, p, s.focus, (f) => { s.focus = f; saveCollege(s); }, B.w), ...(s.awards.length ? [space(6), head(ctx, 'Honors'), ...s.awards.slice().reverse().map((a) => para(ctx, nice(a), B.w))] : [])], null, 1, B.x, B.w);
+  }
+  private careerBlocks(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, w = colW(v);
+    const tot = s.seasons.reduce((t, q) => { for (const k of Object.keys(t) as (keyof TeamStats)[]) t[k] += q.stats[k] ?? 0; return t; }, newStats());
+    return [
+      ...(s.seasons.length ? [{ h: 27, draw: (x: number, y: number, rw: number) => { press.figures(ctx, x, y + 2, rw, [[yds(tot.yards), 'Yards'], [`${tot.tds}`, 'TD'], [`${tot.int}`, 'INT'], [tot.att ? passerRating(tot).toFixed(1) : '\u2013', 'Rating']], 10); } } as Block] : []),
+      press.para(ctx, `${s.elig ? cap(some(s.elig, 'season')) : 'None'} of his four seasons of eligibility used${s.redshirted ? ', with a redshirt year' : ''}.`, w), space(3),
+      ...s.seasons.slice().reverse().flatMap((q): Block[] => [
+        press.head(ctx, `${classText(q.cls)}, ${q.record}`, [{ t: `${say(q.finish)}${q.rank ? `, No. ${q.rank}` : ''}`, w: 90 }]),
+        press.fact(ctx, 'Passing', q.gp ? press.passLine(q.stats) : q.redshirt ? 'Redshirt year' : 'Did not play'), ...(press.runLine(q.stats) ? [press.fact(ctx, 'Running', press.runLine(q.stats))] : []),
+        press.fact(ctx, `${nice(q.role)}, ${some(q.gp, 'game')}`, `${q.avg !== undefined ? `grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall`), space(6),
+      ]),
+      ...(s.awards.length ? [press.head(ctx, 'Honors'), ...s.awards.map((a) => press.para(ctx, nice(a), w)), space(4)] : []),
+      press.head(ctx, 'Before college'), press.para(ctx, `${nice(s.hs.school)} High School, ${s.hs.stars}-star recruit${s.walkOn ? ', walked on here' : ''}.`, w),
+    ];
+  }
+  private renderTeam(ctx: Ctx, v: View): void {
+    const c = this.career!, s = c.s, sc = c.school, t = s.teams[sc.id], rk = c.rank(sc.id), lead = (k: 'off' | 'def') => 1 + Object.values(s.teams).filter((q) => c.team(q.id).division === sc.division && q[k] > t[k]).length;
+    const top = teamTop(ctx, v, sc, `${nice(sc.mascot)}, ${c.record().text}${rk ? `, No. ${rk}` : ''}`, `${v.landscape ? '' : `${nice(sc.conference)}. `}Offense No. ${lead('off')}, defense No. ${lead('def')}`);
+    this.flow(ctx, v, rect(0, top, v.w, frame(v).bottom - top), rosterBlocks(ctx, v, c.rosterWithYou(), displayName(c.player)));
   }
 
-  private renderStats(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s;
-    let y = this.title(ctx, v, 'STATS');
-    const w = Math.min(v.w - 8, 230), x = (v.w - w) / 2;
-    const tot = s.log.reduce((t, l) => { for (const k of Object.keys(t) as (keyof TeamStats)[]) t[k] += l.line[k] ?? 0; return t; }, newStats());
-    drawText(ctx, `${c.classLabel} SEASON - ${c.school.name}`, x, y, { color: C.yellow }); y += 9;
-    const pct = tot.att ? Math.round((100 * tot.cmp) / tot.att) : 0;
-    drawText(ctx, `${passLine(tot)} ${pct}% RTG ${passerRating(tot).toFixed(1)}`, x, y); y += 9;
-    drawText(ctx, rushLine(tot) || 'RUSH NONE YET', x, y, { color: rushLine(tot) ? C.white : C.darkGrey }); y += 12;
-    drawText(ctx, 'GAME LOG', x, y, { color: C.grey }); y += 9;
-    for (const l of s.log.slice(v.landscape ? -6 : -12)) {
-      drawText(ctx, c.team(l.opp).abbr, x, y, { color: C.grey });
-      drawText(ctx, `${l.us > l.them ? 'W' : 'L'} ${l.us}-${l.them}`, x + 19, y, { color: l.us > l.them ? C.green : C.red });
-      drawText(ctx, l.kind === 'none' ? 'DNP' : `${l.line.cmp}/${l.line.att} ${l.line.yards} ${l.line.tds}TD ${l.line.int}I${l.line.rush ? ` R${l.line.ryds ?? 0}` : ''}`, x + 58, y);
-      if (l.grade !== null) drawText(ctx, letterGrade(l.grade), x + w, y, { align: 'right', color: gradeColor(l.grade) });
-      y += 8;
-    }
-    if (!s.log.length) { drawText(ctx, 'NO GAMES YET', x, y, { color: C.darkGrey }); y += 8; }
-    y += 5;
-    drawText(ctx, 'COLLEGE CAREER', x, y, { color: C.grey }); y += 9;
-    for (const sl of s.seasons) {
-      drawText(ctx, `${sl.cls} ${sl.record}`, x, y, { color: C.grey });
-      drawText(ctx, `${sl.stats.cmp}/${sl.stats.att} ${sl.stats.yards} YDS ${sl.stats.tds} TD${sl.redshirt ? ' (RS)' : ''}`, x + 44, y); y += 8;
-    }
-    drawText(ctx, `HIGH SCHOOL: ${s.hs.school} (${s.hs.state}) - ${s.hs.stars} STARS`, x, y + 2, { color: C.darkGrey });
-    button(ctx, this.bottomButton(v), 'BACK');
+  // ---------- game day and the result ----------
+
+  private renderGameday(ctx: Ctx, v: View): void {
+    const c = this.career!, plan = this.plan!, m = plan.match, sc = c.school, o = plan.opp, home = plan.rec.home === c.s.schoolId, started = m.quarter > 1 || m.clock < m.quarterSeconds;
+    const us = { name: sc.name, note: this.standing(sc.id), colors: sc.colors, you: true }, them = { name: o.name, note: this.standing(o.id), colors: o.colors, you: false };
+    const qb = plan.oppRoster.players.find((p) => p.slot === 'QB')!, d = plan.oppRoster.players.filter((p) => ['DL', 'LB', 'CB', 'S', 'NB'].includes(p.pos)).sort((a, b) => b.ovr - a.ovr)[0];
+    const lines = started ? [`${say(plan.detail)}.`, `${nice(m.periodText)}, ${m.offense === 'you' ? 'your' : 'their'} ball, ${m.drive.downText.toLowerCase().replace('&', 'and')}.`]
+      : [`Their quarterback is ${nice(qb.name)} (${qb.ovr}). Watch ${d.pos} ${nice(d.name)} (${d.ovr}) on defense.`];
+    drawDuel(ctx, v, {
+      over: started ? say(plan.label) : named(plan.title), hot: !!(plan.rec.ccg || plan.rec.round || plan.rec.bowl), teams: home ? [them, us] : [us, them], middle: started ? (home ? `${m.score.cpu} - ${m.score.you}` : `${m.score.you} - ${m.score.cpu}`) : plan.rec.neutral ? 'VS' : 'AT',
+      lines, keys: [], foot: plan.endAtHalf ? 'You play to halftime.' : '', button: plan.kind === 'full' ? 'KICKOFF' : 'TAKE THE FIELD',
+    });
+    this.on('go', bottomButton(v), () => this.play());
   }
 
-  private renderPlan(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s, L = this.planLayout(v);
-    this.title(ctx, v, 'GAME PLAN');
-    const pick = (rr: Rect, label: string, on: boolean) => tab(ctx, rr, label, on);
-    drawText(ctx, 'DEFENSE', L.x, L.y0, { color: C.grey });
-    pick(L.defPlay, 'PLAY THE MIKE', s.defense === 'play'); pick(L.defSim, 'SIMULATED', s.defense === 'sim');
-    drawText(ctx, 'PLAYS', L.x, L.y0 + 36, { color: C.grey });
-    pick(L.callsCoach, 'COACH CALLS', s.calls === 'coach'); pick(L.callsYou, 'YOU CALL', s.calls === 'you');
-    drawText(ctx, 'DIFFICULTY', L.x, L.y0 + 72, { color: C.grey });
-    stepper(ctx, L.diffL, L.diffR, DIFFICULTIES.find((d) => d.id === s.difficulty)!.name, s.difficulty === 'allpro' ? C.orange : C.white);
-    drawText(ctx, 'QUARTERS', L.qL.x, L.y0 + 72, { color: C.grey });
-    stepper(ctx, L.qL, L.qR, quarterName(s.quarter));
-    drawText(ctx, 'FROM YOUR NEXT GAME ON', L.x + L.w / 2, L.diffL.y + 21, { align: 'center', color: C.grey });
-    button(ctx, this.bottomButton(v), 'BACK');
+  /** The story of a game you've played. */
+  private report(l: CLog): Story {
+    const c = this.career!, p = c.player, last = nice(p.last), us = this.side(c.s.schoolId), them = this.side(l.opp), sat = l.kind === 'none', g = c.s.games.find((q) => q.week === l.week && c.mine(q)), big = g ? this.big(g) : null, final = g?.round === 'F';
+    return after({ first: nice(p.first), last, us, opp: them, pts: l.us, their: l.them, ot: l.ot, when: `on ${weekday(this.date(l.week))}`, game: big && !final ? big : '', line: sat ? null : l.line, part: l.kind === 'scenario' ? 'off the bench' : '', rival: null, kept: undefined, final, title: 'the national title', target: '', run: '', seed: c.s.seed + l.week });
+  }
+  private renderResult(ctx: Ctx, v: View): void {
+    const c = this.career!, l = this.lastLog!, sc = c.school, won = l.us > l.them, p = c.player, last = nice(p.last), us = this.side(sc.id), them = this.side(l.opp), sat = l.kind === 'none', g = c.s.games.find((q) => q.week === l.week && c.mine(q));
+    const big = g ? this.big(g) : null;
+    const text = this.report(l);
+    const conf = c.s.games.filter((q) => q.week === l.week && played(q) && !c.mine(q) && (c.team(q.home).conference === c.conf || c.team(q.away).conference === c.conf || (l.week > 13 && !q.fcs === !c.fcs)));
+    press.morningPage(this, ctx, v, {
+      left: this.day(this.date(l.week, 1)), right: big ? cap(big.replace(/^the /, '')) : `Week ${l.week}`, story: text, us: { name: us.town, pts: l.us }, them: { name: them.town, pts: l.them }, ot: l.ot,
+      photo: (r) => this.picture ? press.gamePhoto(ctx, r, this.picture) : press.portrait(ctx, r, this.passer(won ? (['point', 'flex', 'cheer'] as const)[l.week % 3] : 'sad', 2.95), sc.colors, l.week + 40, { x: l.week % 2 ? 0.38 : 0.62, big: won ? 1.5 : 1.6 }),
+      under: this.picture ? press.photoText(this.picture, last) : sat ? `${nice(p.first)} ${last} did not play.` : `${nice(p.first)} ${last} after the ${Math.max(l.us, l.them)}-${Math.min(l.us, l.them)} ${won ? 'win' : 'loss'}.`,
+      report: sat ? null : { label: say(l.label || 'The quarterback'), grade: l.grade, line: l.line, keys: [] }, battle: l.battle !== null && this.battleBefore !== null ? [this.battleBefore, l.battle] : null, gains: l.gains, potg: null,
+      about: `About ${last}`, news: l.news.map(press.item), elsewhere: { name: 'Around the country', items: c.s.headlines.filter((q) => !l.news.includes(q) && q !== 'BYE WEEK').map(line) },
+      scores: { name: l.week > 13 ? 'Other scores' : `${nice(c.conf)} scores`, list: conf.map((q) => { const win = winnerOf(q); return { win: nice(c.team(win).name), lose: nice(c.team(win === q.home ? q.away : q.home).name), a: Math.max(q.hs!, q.as!), b: Math.min(q.hs!, q.as!), ot: !!q.ot }; }) },
+    }, () => this.toHub());
   }
 
-  private renderSummary(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s, sl = s.seasons[s.seasons.length - 1], mid = v.w / 2;
-    if (!sl) return;
-    let y = this.title(ctx, v, 'SEASON OVER');
-    drawText(ctx, `${sl.cls} YEAR AT ${sl.school}`, mid, y, { align: 'center', color: C.grey }); y += 12;
-    drawText(ctx, `${sl.record}${sl.rank ? ` - FINAL NO.${sl.rank}` : ''}`, mid, y, { align: 'center', scale: 2 }); y += 16;
-    drawText(ctx, sl.finish, mid, y, { align: 'center', color: C.yellow }); y += 14;
-    drawText(ctx, `${sl.role} - ${sl.gp} GAMES, ${sl.gs} STARTS${sl.avg !== undefined ? ` - ${letterGrade(sl.avg)}` : ''}`, mid, y, { align: 'center', color: C.grey }); y += 9;
-    drawText(ctx, passLine(sl.stats), mid, y, { align: 'center' }); y += 9;
-    if (rushLine(sl.stats)) { drawText(ctx, rushLine(sl.stats), mid, y, { align: 'center', color: C.grey }); y += 9; }
-    y += 6;
-    for (const a of sl.awards) { drawText(ctx, a, mid, y, { align: 'center', color: a.startsWith('HEISMAN') || a.startsWith('NATIONAL') ? C.yellow : C.green }); y += 9; }
-    if (sl.redshirt) { drawText(ctx, 'REDSHIRT: THE YEAR DOES NOT COUNT', mid, y, { align: 'center', color: C.blue }); y += 9; }
-    const last = s.elig >= 4 || s.year >= 4;
-    drawText(ctx, last ? 'YOUR COLLEGE CAREER IS OVER' : `NEXT: ${c.classLabel} SEASON (OVR ${qbOvr(c.player)})`, mid, y + 6, { align: 'center', color: C.grey });
-    button(ctx, this.bottomButton(v), last ? 'FINISH' : 'NEXT SEASON', C.green);
+  // ---------- the end ----------
+
+  /** A page with one big story: the headline, his picture, what it came to; returns where the lists start. */
+  private cover(ctx: Ctx, v: View, text: string, under: string): { top: number; photo: Block } {
+    press.folio(ctx, v, 'C1');
+    const land = v.landscape, top = headline(ctx, fitHead(text, v.w - 2 * SIDE, land ? 13 : 20, land ? 1 : 2), SIDE, 16) + 7;
+    return { top, photo: { h: 92, draw: (x, y, rw) => { press.portrait(ctx, rect(x, y, rw, 80) as Rect, this.passer('idle', 2.9), this.career!.school.colors, 90 + this.career!.s.year, {}); caption(ctx, under, x, y + 83.2, rw); } } };
+  }
+  /** The season in review. */
+  private renderSummary(ctx: Ctx, v: View): void {
+    const c = this.career!, s = c.s, q = s.seasons[s.seasons.length - 1], sc = c.school, B = bottomButton(v), last = s.elig >= 4 || s.year >= 4, w = colW(v), name = nice(c.player.last), mascot = nice(sc.mascot);
+    const fin = say(q.finish), text = /NATIONAL CHAMPION/.test(q.finish) ? `${mascot} are national champions` : /^LOST IN THE /.test(q.finish) ? `${mascot} go ${q.record}, fall in ${fin.replace(/^Lost in /, '')}` : /^WON THE /.test(q.finish) ? `${mascot} go ${q.record} and win ${fin.replace(/^Won /, '')}` : `${mascot} finish ${q.record}`;
+    const { top, photo } = this.cover(ctx, v, text, `${nice(c.player.first)} ${name}, ${classText(q.cls).toLowerCase()}, ${q.gp ? some(q.gp, 'game') : 'did not play'}.`);
+    const champ = s.games.find((g) => g.round === 'F' && !g.fcs && played(g)), blocks: Block[] = [photo,
+      ...(q.gp ? [press.head(ctx, `${name}'s season`, [{ t: q.avg !== undefined ? `Grade ${letterGrade(q.avg)}` : '', w: 40 }]), { h: 27, draw: (x: number, y: number, rw: number) => { press.figures(ctx, x, y + 2, rw, [[yds(q.stats.yards), 'Yards'], [`${q.stats.tds}`, 'TD'], [`${q.stats.int}`, 'INT'], [q.stats.att ? passerRating(q.stats).toFixed(0) : '\u2013', 'Rating']], 10); } } as Block] : [press.para(ctx, `${name} did not play this season.`, w)]),
+      ...(press.runLine(q.stats) ? [press.fact(ctx, 'Running', press.runLine(q.stats))] : []),
+      press.fact(ctx, 'How it ended', fin), ...(q.rank ? [press.fact(ctx, 'Final ranking', `No. ${q.rank}`)] : []),
+      ...(q.redshirt ? [press.para(ctx, `This was ${name}'s redshirt year: he keeps the season of eligibility.`, w)] : []),
+      ...(q.awards.length ? [space(4), press.head(ctx, 'Honors'), ...q.awards.map((a) => press.para(ctx, nice(a), w))] : []),
+      ...(champ && winnerOf(champ) !== s.schoolId ? [space(4), press.para(ctx, `${nice(c.team(winnerOf(champ)).name)} won the national title.`, w)] : []),
+      space(5), press.head(ctx, 'Game by game'), ...s.games.filter((g) => c.mine(g) && played(g)).sort((a, b) => a.week - b.week).map((g) => { const home = g.home === s.schoolId, us = home ? g.hs! : g.as!, them = home ? g.as! : g.hs!, big = this.big(g); return press.row(ctx, v, { lead: '', name: `${home || g.neutral ? '' : 'at '}${nice(c.team(c.opponentOf(g)).name)}`, note: big ? cap(big.replace(/^the /, '')) : '', bold: us > them, cells: [press.score(us, them, g.ot)] }); }),
+    ];
+    this.flow(ctx, v, rect(0, top, v.w, B.y - 4 - top), blocks);
+    press.go(this, ctx, 'next', B, last ? 'The end of college' : 'Next season', () => { c.nextSeason(); this.picture = null; this.toHub(); });
   }
 
-  private renderDone(ctx: CanvasRenderingContext2D, v: View): void {
-    const c = this.career!, s = c.s, p = c.player, mid = v.w / 2;
-    let y = this.title(ctx, v, 'COLLEGE CAREER');
-    drawText(ctx, `${p.first} ${p.last} - ${c.school.name}`, mid, y, { align: 'center', color: C.grey }); y += 12;
-    const tot = s.seasons.reduce((t, sl) => { for (const k of Object.keys(t) as (keyof TeamStats)[]) t[k] += sl.stats[k] ?? 0; return t; }, newStats());
-    drawText(ctx, `${tot.yards} YDS ${tot.tds} TD ${tot.int} INT`, mid, y, { align: 'center', scale: 1 }); y += 9;
-    if (tot.rush) { drawText(ctx, `RUSH ${tot.rush}-${tot.ryds} ${tot.rtd} TD`, mid, y, { align: 'center', color: C.grey }); y += 9; }
-    y += 4;
-    for (const sl of s.seasons) { drawText(ctx, `${sl.cls} ${sl.record} - ${sl.finish}`.slice(0, Math.floor((v.w - 8) / 4)), mid, y, { align: 'center', color: C.white }); y += 8; }
-    y += 6;
-    for (const a of s.awards.slice(0, v.landscape ? 4 : 10)) { drawText(ctx, a, mid, y, { align: 'center', color: C.green }); y += 8; }
-    drawText(ctx, 'NEXT: THE NFL DRAFT (COMING SOON)', mid, y + 6, { align: 'center', color: C.yellow });
-    button(ctx, this.doneLayout(v).menu, 'MENU', C.grey);
+  private renderDone(ctx: Ctx, v: View): void {
+    const c = this.career!, s = c.s, p = c.player, B = bottomButton(v), wins = s.seasons.reduce((t, q) => t + +q.record.split('-')[0], 0), last = nice(p.last);
+    const { top, photo } = this.cover(ctx, v, `${last} says goodbye to ${nice(c.school.name)}`, `${nice(p.first)} ${last}: ${some(s.seasons.length, 'year')}, ${wins} wins.`);
+    this.flow(ctx, v, rect(0, top, v.w, B.y - 4 - top), [photo, press.para(ctx, 'College is over. The draft is not built yet, so his story stops here for now.', colW(v)), space(3), ...this.careerBlocks(ctx, v)]);
+    press.go(this, ctx, 'menu', B, 'Main menu', () => this.backToStart());
   }
 }
-

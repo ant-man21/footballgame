@@ -52,19 +52,19 @@ export function headlines(teams: Team[], games: GameRec[], week: number, prevPol
     const hi = Math.max(g.hs!, g.as!), lo = Math.min(g.hs!, g.as!), margin = hi - lo, score = `${hi}-${lo}`;
     const rw = pollRank(prevPoll, w), rl = pollRank(prevPoll, l);
     const box = w === g.home ? g.box?.home : g.box?.away;
-    if (g.round === 'F') { out.push({ p: 9, text: `${name(w)} WIN THE STATE TITLE, ${score}` }); continue; }
-    if (g.round) out.push({ p: 4, text: `${name(w)} ADVANCE TO ${roundName[g.round]}` });
-    if (rl && (!rw || rw > rl + 3)) out.push({ p: 6, text: `UPSET: ${name(w)} STUN NO.${rl} ${name(l)}, ${score}` });
-    if (g.ot) out.push({ p: 3, text: `${name(w)} OUTLAST ${name(l)} IN OT, ${score}` });
-    if (rw && margin >= 28) out.push({ p: 2, text: `NO.${rw} ${name(w)} ROLL PAST ${name(l)}, ${score}` });
-    if (lo === 0) out.push({ p: 2, text: `${name(w)} BLANK ${name(l)}, ${score}` });
+    if (g.round === 'F') { out.push({ p: 9, text: `${name(w)} WINS THE STATE TITLE, ${score}` }); continue; }
+    if (g.round) out.push({ p: 4, text: `${name(w)} ADVANCES TO ${roundName[g.round]}` });
+    if (rl && (!rw || rw > rl + 3)) out.push({ p: 6, text: `UPSET: ${name(w)} STUNS NO.${rl} ${name(l)}, ${score}` });
+    if (g.ot) out.push({ p: 3, text: `${name(w)} OUTLASTS ${name(l)} IN OT, ${score}` });
+    if (rw && margin >= 28) out.push({ p: 2, text: `NO.${rw} ${name(w)} ROLLS PAST ${name(l)}, ${score}` });
+    if (lo === 0) out.push({ p: 2, text: `${name(w)} BLANKS ${name(l)}, ${score}` });
     if (box && (box.tds >= 6 || box.yards >= 450)) {
-      const t = [`${name(w)} QB THROWS FOR ${box.yards} IN A ${margin >= 14 ? 'ROUT' : 'WIN'}`, `${name(w)} AIR IT OUT: ${box.tds} TD PASSES`,
+      const t = [`${name(w)} QB THROWS FOR ${box.yards} IN A ${margin >= 14 ? 'ROUT' : 'WIN'}`, `${name(w)} AIRS IT OUT: ${box.tds} TD PASSES`,
         `${box.yards} YARDS: ${name(w)} QB LIGHTS UP ${name(l)}`][(g.week + w) % 3];
       out.push({ p: 2.5, text: t, big: true } as { p: number; text: string });
     }
     const streak = streakOf(games, w, week);
-    if (streak >= 6 && !g.round) out.push({ p: 1, text: `${name(w)} WIN ${streak} STRAIGHT` });
+    if (streak >= 6 && !g.round) out.push({ p: 1, text: `${name(w)} WINS ${streak} STRAIGHT` });
   }
   const big = out.filter((h) => (h as { big?: boolean }).big).sort(() => Math.random() - 0.5).slice(1); // one big passing day a week
   return out.filter((h) => !big.includes(h)).sort((a, b) => b.p - a.p || Math.random() - 0.5).slice(0, 4).map((h) => h.text);
@@ -116,7 +116,7 @@ const KEYS: Record<string, { text: string; ok: (l: TeamStats) => boolean }> = {
   ball: { text: 'PROTECT THE BALL: NO PICKS', ok: (l) => l.int === 0 },
   clean: { text: 'STAY CLEAN: 1 SACK OR LESS', ok: (l) => l.sacks <= 1 },
   eff: { text: 'BE EFFICIENT: 65% COMPLETIONS', ok: (l) => l.att > 0 && l.cmp / l.att >= 0.65 },
-  deep: { text: 'ATTACK DOWNFIELD: 8 YDS A THROW', ok: (l) => l.att > 0 && l.yards / l.att >= 8 },
+  deep: { text: 'ATTACK DOWNFIELD: 8 YARDS A THROW', ok: (l) => l.att > 0 && l.yards / l.att >= 8 },
   finish: { text: 'FINISH DRIVES: 3 TOUCHDOWNS', ok: (l) => l.tds + (l.rtd ?? 0) + (l.ctd ?? 0) >= 3 },
 };
 export function keysFor(opp: Team, week: number): Key[] {

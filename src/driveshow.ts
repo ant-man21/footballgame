@@ -1,13 +1,13 @@
 // OFFENSE ONLY: the other team's drive is simulated, and this shows it like the highlights on TV: a few of its
 // plays from beside the field, a bar with how far they got, and captions. A tap goes to the next play, SKIP to the result.
 import { C, LOS_Y, YD } from './config';
-import { drawText, textWidth } from './font';
+import { widthOf, write } from './type';
 import { Acting, Clip, type Teams, pickPlays } from './highlights';
 import type { PlayLine } from './career/quicksim';
 import { jerseyOf } from './ratings';
 import type { Sim } from './sim';
-import { type Rect, hit, inkOn } from './ui/kit';
-import { BLUE, INK, PLATE, lowerThird, smallButton, wipe } from './ui/tv';
+import { type Rect, fill, hit, inkOn, rect } from './ui/kit';
+import { INK, PLATE, lowerThird, smallButton, wipe } from './ui/tv';
 import { type Vec, clamp, lerp } from './util';
 import type { View } from './view';
 
@@ -108,37 +108,37 @@ export class DriveShow {
     // the plays still to come are looked for a little every frame, so nothing stutters
     this.clips.find((c, i) => i > this.at && !c.ready)?.work(this.part === 'play' && this.snapped ? 2.5 : 6);
     this.score(ctx, v);
-    smallButton(ctx, this.skipButton(v), 'SKIP');
+    smallButton(ctx, this.skipButton(v), 'Skip');
     if (this.part === 'card') this.card(ctx, v);
     if (this.part === 'between' || (this.part === 'play' && this.t < 0.28)) this.wipe(ctx, v);
     this.bar(ctx, v);
     const a = this.acting;
     if (this.part === 'play' && a?.done) this.caption(ctx, v, a);
-    else if (this.part === 'play' && this.at === 0 && !this.snapped && Math.floor(clock * 2.5) % 2 === 0) drawText(ctx, 'TAP: NEXT PLAY', v.w / 2, v.h - Math.min(v.bottom, 8) - 12, { align: 'center', color: C.white, shadow: '#000' });
+    else if (this.part === 'play' && this.at === 0 && !this.snapped && Math.floor(clock * 2.5) % 2 === 0) write(ctx, 'Tap for the next play', v.w / 2, v.h - Math.min(v.bottom, 8) - 12, { align: 'center', face: 'bold', outline: 'rgba(11,12,18,0.85)' });
   }
 
   private score(ctx: CanvasRenderingContext2D, v: View): void {
     const l = this.line, { them, you } = this.info, x0 = v.left + 4, a = this.acting, extra = a?.done && l.td && this.part === 'play' ? 6 : 0;
-    const down = ['', '1ST', '2ND', '3RD', '4TH'][l.down] + ` & ${l.ballOn + l.toGo >= 100 ? 'GOAL' : l.toGo}`, spot = l.ballOn === 50 ? 'MIDFIELD' : l.ballOn < 50 ? `${them.abbr} ${l.ballOn}` : `${you.abbr} ${100 - l.ballOn}`;
-    const when = l.ot ? 'OT' : `Q${l.quarter} ${Math.floor(l.clock / 60)}:${String(Math.floor(l.clock % 60)).padStart(2, '0')}`;
+    const down = ['', '1st', '2nd', '3rd', '4th'][l.down] + ` & ${l.ballOn + l.toGo >= 100 ? 'goal' : l.toGo}`, spot = l.ballOn === 50 ? 'Midfield' : l.ballOn < 50 ? `${them.abbr} ${l.ballOn}` : `${you.abbr} ${100 - l.ballOn}`;
+    const when = l.ot ? 'OT' : `Q${l.quarter} ${Math.floor(l.clock / 60)}:${String(Math.floor(l.clock % 60)).padStart(2, '0')}`, B = { face: 'bold' as const }, S = { face: 'show' as const, size: 6 }, y = 4, h = 12;
     let x = x0;
-    const cell = (text: string, bg: string, ink: string, pad = 4) => { const w = textWidth(text) + pad * 2; ctx.fillStyle = bg; ctx.fillRect(x, 4, w, 13); drawText(ctx, text, x + pad, 8, { color: ink }); x += w; };
-    const total = [you.abbr, `${l.score.you}`, them.abbr, `${l.score.cpu + extra}`, when, `${down}  ${spot}`].reduce((s, t) => s + textWidth(t) + 8, 0);
-    this.right = x0 + total;
-    ctx.fillStyle = INK; ctx.fillRect(x0 - 1, 3, total + 2, 15);
-    cell(you.abbr, you.color, inkOn(you.color)); cell(`${l.score.you}`, PLATE, C.white);
-    cell(them.abbr, them.color, inkOn(them.color)); cell(`${l.score.cpu + extra}`, PLATE, C.white);
-    cell(when, BLUE, C.white);
-    cell(`${down}  ${spot}`, PLATE, C.yellow);
+    for (const [t, pts] of [[you, l.score.you], [them, l.score.cpu + extra]] as const) {
+      const ink = inkOn(t.color), w = widthOf(t.abbr, B) + widthOf(`${pts}`, S) + 15;
+      fill(ctx, rect(x, y, w, h), t.color); write(ctx, t.abbr, x + 4, y + 3.5, { ...B, color: ink }); write(ctx, `${pts}`, x + w - 4, y + 3, { ...S, align: 'right', color: ink });
+      x += w;
+    }
+    const tw = widthOf(when, B) + 9, w = widthOf(down, B) + widthOf(spot) + 13;
+    fill(ctx, rect(x, y, tw, h), '#f7f2e6'); write(ctx, when, x + tw / 2, y + 3.5, { ...B, color: C.ink, align: 'center' }); x += tw;
+    fill(ctx, rect(x, y, w, h), PLATE); write(ctx, down, x + 4, y + 3.5, { ...B, color: C.yellow }); write(ctx, spot, x + w - 4, y + 3.5, { align: 'right' });
+    this.right = x + w;
   }
 
   private card(ctx: CanvasRenderingContext2D, v: View): void {
-    const { them, log } = this.info, w = Math.max(150, textWidth(them.name, 2) + 40), slide = 1 - Math.pow(1 - clamp(this.t / 0.3, 0, 1), 3), x = Math.round(lerp(-w, v.w / 2 - w / 2, slide)), y = 62, l = log[0];
-    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, 40);
-    ctx.fillStyle = them.color; ctx.fillRect(x, y, w, 21);
-    ctx.fillStyle = PLATE; ctx.fillRect(x, y + 21, w, 17);
-    drawText(ctx, them.name, x + w / 2, y + 6, { scale: 2, align: 'center', color: inkOn(them.color) });
-    drawText(ctx, `BALL ON ${l.ballOn === 50 ? 'THE 50' : l.ballOn < 50 ? `THEIR ${l.ballOn}` : `YOUR ${100 - l.ballOn}`}`, x + w / 2, y + 27, { align: 'center', color: C.white });
+    const { them, log } = this.info, N = { size: 11, face: 'show' as const }, w = Math.max(150, widthOf(them.name, N) + 40), slide = 1 - Math.pow(1 - clamp(this.t / 0.3, 0, 1), 3), x = Math.round(lerp(-w, v.w / 2 - w / 2, slide)), y = 62, l = log[0];
+    fill(ctx, rect(x, y, w, 23), them.color);
+    fill(ctx, rect(x, y + 23, w, 15), PLATE);
+    write(ctx, them.name, x + w / 2, y + 6, { ...N, align: 'center', color: inkOn(them.color) });
+    write(ctx, l.ballOn === 50 ? 'Ball at midfield' : `Ball on ${l.ballOn < 50 ? `their ${l.ballOn}` : `your ${100 - l.ballOn}`}`, x + w / 2, y + 28, { align: 'center' });
   }
 
   /** From one play to the next: slanted bands in their colours. */
@@ -150,7 +150,7 @@ export class DriveShow {
     for (let i = -2; i < v.w / 44 + 2; i++) { const x = i * 44 + ((this.t * 26) % 44); ctx.beginPath(); ctx.moveTo(x + 60, 0); ctx.lineTo(x + 82, 0); ctx.lineTo(x + 22, v.h); ctx.lineTo(x, v.h); ctx.fill(); }
     ctx.fillStyle = them.color; ctx.fillRect(0, 60, v.w, 2); ctx.fillRect(0, 134, v.w, 2);
     const n = this.plays.indexOf(this.clips[this.at + 1].line) - this.from;
-    drawText(ctx, n > 0 ? `${n} MORE PLAY${n > 1 ? 'S' : ''}` : 'NEXT PLAY', v.w / 2, 72, { scale: 2, align: 'center', color: C.white });
+    write(ctx, n > 0 ? `${n} more play${n > 1 ? 's' : ''}` : 'Next play', v.w / 2, 72, { size: 9, face: 'bold', align: 'center' });
   }
 
   /** The drive so far on a little field: over the crowd during a play, big between plays. */
@@ -159,9 +159,8 @@ export class DriveShow {
     const w = big ? Math.min(280, v.w - v.left - v.right - 40) : Math.min(170, room), x = Math.round(big ? v.w / 2 - w / 2 : left + (room - w) / 2), y = big ? 92 : 5, h = big ? 22 : 9, z = big ? 22 : 9, f = w - z * 2;
     const X = (yard: number) => x + w - z - (yard / 100) * f; // they go to the left
     const full = Math.floor(this.seen), part = this.seen - full, start = this.spots[0], now = lerp(this.spots[full] ?? start, this.spots[full + 1] ?? this.spots[full] ?? start, part);
-    const n = Math.min(this.plays.length, Math.round(this.seen)), yds = Math.round((this.spots[Math.min(n, this.spots.length - 1)] ?? start) - start), sofar = `${n} PLAY${n === 1 ? '' : 'S'}, ${yds} YD${Math.abs(yds) === 1 ? '' : 'S'}`;
+    const n = Math.min(this.plays.length, Math.round(this.seen)), yds = Math.round((this.spots[Math.min(n, this.spots.length - 1)] ?? start) - start), sofar = `${n} play${n === 1 ? '' : 's'}, ${yds} yard${Math.abs(yds) === 1 ? '' : 's'}`;
     if (w < 60) return; // (a very narrow screen)
-    ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
     ctx.fillStyle = you.color; ctx.fillRect(x, y, z, h);
     ctx.fillStyle = them.color; ctx.fillRect(x + w - z, y, z, h);
     for (let i = 0; i < 10; i++) { ctx.fillStyle = i & 1 ? '#4ba85a' : '#55b563'; const r = Math.round(X(i * 10)), l = Math.round(X(i * 10 + 10)); ctx.fillRect(l, y, r - l, h); }
@@ -176,7 +175,7 @@ export class DriveShow {
     ctx.fillStyle = INK; ctx.fillRect(at - r, my - r + 1, r * 2 + 1, r * 2 - 1); ctx.fillRect(at - r + 1, my - r, r * 2 - 1, r * 2 + 1);
     ctx.fillStyle = '#b5602c'; ctx.fillRect(at - r + 1, my - r + 1, r * 2 - 1, r * 2 - 1);
     ctx.fillStyle = C.white; ctx.fillRect(at - r + 2, my, r * 2 - 3, 1);
-    if (big) drawText(ctx, sofar, x + w / 2, y + h + 8, { align: 'center', color: C.white, shadow: '#000' });
+    if (big) write(ctx, sofar, x + w / 2, y + h + 8, { size: 6, align: 'center' });
   }
 
   private caption(ctx: CanvasRenderingContext2D, v: View, a: Acting): void {

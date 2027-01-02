@@ -1,7 +1,5 @@
-// Bitmap fonts so text stays crisp at pixel scale. Text is laid out on the 3x5 grid (4 px a letter),
-// and drawn with the finer 5x7 font: each of its pixels is 2 canvas pixels on the HD grid (2/3 of a
-// layout pixel), so a letter is 10x14 canvas pixels in the same 12x15 cell. The 3x5 glyphs stay for
-// glyphMask and for canvases where 5x7 would not land on whole pixels.
+// The pixel letters that are painted into the picture: 3x5 and 5x7 (end zones, jersey numbers, banners, a marching band).
+// Everything you read in the menus and the HUD is set in a real typeface: type.ts.
 export const GLYPHS: Record<string, string> = {
   A: '010101111101101', B: '110101110101110', C: '011100100100011', D: '110101101101110',
   E: '111100110100111', F: '111100110100100', G: '011100101101011', H: '101101111101101',
@@ -85,63 +83,4 @@ export function glyphMask(text: string): boolean[][] {
   }
   for (const r of rows) r.pop(); // no gap after the last letter
   return rows;
-}
-
-export function textWidth(text: string, scale = 1): number {
-  return text.length * 4 * scale - scale;
-}
-
-/**
- * align: center and right go by the letters as drawn (the 5x7 ones are a little narrower than their 4 px cells), to a
- * third of a pixel, so a label sits in the middle of its button.
- */
-export function drawText(
-  ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
-  opts: { scale?: number; color?: string; shadow?: string; align?: 'left' | 'center' | 'right' } = {},
-): void {
-  const scale = opts.scale ?? 1;
-  const align = opts.align ?? 'left';
-  // the 5x7 font when its pixels land on whole canvas pixels (the HD grid), else the 3x5 one
-  const a = ctx.getTransform().a, sub = (2 * scale) / 3, dev = a * sub;
-  const fine = dev >= 1 && Math.abs(dev - Math.round(dev)) < 0.01, snap = (n: number) => (fine ? Math.round(n * a) / a : Math.round(n));
-  const w = fine ? (text.length - 1) * 4 * scale + 5 * sub : textWidth(text, scale);
-  const cx = align === 'left' ? Math.round(x) : snap(align === 'center' ? x - w / 2 : x - w), cy = snap(y);
-  const pass = (ox: number, oy: number, color: string) => {
-    ctx.fillStyle = color;
-    let px = cx;
-    for (const ch of text.toUpperCase()) {
-      if (fine) {
-        const g = FINE[ch] ?? FINE[' '];
-        for (let r = 0; r < 7; r++) { // a row at a time, runs of pixels as one rectangle
-          let c = 0;
-          while (c < 5) {
-            if (g[r * 5 + c] !== '1') { c++; continue; }
-            const c0 = c;
-            while (c < 5 && g[r * 5 + c] === '1') c++;
-            ctx.fillRect(px + c0 * sub + ox, cy + r * sub + oy, (c - c0) * sub, sub);
-          }
-        }
-      } else {
-        const g = GLYPHS[ch] ?? GLYPHS[' '];
-        for (let i = 0; i < 15; i++) {
-          if (g[i] === '1') ctx.fillRect(px + (i % 3) * scale + ox, cy + Math.floor(i / 3) * scale + oy, scale, scale);
-        }
-      }
-      px += 4 * scale;
-    }
-  };
-  const sh = fine ? sub : scale; // the shadow: one pixel of whichever font
-  if (opts.shadow) pass(sh, sh, opts.shadow);
-  pass(0, 0, opts.color ?? '#fff1e8');
-}
-
-/** Text in lines of at most n letters, broken between words. */
-export function wrap(text: string, n: number): string[] {
-  const out: string[] = [];
-  let cur = '';
-  for (const w of text.split(' ')) {
-    if (cur && (cur + ' ' + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
-  }
-  if (cur) out.push(cur);
-  return out;
 }

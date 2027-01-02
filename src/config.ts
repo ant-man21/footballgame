@@ -24,10 +24,10 @@ export const PULL_POWER = 2.2; // pull mode: target offset = drag distance * thi
 export const RESULT_TIME = 2.6; // seconds a big result stays up (a score, a turnover, a kick)
 export const PLAY_TIME = 1.5; // and the result of an ordinary play
 
-// Colours (PICO-8-ish palette)
+// Colours. Words and lines are neutral; gold is the way forward, green and red are for what went well or badly.
 export const C = {
-  white: '#fbf8ef', yellow: '#ffd83d', red: '#ff5a50', green: '#4fd672', grey: '#b9c1da',
-  darkGrey: '#7480a8', navy: '#22305f', blue: '#5cb8ff', ink: '#141a35', orange: '#ffa53d', pink: '#ff8fb8',
+  white: '#f7f2e6', yellow: '#ffd23f', red: '#ff5d4d', green: '#56d364', grey: '#b3b6c0',
+  darkGrey: '#858a97', navy: '#232733', blue: '#6cc0ff', ink: '#12141a', orange: '#ffa53d', pink: '#ff8fb8',
 };
 // One colour per receiver, used for routes on the field and in play art.
 export const ROUTE_COLORS = ['#ffe14a', '#ff8fc0', '#ff9a3c', '#8ff0ff', '#ffffff'];
