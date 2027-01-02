@@ -127,6 +127,8 @@ export abstract class Book {
 
 // ---------- pieces that both careers use ----------
 export const space = (h: number): Block => ({ h, gap: true, draw: () => undefined });
+/** Blocks that stay in one column: a table with its heading. */
+export const together = (list: Block[]): Block => ({ h: list.reduce((a, b) => a + b.h, 0), draw: (x, y, w, top) => { list.forEach((b, i) => { b.draw(x, y, w, top && !i); y += b.h; }); } });
 export const head = (ctx: Ctx, text: string, cols?: Cell[]): Block => ({ h: 13, head: true, draw: (x, y, w) => { heading(ctx, x, y, w, text, cols); } });
 export const row = (ctx: Ctx, v: View, l: Line): Block => ({ h: ROW(v), draw: (x, y, w) => listLine(ctx, x, y, w, ROW(v), l) });
 export const para = (ctx: Ctx, text: string, w: number, color = T.dim, size = 5): Block => { // (measured once to know how high it is)

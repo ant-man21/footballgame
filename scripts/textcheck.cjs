@@ -105,7 +105,9 @@ if (require.main === module) (async () => {
         const when = `year ${year + 1} week ${week}`;
         await page.evaluate((n) => window.__weeks(window.__careerUI.career, n), { 1: 0, 4: 3, 9: 5 }[week]);
         await look(`home ${when}`, () => { const u = window.__careerUI; u.toHubForTest(); u.screen = 'hub'; if (u.career.s.year) u.career.s.role = 'starter'; });
-        for (const screen of ['you', 'team', 'recruiting', 'gameplan', 'practice']) await pages(`${screen} ${when}`, career, { screen });
+        for (const screen of ['recruiting', 'gameplan', 'practice']) await pages(`${screen} ${when}`, career, { screen });
+        for (let i = 0; i < 3; i++) await pages(`you ${i} ${when}`, career, { screen: 'you', youPart: i });
+        for (let i = 0; i < 2; i++) await pages(`team ${i} ${when}`, career, { screen: 'team', teamPart: i });
         for (let paperTab = 0; paperTab < 5; paperTab++) await pages(`paper ${paperTab} ${when}`, career, { screen: 'paper', paperTab });
         await look(`game day ${when}`, () => { const u = window.__careerUI; u.screen = 'hub'; u.gameDay(); });
         await pages(`result ${when}`, () => { const u = window.__careerUI, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });
@@ -122,7 +124,9 @@ if (require.main === module) (async () => {
     await page.evaluate(() => { window.__careerUI.goToCollege(true); });
     for (const week of [1, 7, 13, 25]) {
       await page.evaluate((n) => window.__weeks(window.__careerUI.college.career, n), week === 1 ? 0 : week === 25 ? 12 : 6);
-      for (const screen of ['hub', 'you', 'team', 'plan', ...(week < 25 ? ['practice'] : [])]) await pages(`college ${screen} week ${week}`, college, { screen });
+      for (let i = 0; i < 3; i++) await pages(`college you ${i} week ${week}`, college, { screen: 'you', youPart: i });
+      for (let i = 0; i < 2; i++) await pages(`college team ${i} week ${week}`, college, { screen: 'team', teamPart: i });
+      for (const screen of ['hub', 'plan', ...(week < 25 ? ['practice'] : [])]) await pages(`college ${screen} week ${week}`, college, { screen });
       for (let paperTab = 0; paperTab < 6; paperTab++) await pages(`college paper ${paperTab} week ${week}`, college, { screen: 'paper', paperTab });
       await look(`college game day week ${week}`, () => { const u = window.__careerUI.college; u.screen = 'hub'; if (u.career.s.phase === 'season') u.gameDay(); });
       await pages(`college result week ${week}`, () => { const u = window.__careerUI.college, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });

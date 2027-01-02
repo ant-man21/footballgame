@@ -69,6 +69,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    careers the coach's script for the week: run it, the plays you get right are sharp
    in the game, and the coach opens with them if you start.
 
+13. Jan 2027, stats where they belong (`career/box.ts`, `ui/box.ts`, `ui/stats.ts`):
+   the paper has the box score of any game this season (who scored and when, both
+   teams' lines; catches and tackles are the ones from the plays on the field), your
+   season and career are tabs on your page, the team's numbers a tab on the team's.
+
 **Asked for next:** nothing open from the owner's list of Jan 1, 2027. Ideas not asked
 for yet: practice on defense (the MIKE), the halftime highlight show, abilities.
 

@@ -3,13 +3,16 @@
 import { KICKOFF_SITES, RIVALRIES } from '../career/schedule';
 import { COLLEGES } from '../career/recruiting';
 import { STATES } from '../career/hsnames';
+import { BOWLS } from '../career/postseason';
 
-const CAPS = new Set(['BYU', 'UCF', 'UCLA', 'USC', 'LSU', 'SMU', 'TCU', 'UAB', 'FAU', 'FIU', 'UNLV', 'UTEP', 'UTSA', 'UT', 'UC', 'ULM', 'NC', 'VMI', 'A&M', 'A&T', 'OH', 'FL', 'PA', 'FBS', 'FCS', 'NFL', 'CPU', 'HB', 'PA', 'QB', 'QB1', 'QB2', 'RB', 'WR', 'TE', 'OL', 'DL', 'LB', 'CB', 'NB', 'DB', 'TV', 'TD', 'INT', 'MVP', 'OT', 'PM', 'AM', 'MIKE', 'SEC', 'ACC', 'CUSA', 'MAC', 'AAC', 'P4', 'G5', 'II', 'III', 'IV', 'XP', 'FG', 'SWAC', 'MEAC', 'CAA', 'MVFC', 'UAC', 'NEC', 'AFCA', 'U.S.', '1A', '2A', '3A', '4A', '5A', '6A', '7A', '8A']);
+const CAPS = new Set(['BYU', 'UCF', 'UCLA', 'USC', 'LSU', 'SMU', 'TCU', 'UAB', 'FAU', 'FIU', 'UNLV', 'UTEP', 'UTSA', 'UT', 'UC', 'ULM', 'NC', 'VMI', 'A&M', 'A&T', 'OH', 'FL', 'PA', 'FBS', 'FCS', 'CFP', 'NFL', 'CPU', 'HB', 'PA', 'QB', 'QB1', 'QB2', 'RB', 'WR', 'TE', 'OL', 'DL', 'LB', 'CB', 'NB', 'DB', 'TV', 'TD', 'INT', 'MVP', 'OT', 'PM', 'AM', 'MIKE', 'SEC', 'ACC', 'CUSA', 'MAC', 'AAC', 'P4', 'G5', 'II', 'III', 'IV', 'XP', 'FG', 'SWAC', 'MEAC', 'CAA', 'MVFC', 'UAC', 'NEC', 'AFCA', 'U.S.', '1A', '2A', '3A', '4A', '5A', '6A', '7A', '8A']);
 const SMALL = new Set(['OF', 'THE', 'AND', 'IN', 'AT', 'FOR', 'TO', 'A', 'AN', 'ON', 'BY', 'WITH', 'VS', 'FROM']);
 const word = (w: string, first: boolean): string => {
   const bare = w.replace(/[^A-Z0-9&.]/g, '').replace(/\.$/, '');
   if (CAPS.has(bare)) return w;
   if (!first && SMALL.has(bare)) return w.toLowerCase();
+  const cut = w.lastIndexOf('-');
+  if (cut > 0 && CAPS.has(w.slice(cut + 1))) return `${word(w.slice(0, cut), first)}-${w.slice(cut + 1)}`; // (ALL-SEC -> All-SEC)
   if (/^NO\.\d/.test(w)) return w.replace('NO.', 'No. ');
   if (/^[A-Z]\.[A-Z']{2,}/.test(w)) return `${w.slice(0, 2)} ${word(w.slice(2), true)}`; // (H.RYAN -> H. Ryan)
   return w.toLowerCase().replace(/(^|[-'"(./])([a-z])/g, (m, p: string, c: string, i: number, all: string) => (p === "'" && i > 0 && all.length - i <= 3 ? m : p + c.toUpperCase())).replace(/^Mc([a-z])/, (_, c: string) => `Mc${c.toUpperCase()}`);
@@ -44,7 +47,7 @@ export function playing(names: string[]): void {
   for (const n of short) known.set(n, n);
   finder = null; said.clear();
 }
-function learn(): void { taught = true; know([...COLLEGES.flatMap((c) => [c.name, c.mascot, c.conference]), ...STATES.map((s) => s.name), ...RIVALRIES.flatMap((r) => [r.name, r.prize]).filter((n): n is string => !!n && n !== 'THE GAME').map((n) => n.replace(/^THE /, '')), ...RIVALRIES.flatMap((r) => r.site ?? []), ...KICKOFF_SITES, 'HEISMAN', 'WALTER PAYTON', 'FRIDAY', 'SATURDAY', 'SATURDAYS', 'ALL-AMERICAN', 'ALL-STATE', 'MR. FOOTBALL', 'PREP ZONE', 'COACH', 'I']); }
+function learn(): void { taught = true; know([...COLLEGES.flatMap((c) => [c.name, c.mascot, c.conference]), ...STATES.map((s) => s.name), ...RIVALRIES.flatMap((r) => [r.name, r.prize]).filter((n): n is string => !!n && n !== 'THE GAME').map((n) => n.replace(/^THE /, '')), ...RIVALRIES.flatMap((r) => r.site ?? []), ...KICKOFF_SITES, ...BOWLS.flatMap((b) => [b.name, b.city]), 'HEISMAN', 'WALTER PAYTON', 'FRIDAY', 'SATURDAY', 'SATURDAYS', 'ALL-AMERICAN', 'ALL-STATE', 'MR. FOOTBALL', 'PREP ZONE', 'COACH', 'I']); }
 /** A sentence: small letters, with capitals for the names in it. */
 export function say(text: string): string {
   let t = said.get(text);

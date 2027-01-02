@@ -15,7 +15,8 @@
 // and turnovers stop it. It stops at the two-minute warning in Q2 and Q4, and
 // a timeout stops it.
 import { C } from './config';
-import { Drive, type PlayRaw, START_YARD, type TeamStats, newStats } from './drive';
+import type { TeamLines } from './career/news';
+import { Drive, type PlayOutcome, type PlayRaw, START_YARD, type TeamStats, newStats } from './drive';
 import { fgDistance, fgOdds, onsideCall, twoPointCall } from './cpu';
 import { clamp, rand } from './util';
 
@@ -49,6 +50,9 @@ export interface Situation {
   stats?: Record<Side, TeamStats>; // what has happened so far
 }
 
+/** How points were scored: n with what came after a touchdown (two: they went for two). keep: the QB ran it in; kick / punt: returned all the way. */
+export interface Points { q: number; clock: number; side: Side; kind: 'pass' | 'run' | 'keep' | 'fg' | 'kick' | 'punt' | 'safety' | 'shootout'; yds: number; n: number; two?: boolean; who?: string }
+
 const other = (s: Side): Side => (s === 'you' ? 'cpu' : 'you');
 const fmtYds = (g: number) => (g > 0 ? `+${g} YDS` : g < 0 ? `${g} YDS` : 'NO GAIN');
 const addNote = (b: Banner, t: string) => { b.note = b.note ? `${b.note} - ${t}` : t; };
@@ -60,6 +64,11 @@ export class Match {
   clock: number;
   score: Record<Side, number> = { you: 0, cpu: 0 };
   stats: Record<Side, TeamStats> = { you: newStats(), cpu: newStats() };
+  /** Every score so far, in order. */
+  points: Points[] = [];
+  /** The snaps played on the field: what the players did in them, and both teams' lines in them (a simulated snap has no names). */
+  men: Record<Side, TeamLines> = { you: { rec: [], def: [] }, cpu: { rec: [], def: [] } };
+  live: Record<Side, TeamStats> = { you: newStats(), cpu: newStats() };
   offense: Side;
   drive = new Drive();
   over = false;
@@ -127,7 +136,8 @@ export class Match {
     const off = this.offense;
     const mine = off === 'you';
     const N = this.names;
-    const o = this.drive.apply(p, this.stats[off]);
+    const was = { ...this.stats[off] }, o = this.drive.apply(p, this.stats[off]);
+    if (p.live) this.writeDown(p, o, off, was);
     const running = ((o.result === 'catch' || o.result === 'run') && !o.outOfBounds && o.event.kind === 'continue') || o.result === 'sack';
     const yds = fmtYds(o.gained);
     let b: Banner;
@@ -138,7 +148,7 @@ export class Match {
     switch (o.event.kind) {
       case 'td': {
         if (this.ot >= 3) { // a shootout score is worth 2, no try
-          this.score[off] += SHOOTOUT_POINTS;
+          this.add(off, SHOOTOUT_POINTS, { kind: 'shootout', yds: o.gained, who: p.who?.name });
           b = { headline: mine ? 'GOOD!' : `${N.cpu} SCORES`, color: mine ? C.yellow : C.red, detail: 'TWO-POINT SHOOTOUT', note: `${mine ? N.you : N.cpu} +${SHOOTOUT_POINTS}` };
           break;
         }
@@ -148,12 +158,12 @@ export class Match {
         };
         this.tryFor = off; // holds the end of the period
         scoreTick();
-        this.touchdown(off, b);
+        this.touchdown(off, b, { kind: o.result === 'run' ? (o.back ? 'run' : 'keep') : 'pass', yds: o.gained, who: p.who?.name });
         break;
       }
       case 'safety': {
         const def = other(off);
-        this.score[def] += 2;
+        this.add(def, 2, { kind: 'safety', yds: 0, who: p.by?.name });
         b = { headline: 'SAFETY!', color: mine ? C.red : C.green, detail: `DOWNED IN THE END ZONE - ${mine ? N.cpu : N.you} +2`, note: undefined };
         this.kickoffBy = off; // holds the end of the period
         scoreTick();
@@ -194,12 +204,37 @@ export class Match {
     return b;
   }
 
+  private add(side: Side, n: number, how: Pick<Points, 'kind' | 'yds' | 'who'>): void {
+    this.score[side] += n;
+    this.points.push({ q: this.quarter, clock: Math.max(0, Math.ceil(this.clock)), side, n, ...how });
+  }
+  private addTry(side: Side, n: number, two = false): void {
+    this.score[side] += n;
+    const p = this.points.at(-1);
+    if (p) { p.n += n; if (two) p.two = true; }
+  }
+  /** A snap played on the field goes into the players' lines. */
+  private writeDown(p: PlayRaw, o: PlayOutcome, off: Side, was: TeamStats): void {
+    const now = this.stats[off], live = this.live[off], rec = this.men[off].rec, def = this.men[other(off)].def;
+    for (const k of Object.keys(live) as (keyof TeamStats)[]) live[k] += (now[k] ?? 0) - (was[k] ?? 0);
+    if (p.who && o.result === 'catch') {
+      let r = rec.find((q) => q.name === p.who!.name);
+      if (!r) rec.push(r = { ...p.who, rec: 0, yds: 0, td: 0 });
+      r.rec++; r.yds += o.gained; if (o.event.kind === 'td') r.td++;
+    }
+    if (p.by) {
+      let d = def.find((q) => q.name === p.by!.name);
+      if (!d) def.push(d = { ...p.by, tkl: 0, sacks: 0, int: 0 });
+      if (o.result === 'int') d.int++; else { d.tkl++; if (o.result === 'sack') d.sacks++; }
+    }
+  }
+
   /** A try or a kickoff is waiting (the period can't end yet). */
   get pending(): boolean { return this.tryFor !== null || this.kickoffBy !== null; }
 
   /** Six points: set up the try (decided by the CPU's chart unless this team decides for itself). */
-  private touchdown(side: Side, b: Banner): void {
-    this.score[side] += TD_POINTS;
+  private touchdown(side: Side, b: Banner, how: Pick<Points, 'kind' | 'yds' | 'who'>): void {
+    this.add(side, TD_POINTS, how);
     this.offense = side;
     this.tryFor = side;
     this.tryChoice = false;
@@ -218,7 +253,7 @@ export class Match {
   kickExtraPoint(): Banner {
     const side = this.tryFor ?? this.offense, mine = side === 'you';
     const good = Math.random() < PAT_ODDS;
-    if (good) this.score[side] += 1;
+    if (good) this.addTry(side, 1);
     this.tryFor = null;
     this.tryChoice = false;
     const b: Banner = { headline: good ? 'EXTRA POINT GOOD!' : 'EXTRA POINT NO GOOD', color: good === mine ? C.green : C.red, detail: `${this.names.you} ${this.score.you} - ${this.names.cpu} ${this.score.cpu}` };
@@ -231,7 +266,7 @@ export class Match {
     const off = this.offense, mine = off === 'you', N = this.names;
     const o = this.drive.apply(p, newStats()); // tries don't count in the stats
     const good = o.event.kind === 'td';
-    if (good) this.score[off] += 2;
+    this.addTry(off, good ? 2 : 0, true);
     this.tryFor = null;
     this.tryChoice = false;
     const b: Banner = {
@@ -294,7 +329,7 @@ export class Match {
         this.tryFor = rec;
         this.tick(11);
         const b: Banner = { headline: rec === 'you' ? 'KICK RETURN TD!' : `${name(rec)} RETURN TD`, color: rec === 'you' ? C.yellow : C.red, detail: `${free ? 'FREE KICK' : 'KICKOFF'} RETURNED ALL THE WAY` };
-        this.touchdown(rec, b);
+        this.touchdown(rec, b, { kind: 'kick', yds: 0 });
         return b;
       }
     }
@@ -387,7 +422,7 @@ export class Match {
         this.tryFor = rec;
         this.tick(10);
         const b: Banner = { headline: rec === 'you' ? 'PUNT RETURN TD!' : `${name(rec)} RETURN TD`, color: rec === 'you' ? C.yellow : C.red, detail: `${dist} YD PUNT RETURNED ALL THE WAY` };
-        this.touchdown(rec, b);
+        this.touchdown(rec, b, { kind: 'punt', yds: Math.round(lands) });
         return b;
       }
       ret = Math.round(ret);
@@ -404,7 +439,7 @@ export class Match {
     const dist = fgDistance(from);
     const good = Math.random() < fgOdds(dist);
     const who = mine ? this.names.you : this.names.cpu;
-    if (good) this.score[kicker] += 3;
+    if (good) this.add(kicker, 3, { kind: 'fg', yds: dist });
     const b: Banner = {
       headline: good ? (mine ? 'FIELD GOAL!' : `${this.names.cpu} FIELD GOAL`) : 'NO GOOD!',
       color: good === mine ? C.green : C.red,

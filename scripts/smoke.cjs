@@ -621,8 +621,11 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     let n = 0; while (g.screen !== 'final' && n < 200000) { g.update(1 / 30); n++; }
     g.autoplay = false;
     const m = g.match;
-    return { final: g.screen === 'final', q: m.quarter, ot: m.ot, score: `${m.score.you}-${m.score.cpu}`, plays: m.stats.you.plays + m.stats.cpu.plays };
+    return { final: g.screen === 'final', q: m.quarter, ot: m.ot, score: `${m.score.you}-${m.score.cpu}`, plays: m.stats.you.plays + m.stats.cpu.plays,
+      // the box score: the points by who scored them and the catches by who made them come to the same as the game's
+      box: ['you', 'cpu'].map((s) => { const t = (f) => m.men[s].rec.reduce((a, r) => a + f(r), 0), p = m.points.filter((q) => q.side === s); return p.reduce((a, q) => a + q.n, 0) === m.score[s] && t((r) => r.rec) === m.stats[s].cmp && m.live[s].yards === m.stats[s].yards && p.every((q) => !['pass', 'run', 'keep'].includes(q.kind) || q.who); }), men: m.men.you.rec.length + m.men.cpu.rec.length, hit: m.men.you.def.reduce((a, d) => a + d.tkl, 0), scores: m.points.length };
   });
+  check(fg.box.every(Boolean) && fg.men >= 4 && fg.hit >= 5, `the box score of a game on the field: ${fg.scores} scores with the men who made them, ${fg.men} men with catches, ${fg.hit} tackles`);
   check(fg.final && (fg.q === 4 || fg.ot > 0), `full game: FINAL ${fg.score}${fg.ot ? ' (OT)' : ''} after ${fg.plays} plays`); // a tie goes to overtime
   await page.screenshot({ path: `${OUT}/smoke-final.png` });
   await tap({ x: 90, y: 150 });
@@ -936,7 +939,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(home.grass > 0.3 && home.clear > 0.1 && home.spots === 8 && home.ms < 60, `home: your stadium live behind the page (${Math.round(home.grass * 100)}% grass, ${home.ms.toFixed(1)} ms a frame), the paper, options, PLAY and the five sections`);
   await press('paper');
   check(await G(() => { const u = window.__careerUI; u.spot('', window.__game.view); return u.screen === 'paper' && u.paperTab === 0 && u.paper; }), 'touching the folded paper opens it at the news');
-  for (let i = 1; i < 5; i++) { await press(`tab${i}`); check(await G((i) => window.__careerUI.paperTab === i, i), `...page ${i + 1}: ${['', 'schedule', 'standings', 'rankings', 'stats'][i]}`); }
+  for (let i = 1; i < 5; i++) { await press(`tab${i}`); check(await G((i) => window.__careerUI.paperTab === i, i), `...page ${i + 1}: ${['', 'schedule', 'standings', 'rankings', 'box score'][i]}`); }
   await page.screenshot({ path: `${OUT}/smoke-career-paper.png` });
   // what you practice, on your own page (which isn't the paper)
   await press('nav2');
@@ -1131,12 +1134,31 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     const recOk = full.filter(eq).length >= full.length - 3;
     const leaders = c.leaders(), opp = c.team(c.rivalId), qb = c.opponentRoster(opp).players.find((p) => p.slot === 'QB').name;
     const lead = leaders.find((l) => l.school === opp.id);
-    ui.screen = 'paper'; ui.paperTab = 4;
+    ui.screen = 'paper'; ui.paperTab = 3;
     return { sums: sums && recOk, team: !!(sl.team && sl.team.rec.length && sl.team.def.length), leaders: leaders.length, sameQb: !!lead && lead.name === qb,
       lines: !!(sl.banquet.mrFootball.line || sl.banquet.allStateQb.line), mine: leaders.some((l) => l.you) };
   });
   check(st.sums && st.team && st.leaders >= 10 && st.sameQb && st.lines, `teammates' receiving and defense lines, ${st.leaders} state passing leaders (each school's QB keeps his name), award winners with their numbers`);
   await page.screenshot({ path: `${OUT}/smoke-career-state-leaders.png` });
+  // one game's numbers are in the paper (touch it in the schedule or on your page), the season's are yours and the team's
+  await press('tab1');
+  await press('game-3');
+  const bx = await G(() => { const u = window.__careerUI, c = u.career, log = c.s.log; return { at: u.boxAt, tab: u.paperTab, sums: log.every((l) => l.box && [['you', l.us], ['cpu', l.them]].every(([s, n]) => l.box.pts.filter((p) => p.side === s).reduce((t, p) => t + p.n, 0) === n)), who: log.every((l) => l.box.pts.every((p) => p.kind !== 'pass' || (p.who && (p.side === 'cpu' || l.team.rec.find((r) => r.name === p.who).yds >= p.yds)))), n: log.length }; });
+  check(bx.tab === 4 && bx.at === 2 && bx.sums && bx.who, `touching a game in the schedule opens its box score; the scores add up in all ${bx.n} games, and every touchdown is in somebody's line`);
+  await press('game+');
+  check(await G(() => window.__careerUI.boxAt === 3), '...the arrow goes on to the next game');
+  await page.screenshot({ path: `${OUT}/smoke-career-box.png` });
+  await press('nav2'); await press('part1'); await press('night-0');
+  check(await G(() => { const u = window.__careerUI; return u.screen === 'paper' && u.paperTab === 4 && u.boxAt === 0; }), "your season is on your own page, and a game there opens its box score too");
+  await press('nav2'); await press('part2'); await press('nav3'); await press('part1');
+  const old = await G(() => { // a save from before box scores: every page still opens
+    const u = window.__careerUI, was = u.career, v = window.__game.view, key = 'footballgame.career.v1', kept = localStorage.getItem(key), s = JSON.parse(JSON.stringify(was.s)), three = u.career.passers().length && u.screen === 'team' && u.teamPart === 1;
+    for (const l of s.log) { delete l.box; delete l.team; }
+    u.career = new was.constructor(s); let n = 0;
+    for (const o of [...[0, 1, 2, 3, 4].map((paperTab) => ({ screen: 'paper', paperTab })), ...[0, 1, 2].map((youPart) => ({ screen: 'you', youPart })), ...[0, 1].map((teamPart) => ({ screen: 'team', teamPart }))]) { Object.assign(u, o); u.spot('', v); n++; }
+    u.career = was; u.youPart = u.teamPart = 0; localStorage.setItem(key, kept); return { n, three };
+  });
+  check(old.n === 10 && old.three, 'the team has its stats beside the roster; a save from before box scores opens every page');
   await G(() => { window.__careerUI.screen = 'summary'; });
   await page.screenshot({ path: `${OUT}/smoke-career-summary.png` });
   await press('next'); // the next season
@@ -1283,6 +1305,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     while (s.phase === 'season' && n++ < 40) { const p = cc.prepareGame(); if (!p) break; if (p.kind !== 'none') Q.simToEnd(p.match, p.units); cc.finishGame(p); }
     Object.assign(out, { phase: s.phase, field: (s.field || []).length, r1: s.games.filter((g) => g.round === 'R1' && !g.fcs).length, title: s.games.filter((g) => g.round === 'F' && !g.fcs && M.played(g)).length, fcs: s.games.filter((g) => g.round === 'F' && g.fcs && M.played(g)).length,
       ccg: s.games.filter((g) => g.ccg).length, bowls: s.games.filter((g) => g.bowl && !g.round).length, seasons: s.seasons.length, saved: !!M.loadCollege() && M.loadCollege().seasons.length === 1 });
+    { const key = 'footballgame.college.v1', kept = localStorage.getItem(key), q = M.loadCollege(); for (const l of q.log) { delete l.team; delete l.box; } const again = new M.CollegeCareer(q); out.lines = q.log.length > 9 && q.log.every((l) => l.team) && again.passers().length > 0 && s.log.every((l) => l.box && l.team); localStorage.setItem(key, kept); }
     cc.nextSeason();
     out.next = s.year === 1 && s.phase === 'season' && s.games.length > 800;
     // a year later: the other one hosts the rivalry, and a home and home gets its return game
@@ -1313,6 +1336,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(post.every((q) => q.field === q.size && q.games === Math.max(0, q.size - 1) && q.champ && q.over), `the playoff can have no teams, 2 or 24 (set on the options page): ${post.map((q) => `${q.size}: ${q.games} games`).join(', ')}, a champion every time`);
   check(post.every((q) => q.bowls >= 20 && !q.twice && q.same <= 4 && q.sites), `bowl games: ${post.map((q) => q.bowls).join(' / ')}, nobody plays two or a playoff as well, each in its own city`);
+  check(col.lines, 'every college game has its box score, and your teammates get lines in a save from before');
   check(col.next, 'the next college season starts');
   check(col.turned >= col.rivals - 3 && col.back >= col.series * 0.8 && col.kept === col.mine, `...home and away turn around in ${col.turned} rivalries, ${col.back} of ${col.series} home and homes get their return game, and his ${col.mine} rivalry results are kept`);
   // a save from before recruiting (v1, mid senior year) is upgraded and caught up
@@ -1343,6 +1367,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
       see('title'); u.open(); see('start'); if (u.screen === 'start') u.press('new', g.view); u.arch = 'dual'; see('create');
       u.create(); u.toHubForTest(); u.career.s.role = 'starter'; see('home');
       for (const s of ['you', 'team', 'recruiting', 'gameplan']) { u.screen = s; see(s); }
+      u.screen = 'you'; u.youPart = 1; see('season'); u.youPart = 2; see('career'); u.screen = 'team'; u.teamPart = 1; see('team stats'); u.youPart = u.teamPart = 0;
       for (let i = 0; i < 5; i++) { u.screen = 'paper'; u.paperTab = i; see(`paper ${i}`); }
       // where the word is on the big button, in canvas pixels: what's left of it and right of it
       u.screen = 'hub'; const v = g.view, cv = document.getElementById('game'), c = cv.getContext('2d'), hd = cv.width / (v.before + v.w + v.after); window.__texts();

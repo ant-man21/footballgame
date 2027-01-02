@@ -20,6 +20,8 @@ import {
 import { BATTLE_WEEK, type GameScript, type WeekScript, gameScript, makeScript, sharpShare, styleOf } from './script';
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { COLLEGES, type College, college } from './recruiting';
+import { type TeamLines, defenseSplit, dressBox, receivingSplit, rushingSplit, sumLines } from './news';
+import { type Box, type Passer, addPassers, passers, writeBox } from './box';
 import { Rng } from './rng';
 import { CCG_WEEK, POST_WEEK, bowlOf, makeBowls, nextRound, playoffField, roundsFor, titleWeek } from './postseason';
 import { P4_CONFS, REGULAR_WEEKS, RIVALRIES, RIVALRY_WEEK, type Rivalry, makeCollegeSchedule, rivalryOf, rivalsOf } from './schedule';
@@ -66,6 +68,8 @@ export interface CLog {
   line: TeamStats; grade: number | null; battle: number | null;
   gains: Partial<Record<RatingKey, number>>; news: string[];
   script?: GameScript['tally']; // what the plays you had down from practice did
+  team?: TeamLines; // your teammates' lines
+  box?: Box; // the rest of the box score
   mvp?: boolean; // the best player of a bowl or the national championship
 }
 
@@ -226,6 +230,10 @@ export class CollegeCareer {
     // saves from before the playoff had sizes: the FCS field from its first games
     const q = s.games.filter((g) => g.fcs && g.round === 'QF');
     if (s.field && !s.fcsField && q.length === 4) s.fcsField = [q[0], q[2], q[3], q[1]].map((g) => g.home).concat([q[1], q[3], q[2], q[0]].map((g) => g.away));
+    // games from before your teammates had lines: split from what the team did
+    const old = s.log.filter((l) => !l.team && this.boxOf(l));
+    for (const l of old) { const b = this.boxOf(l)!; l.team = { rec: receivingSplit(s.roster, b.us), run: rushingSplit(s.roster, b.us), def: defenseSplit(s.roster, dressBox(b.them, 0)) }; }
+    if (old.length) saveCollege(s);
   }
 
   /** A graduated high school career signs in: his first year on campus. */
@@ -346,6 +354,18 @@ export class CollegeCareer {
     return out.slice(0, 2);
   }
 
+  /** The QB who plays when you don't: the starter ahead of you, or the one behind you. */
+  get otherQb(): string { return this.s.starter?.name ?? this.s.roster.players.find((p) => p.slot === 'QB')!.name; }
+  /** Both teams' lines in one of your games: yours and theirs. */
+  boxOf(l: CLog): { us: TeamStats; them: TeamStats } | null {
+    const g = this.s.games.find((q) => q.week === l.week && this.mine(q) && played(q));
+    return g?.box ? (l.home ? { us: g.box.home, them: g.box.away } : { us: g.box.away, them: g.box.home }) : null;
+  }
+  /** Everybody who has thrown a pass for your team this season. */
+  passers(): Passer[] { return addPassers(this.s.log.map((l) => { const b = this.boxOf(l); return b ? passers(displayName(this.player), l.box?.qbs[0] ?? this.otherQb, b.us, l.line) : []; })); }
+  /** Your teammates' season so far. */
+  teamTotals(): TeamLines { return sumLines(this.s.log.map((l) => l.team)); }
+
   /** Their players, as good as the difficulty makes them. */
   opponentRoster(id: string): Roster { const t = this.s.teams[id]; return makeRoster(this.team(id).name, (t.off + t.def) / 2 + this.oppShift, COLLEGE_TIER); }
 
@@ -397,9 +417,10 @@ export class CollegeCareer {
     if (!m.over) simToEnd(m, { you: this.units(s.schoolId, this.starterOvr), cpu: plan.units.cpu });
     let us = m.score.you, them = m.score.cpu, ot = m.ot > 0;
     if (us === them) { ot = true; if (overtimeWinner(plan.units.you, plan.units.cpu) === 'a') us += 7; else them += 7; }
-    const home = rec.home === s.schoolId;
+    const home = rec.home === s.schoolId, second = this.otherQb;
     rec.hs = home ? us : them; rec.as = home ? them : us; rec.ot = ot;
-    rec.box = home ? { home: { ...m.stats.you }, away: { ...m.stats.cpu } } : { home: { ...m.stats.cpu }, away: { ...m.stats.you } };
+    const { their, team, box } = writeBox(m, s.roster, plan.oppRoster, plan.units.cpu.off - plan.units.you.def, [s.role === 'backup' ? second : displayName(this.player), second, plan.oppRoster.players.find((p) => p.slot === 'QB')!.name]);
+    rec.box = home ? { home: { ...m.stats.you }, away: their } : { home: their, away: { ...m.stats.you } };
     const line = plan.kind === 'none' ? newStats() : diffStats(after, plan.pre);
     const won = us > them;
     const grade = plan.kind === 'none' ? null : gradeGame(line, plan.kind === 'full' ? won : null);
@@ -420,7 +441,7 @@ export class CollegeCareer {
       if (s.battle >= 100) { s.role = 'starter'; news.push('YOU WON THE STARTING JOB!'); s.starter = null; }
       s.dry = plan.kind === 'none' ? s.dry + 1 : 0;
     }
-    const log: CLog = { week: rec.week, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label, title: plan.title, line, grade, battle, gains, news, script: plan.script.tally.n ? plan.script.tally : undefined };
+    const log: CLog = { week: rec.week, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label, title: plan.title, line, grade, battle, gains, news, team, box, script: plan.script.tally.n ? plan.script.tally : undefined };
     s.log.push(log);
     const mvp = won && grade !== null && grade >= 72 && plan.kind === 'full';
     if (rec.round === 'F' && won) news.push('NATIONAL CHAMPIONS!');

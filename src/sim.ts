@@ -1394,6 +1394,13 @@ export class Sim {
     return along > 0 ? { kind: 'ahead', yds, text: `${n} TOO FAR AHEAD OF HIM` } : { kind: 'behind', yds, text: `${n} BEHIND HIM` };
   }
 
+  /** Who ended the play for the defense: the tackler, the man who got to the QB, or the one who picked it off. */
+  get stopper(): Actor | null {
+    if (this.result === 'int') return this.ball?.carrier ?? null;
+    if (this.result === 'sack') return this.passRushers.reduce<Actor | null>((a, r) => (!a || dist(r, this.qb) < dist(a, this.qb) ? r : a), null);
+    return this.touchdown || this.outOfBounds ? null : this.tackler;
+  }
+
   private finish(r: Result, spotY: number): void {
     this.result = r;
     this.spotY = spotY;

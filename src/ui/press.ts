@@ -4,7 +4,7 @@
 import type { TeamStats } from '../drive';
 import type { View } from '../view';
 import { letterGrade } from '../career/player';
-import { type TeamLines, yds } from '../career/news';
+import { yds } from '../career/news';
 import type { RatingKey } from '../ratings';
 import type { Photo } from '../photo';
 import { type TextOptions, lines, widthOf } from '../type';
@@ -266,33 +266,6 @@ export const passLine = (s: TeamStats) => `${s.cmp}-${s.att}-${s.int}, ${yds(s.y
 export const runLine = (s: TeamStats) => (s.rush ? `${s.rush} runs, ${yds(s.ryds ?? 0)} yds${s.rtd ? `, ${s.rtd} TD` : ''}` : '');
 
 const RATING: Partial<Record<RatingKey, string>> = { acc: 'accuracy', arm: 'arm', dec: 'reads', spd: 'speed', elu: 'elusiveness' };
-export interface LogRow { lead: string; name: string; home: boolean; us: number; them: number; line: TeamStats | null; grade: number | null }
-/** This season: the totals, then game by game. */
-export function gameBlocks(ctx: Ctx, v: View, total: TeamStats, rating: string, log: LogRow[]): Block[] {
-  const w = colW(v), run = runLine(total);
-  if (!log.length) return [aside(ctx, 'No games yet.', w)];
-  return [
-    { h: 26, draw: (x, y, rw) => { figures(ctx, x, y + 2, rw, [[yds(total.yards), 'Yards'], [`${total.tds}`, 'TD'], [`${total.int}`, 'INT'], [total.att ? `${Math.round((100 * total.cmp) / total.att)}%` : '\u2013', 'Complete'], [total.att ? rating : '\u2013', 'Rating']], 10); } },
-    ...(run ? [fact(ctx, 'On the ground', run)] : []),
-    space(5), head(ctx, 'Game by game', [{ t: 'Score', w: 36 }, { t: 'Grade', w: 18 }]),
-    ...log.map((l): Block => ({ h: 19, draw: (x, y, rw) => {
-      listLine(ctx, x, y, rw, 11, { lead: l.lead, name: `${l.home ? '' : 'at '}${l.name}`, bold: l.us > l.them, cells: [score(l.us, l.them, false, 36), { t: l.grade !== null ? letterGrade(l.grade) : '', w: 18, bold: true }] });
-      print(ctx, l.line ? [passLine(l.line), runLine(l.line)].filter(Boolean).join('; ') : 'Did not play', x + 13, y + 10.6, { size: 4.1, face: 'agate', color: P.soft, max: rw - 13 });
-    } })),
-  ];
-}
-
-/** What your teammates have done this season. */
-export function teamStatBlocks(ctx: Ctx, v: View, t: TeamLines): Block[] {
-  if (!t.rec.length && !t.def.length) return [aside(ctx, 'No games yet.', colW(v))];
-  const cols = (a: string, b: string, c: string): Cell[] => [{ t: a, w: 22 }, { t: b, w: 24 }, { t: c, w: 18 }];
-  const line = (pos: string, name: string, n: (string | number)[], hi: boolean) => row(ctx, v, { lead: pos, name: nice(name), cells: cols(`${n[0]}`, `${n[1]}`, `${n[2]}`), bold: hi });
-  return [
-    ...(t.run?.length ? [head(ctx, 'Rushing', cols('Runs', 'Yards', 'TD')), ...t.run.slice(0, 2).map((q, i) => line(q.pos, q.name, [q.car, yds(q.yds), q.td], !i)), space(6)] : []),
-    head(ctx, 'Receiving', cols('Catches', 'Yards', 'TD')), ...t.rec.slice(0, 8).map((q, i) => line(q.pos, q.name, [q.rec, yds(q.yds), q.td], !i)), space(6),
-    head(ctx, 'Defense', cols('Tackles', 'Sacks', 'INT')), ...t.def.slice(0, 11).map((q, i) => line(q.pos, q.name, [q.tkl, q.sacks, q.int], !i)),
-  ];
-}
 // ---------- the paper the morning after ----------
 /** A photo from the field (photo.ts), printed: the whole width of it, the middle of its height. */
 export const gamePhoto = (ctx: Ctx, r: Rect, p: Photo): void => photo(ctx, r, `game${p.id}`, (g, w, h) => {
@@ -308,6 +281,7 @@ export interface Morning {
   report: { label: string; grade: number | null; line: TeamStats; keys: { text: string; ok: boolean }[] } | null; // null: you didn't play
   battle: [number, number] | null; gains: Partial<Record<RatingKey, number>>; potg: string | null;
   about: string; news: string[]; // about you
+  box: (w: number) => Block[]; // the box score, at the end
   elsewhere: { name: string; items: string[] }; scores: { name: string; list: { win: string; lose: string; a: number; b: number; ot: boolean }[] };
 }
 /** The story of your game, the score, your grades, the other results. */
@@ -331,6 +305,8 @@ export function morningPage(book: Book, ctx: Ctx, v: View, m: Morning, next: () 
   if (m.news.length) blocks.push(space(5), head(ctx, m.about), ...m.news.map((n) => para(ctx, n, cw)));
   if (m.elsewhere.items.length) blocks.push(space(5), head(ctx, m.elsewhere.name), ...m.elsewhere.items.map((n) => para(ctx, n, cw)));
   if (m.scores.list.length) blocks.push(space(5), head(ctx, m.scores.name), ...m.scores.list.map((g) => row(ctx, v, { name: `${g.win} ${g.a}, ${g.lose} ${g.b}`, note: g.ot ? 'overtime' : '' })));
+  const box = m.box(cw);
+  if (box.length) blocks.push(space(7), ...box);
   book.flow(ctx, v, rect(0, y0, v.w, B.y - 4 - y0), blocks, null, 1, x0, cw);
   go(book, ctx, 'continue', B, 'Turn the page', next);
 }

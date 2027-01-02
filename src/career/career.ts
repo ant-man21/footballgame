@@ -5,7 +5,7 @@
 // rest of the league is quick-simmed. 10 games, then a 16-team state playoff
 // (8 teams in saves from before the league had 4 regions).
 import type { TeamStats } from '../drive';
-import { newStats } from '../drive';
+import { ground, newStats } from '../drive';
 import { type Side, Match } from '../match';
 import { type RatingKey, type Roster, makeRoster } from '../ratings';
 import { clamp } from '../util';
@@ -26,9 +26,10 @@ import {
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { Rng, newSeed } from './rng';
 import {
-  type Key, type Leader, type TargetLine, type TeamLines, type Weather, banquet, defenseSplit, dressBox, headlines, passText, receivingSplit, rushingSplit, stateLeaders, sumLines, teamQb, keyMet, keysFor, myHeadlines, rivalOf, rivalTrophy, statePoll, storyline,
+  type Key, type Leader, type TargetLine, type TeamLines, type Weather, banquet, dressBox, headlines, passText, stateLeaders, sumLines, teamQb, keyMet, keysFor, myHeadlines, rivalOf, rivalTrophy, statePoll, storyline,
   targetLine, teammateSignees, trashTalk, weatherFor,
 } from './news';
+import { type Box, type Passer, addPassers, passers, writeBox } from './box';
 import { CAREER_VERSION, saveCareer } from './save';
 import { archive, recordFrom } from './history';
 import { BATTLE_WEEK, type GameScript, type WeekScript, gameScript, makeScript, sharpShare, styleOf } from './script';
@@ -67,6 +68,7 @@ export interface WeekLog {
   weather?: string; // kickoff time and weather, in words
   script?: GameScript['tally']; // what the plays you had down from practice did
   team?: TeamLines; // your teammates' lines: receiving (the whole team's passing) and defense
+  box?: Box; // the rest of the box score (games from before it was kept lack it)
 }
 
 export interface CareerSave {
@@ -245,6 +247,28 @@ export class Career {
     return stateLeaders({ teams: s.teams, games: s.games, mySchool: s.schoolId, me: displayName(this.player), myLine: mine, myGp: gp, seed: s.seed, year: s.year });
   }
 
+  /** The QB who plays when you don't: the starter ahead of you, or the one behind you. */
+  get otherQb(): string { return this.s.starter?.name ?? this.s.roster.players.find((p) => p.slot === 'QB')!.name; }
+  /** Both teams' lines in one of your games: yours and theirs. */
+  boxOf(l: WeekLog): { us: TeamStats; them: TeamStats } | null {
+    const g = this.s.games.find((q) => q.week === l.week && played(q) && (q.home === this.s.schoolId || q.away === this.s.schoolId));
+    return g?.box ? (l.home ? { us: g.box.home, them: g.box.away } : { us: g.box.away, them: g.box.home }) : null;
+  }
+  /** A school's quarterback this season. */
+  qbOf(id: number): string { return teamQb(this.s.seed, this.s.year, id); }
+  /** What every team does and gives up in a game this season. */
+  teamAverages(): Map<number, { pf: number; pa: number; yf: number; ya: number; pass: number; rush: number }> {
+    const out = new Map(this.s.teams.map((t) => [t.id, { n: 0, pf: 0, pa: 0, yf: 0, ya: 0, pass: 0, rush: 0 }]));
+    for (const g of this.s.games) if (g.box && played(g)) for (const [id, own, opp, pf, pa] of [[g.home, g.box.home, g.box.away, g.hs!, g.as!], [g.away, g.box.away, g.box.home, g.as!, g.hs!]] as const) {
+      const t = out.get(id)!, r = ground(own).yds;
+      t.n++; t.pf += pf; t.pa += pa; t.pass += own.yards; t.rush += r; t.yf += own.yards + r; t.ya += opp.yards + ground(opp).yds;
+    }
+    for (const [id, t] of out) { if (!t.n) { out.delete(id); continue; } for (const k of ['pf', 'pa', 'yf', 'ya', 'pass', 'rush'] as const) t[k] /= t.n; }
+    return out;
+  }
+  /** Everybody who has thrown a pass for your team this season. */
+  passers(): Passer[] { return addPassers(this.s.log.map((l) => { const b = this.boxOf(l); return b ? passers(displayName(this.player), l.box?.qbs[0] ?? this.otherQb, b.us, l.line) : []; })); }
+
   /** Your teammates' season so far (receiving and defense). */
   teamTotals(): TeamLines { return sumLines(this.s.log.map((l) => l.team)); }
 
@@ -348,9 +372,9 @@ export class Career {
     }
     const rec = plan.rec, home = rec.home === s.schoolId;
     rec.hs = home ? us : them; rec.as = home ? them : us; rec.ot = ot;
-    const oppBox = dressBox(m.stats.cpu, plan.units.cpu.off - plan.units.you.def); // their box reads like the rest of the state's
+    const qb = plan.oppRoster.players.find((p) => p.slot === 'QB')!.name, second = this.otherQb;
+    const { their: oppBox, team, box } = writeBox(m, s.roster, plan.oppRoster, plan.units.cpu.off - plan.units.you.def, [s.role === 'backup' ? second : displayName(this.player), second, qb]);
     rec.box = home ? { home: { ...m.stats.you }, away: oppBox } : { home: oppBox, away: { ...m.stats.you } };
-    const team: TeamLines = { rec: receivingSplit(s.roster, m.stats.you), def: defenseSplit(s.roster, oppBox), run: rushingSplit(s.roster, m.stats.you) };
 
     const line = plan.kind === 'none' ? newStats() : diff(after, plan.pre);
     const won = us > them;
@@ -380,7 +404,7 @@ export class Career {
     const ev = this.eventFor(rec);
     const log: WeekLog = {
       week: rec.week, round: rec.round, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label,
-      line, grade, battle, gains, news, story: plan.story, rival: plan.rival || undefined, team, script: plan.script.tally.n ? plan.script.tally : undefined,
+      line, grade, battle, gains, news, story: plan.story, rival: plan.rival || undefined, team, box, script: plan.script.tally.n ? plan.script.tally : undefined,
       weather: `${plan.weather.time} - ${plan.weather.sky}, ${plan.weather.temp} DEGREES`,
     };
     if (grade !== null) { // the box score: your top target, the coach's keys, the player of the game

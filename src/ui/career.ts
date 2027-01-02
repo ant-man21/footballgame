@@ -26,7 +26,7 @@ import type { View } from '../view';
 import { widthOf, write } from '../type';
 import { type Rect, HELMET_W, T, accentOn, fill, helmet, inkOn, meter, rect, screenBg, slant, stars, starsWidth, theme } from './kit';
 import { type Choice, ROW, SIDE, bottomButton, drawDuel, drawHome, figures, frame, homeLayout, personTop, poster, prose, teamTop, title } from './pages';
-import { type Block, Book, type Filler, colW, head, menuRow, nice, para, ratingBlocks, rosterBlocks, say, space } from './book';
+import { type Block, Book, type Filler, colW, head, menuRow, nice, para, ratingBlocks, rosterBlocks, say, space, together } from './book';
 import { P, caption, edition, fitHead, headline, kicker, photo, print, spinIn, starRow, thin } from './paper';
 import * as press from './press';
 import { dayText, masthead } from './press';
@@ -37,6 +37,8 @@ import { Backdrop } from './backdrop';
 import { practicePage } from './practice';
 import { Match } from '../match';
 import { ball, cup, framed, medal, plaque, statue } from './art';
+import { type Game as BoxGame, boxBlocks, picker } from './box';
+import { careerBlocks, parts, seasonBlocks, teamBlocks } from './stats';
 
 const WOOD = '#8a5a34', WOOD_DARK = '#5f3b22'; // (signing day's table)
 type Screen = 'start' | 'create' | 'hub' | 'paper' | 'you' | 'team' | 'recruiting' | 'gameplan' | 'banquet' | 'ceremony' | 'history' | 'record' | 'gameday' | 'result' | 'summary' | 'signing' | 'done' | 'practice';
@@ -44,7 +46,7 @@ type Ctx = CanvasRenderingContext2D;
 const NAV = ['Home', 'Paper', 'You', 'Team', 'Recruiting'] as const, NAV_SCREENS: Screen[] = ['hub', 'paper', 'you', 'team', 'recruiting'];
 /** The screens that are newspaper pages. */
 const PRINTED: Screen[] = ['paper', 'banquet', 'history', 'record', 'result', 'summary', 'done'];
-const PAPER = ['News', 'Schedule', 'Standings', 'Rankings', 'Stats'] as const;
+const PAPER = ['News', 'Schedule', 'Standings', 'Rankings', 'Box score'] as const, BOX = 4;
 
 const cleanName = (s: string) => s.toUpperCase().replace(/[^A-Z' -]/g, '').trim().slice(0, 10);
 /** A stable pick from a list, by a string (so a screen redrawn every frame doesn't flicker). */
@@ -66,7 +68,10 @@ export class CareerScreens extends Book {
   confirmNew = false;
   pick: string | null = null; // recruiting / signing day: the school tapped once (tap again to confirm)
   exportNote: { text: string; color: string; until: number } | null = null; // EXPORT SAVE feedback
-  paperTab = 0; // NEWS / SCHEDULE / STANDINGS / RANKINGS / STATS
+  paperTab = 0; // NEWS / SCHEDULE / STANDINGS / RANKINGS / BOX SCORE
+  boxAt: number | null = null; // the box score that's open: which of this season's games (null: the last one)
+  youPart = 0; // RATINGS / SEASON / CAREER
+  teamPart = 0; // ROSTER / STATS
   private storyCache: { key: string; story: string | null } | null = null; // the hub's storyline for the next game
   // character creation
   first = 'JAKE';
@@ -219,6 +224,7 @@ export class CareerScreens extends Book {
     this.lastLog = c.finishGame(plan, stint);
     this.plan = null;
     this.screen = 'result';
+    this.boxAt = null;
     this.printedAt = performance.now();
     this.picture = stint || this.lastLog.kind !== 'none' ? this.game.photos.best : null;
     this.game.photos.load();
@@ -279,7 +285,7 @@ export class CareerScreens extends Book {
 
   // ---------- the pages ----------
 
-  protected where(): string { return [this.screen, this.paperTab].join(); }
+  protected where(): string { return [this.screen, this.paperTab, this.boxAt, this.youPart, this.teamPart].join(); }
 
   /** "Aug. 28": high school plays on Fridays, from the end of August. */
   private date(week: number, off = 0): string { return dayText(new Date(2026, 7, 28 + 7 * (week - 1) + off)); }
@@ -502,11 +508,11 @@ export class CareerScreens extends Book {
 
   // ---------- the season ----------
 
-  /** The paper: the news, the schedule, standings, rankings, everybody's numbers. */
+  /** The paper: the news, the schedule, standings, rankings, the box score of any game. */
   private renderPaper(ctx: Ctx, v: View): void {
     const c = this.career!, i = this.paperTab, us = this.side(c.s.schoolId);
-    press.tabs(this, ctx, v, ['', 'Schedule', 'Standings', 'Rankings', 'Stats'][i], PAPER, i, (k) => { this.paperTab = k; }, i ? `${us.mascot}, ${us.rec}` : `${us.mascot} ${us.rec}${us.rank ? `, No. ${us.rank}` : ''}`, `C${i + 1}`);
-    this.flow(ctx, v, press.body(v), [() => this.newsBlocks(ctx, v), () => this.scheduleBlocks(ctx, v), () => [...this.bracketBlocks(ctx, v), ...this.standingBlocks(ctx, v)], () => [...this.pollBlocks(ctx, v), space(8), ...this.nationBlocks(ctx, v)], () => this.statBlocks(ctx, v)][i](), this.seasonPhoto(ctx));
+    press.tabs(this, ctx, v, ['', 'Schedule', 'Standings', 'Rankings', 'Box score'][i], PAPER, i, (k) => { this.paperTab = k; this.boxAt = null; }, i ? `${us.mascot}, ${us.rec}` : `${us.mascot} ${us.rec}${us.rank ? `, No. ${us.rank}` : ''}`, `C${i + 1}`);
+    this.flow(ctx, v, press.body(v), [() => this.newsBlocks(ctx, v), () => this.scheduleBlocks(ctx, v), () => [...this.bracketBlocks(ctx, v), ...this.standingBlocks(ctx, v)], () => [...this.pollBlocks(ctx, v), space(8), ...this.stateBlocks(ctx, v), ...this.nationBlocks(ctx, v)], () => this.boxPage(ctx, v)][i](), this.seasonPhoto(ctx));
   }
   /** What the front page is about: your last game, or the next one before there was any. */
   private leadStory(ctx: Ctx): press.Lead {
@@ -530,14 +536,23 @@ export class CareerScreens extends Book {
       ...(others.length ? [space(6), press.head(ctx, 'Scores'), ...others.map((q) => { const win = winnerOf(q), at = (id: number) => nice(c.team(id).name); return press.row(ctx, v, { name: `${at(win)} ${Math.max(q.hs!, q.as!)}, ${at(q.home === win ? q.away : q.home)} ${Math.min(q.hs!, q.as!)}`, note: q.ot ? 'overtime' : '' }); })] : []),
     ];
   }
-  /** Your games and seasons, your team's numbers, the state's best. */
-  private statBlocks(ctx: Ctx, v: View): Block[] {
-    const c = this.career!, s = c.s, p = c.player, tot = this.seasonTotals(), started = s.log.length > 0;
-    return [
-      press.head(ctx, `${nice(p.first)} ${nice(p.last)}`), ...press.gameBlocks(ctx, v, tot, passerRating(tot).toFixed(1), s.log.map((l) => ({ lead: l.round ?? `${l.week}`, name: nice(c.team(l.opp).name), home: l.home, us: l.us, them: l.them, line: l.kind === 'none' ? null : l.line, grade: l.grade }))),
-      ...(started ? [space(8), ...press.teamStatBlocks(ctx, v, c.teamTotals()), space(8), ...this.stateBlocks(ctx, v)] : []),
-      ...(p.seasons.length ? [space(8), ...this.careerBlocks(ctx, v, p.seasons, p.awards)] : []),
-    ];
+  /** One of this season's games, as the box score wants it. */
+  private boxGame(l: WeekLog): BoxGame | null {
+    const c = this.career!, b = c.boxOf(l), o = c.team(l.opp), sc = c.school;
+    if (!b) return null;
+    const sky = l.weather ? say(l.weather).replace(/ - /g, ', ').replace(/([ap])m\b/gi, (_, a: string) => `${a.toUpperCase()}M`) : '';
+    return {
+      over: l.round ? nice(ROUND_NAMES[l.round]) : `Week ${l.week}`, note: [l.home ? 'At home' : 'On the road', sky].filter(Boolean).join('. '), ot: l.ot, me: displayName(c.player), mine: l.line, team: l.team, box: l.box,
+      us: { town: nice(sc.name), abbr: sc.abbr, pts: l.us, stats: b.us }, them: { town: nice(o.name), abbr: o.abbr, pts: l.them, stats: b.them }, other: l.box?.qbs[0] ?? c.otherQb, qb: l.box?.qbs[1] ?? c.qbOf(o.id),
+    };
+  }
+  private openBox(i: number): void { this.screen = 'paper'; this.paperTab = BOX; this.boxAt = i; }
+  /** The box score of your last game, or any other one of this season. */
+  private boxPage(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, log = c.s.log, i = clamp(this.boxAt ?? log.length - 1, 0, Math.max(0, log.length - 1)), l = log[i], g = l && this.boxGame(l), w = colW(v), name = (q: WeekLog) => (q.round ? { R1: '1st round', QF: 'Quarterfinal', SF: 'Semifinal', F: 'Final' }[q.round] : `Week ${q.week}`);
+    if (!g) { const o = c.nextGame ? nice(c.opponentOf(c.nextGame).name) : ''; return [together([press.head(ctx, 'No games yet'), press.para(ctx, o ? `The first box score of the season is in here the morning after ${o}.` : 'The season is over.', w)])]; }
+    const go = (k: number): [string, () => void] | null => (log[k] ? [name(log[k]), () => { this.boxAt = k; }] : null);
+    return [picker(this, ctx, g, go(i - 1), go(i + 1)), ...boxBlocks(ctx, v, g, w)];
   }
   /** What's under the schedule: who's next. Under the rankings: who's first. */
   private seasonPhoto(ctx: Ctx): Filler | null {
@@ -550,19 +565,20 @@ export class CareerScreens extends Book {
     const c = this.career!, s = c.s, mine = s.games.filter((g) => g.home === s.schoolId || g.away === s.schoolId);
     const line = (g: GameRec) => {
       const o = c.opponentOf(g), home = g.home === s.schoolId, done = played(g), us = home ? g.hs : g.as, them = home ? g.as : g.hs, region = o.region === c.school.region && !g.round && g.week > 3, now = g.week === s.week && !done;
-      return { ...press.row(ctx, v, {
+      const at = s.log.findIndex((l) => l.week === g.week), r = press.row(ctx, v, {
         lead: g.round ? '' : `${g.week}`, name: `${home ? '' : 'at '}${nice(o.name)}`, note: g.round ? nice(ROUND_NAMES[g.round]) : c.isRival(g) ? 'rival' : region ? 'region' : '', mine: now, bold: done && us! > them!,
         cells: [done ? press.score(us!, them!, g.ot) : { t: `${this.date(g.week)}   ${c.record(o.id).text}`, w: 44, color: P.soft }],
-      }) };
+      });
+      return at < 0 ? r : { ...r, draw: (x: number, y: number, w: number, top: boolean) => { this.on(`game-${g.week}`, rect(x - 3, y, w + 6, r.h), () => this.openBox(at)); r.draw(x, y, w, top); } };
     };
     const reg = mine.filter((g) => !g.round), po = mine.filter((g) => g.round);
-    return [press.head(ctx, `${nice(c.school.name)} ${s.year === 0 ? '' : ''}schedule`), ...reg.map(line), ...(po.length ? [space(6), press.head(ctx, 'Playoffs'), ...po.map(line)] : []), space(8), ...this.rivalStory(ctx, v)];
+    return [press.head(ctx, `${nice(c.school.name)} schedule`), ...reg.map(line), ...(po.length ? [space(6), press.head(ctx, 'Playoffs'), ...po.map(line)] : []), ...(s.log.length ? [space(3), press.aside(ctx, 'Touch a game for its box score.', colW(v))] : []), space(8), ...this.rivalStory(ctx, v)];
   }
   /** What the rivalry is about, under the schedule. */
   private rivalStory(ctx: Ctx, v: View): Block[] {
     const c = this.career!, s = c.s, o = c.team(c.rivalId), ser = c.rivalSeries(), g = s.games.find((q) => !q.round && (q.home === s.schoolId || q.away === s.schoolId) && c.opponentOf(q).id === o.id), town = nice(c.school.name), last = nice(c.player.last);
     const when = !g ? '' : played(g) ? ` This year ${winnerOf(g) === s.schoolId ? town : nice(o.name)} took it, ${Math.max(g.hs!, g.as!)}-${Math.min(g.hs!, g.as!)}.` : ` This year's game is on ${this.date(g.week)}${g.home === s.schoolId ? ' at home' : ` at ${nice(o.name)}`}.`;
-    return press.feature(ctx, v, `Every year, ${this.prize()}`, [`${town} and ${nice(o.name)} play for ${this.prize()}, and it stays with the winner until the next one.${when}`, ser.w + ser.l ? `${last} has won ${ser.w === 0 ? 'none' : ser.w} of ${some(ser.w + ser.l, 'game')} against the ${nice(o.mascot)}.` : `${last} has not played against the ${nice(o.mascot)} yet.`]);
+    return press.feature(ctx, v, `Every year, ${this.prize()}`, [`${town} and ${nice(o.name)} play for ${this.prize()}, and it stays with the winner until the next one.${when}`, ser.w + ser.l === 1 ? `${last} ${ser.w ? 'won' : 'lost'} the only game played against the ${nice(o.mascot)} so far.` : ser.w + ser.l ? `${last} has won ${ser.w === 0 ? 'none' : ser.w} of ${some(ser.w + ser.l, 'game')} against the ${nice(o.mascot)}.` : `${last} has not played against the ${nice(o.mascot)} yet.`]);
   }
   private standingBlocks(ctx: Ctx, v: View): Block[] {
     const c = this.career!, s = c.s, regular = s.games.filter((g) => !g.round), n = regionCount(s.teams), mine = c.school.region;
@@ -578,7 +594,7 @@ export class CareerScreens extends Book {
     const c = this.career!, s = c.s, poll = s.poll ?? statePoll(s.teams, s.games), prev = s.pollPrev, mine = poll.indexOf(s.schoolId) + 1;
     return [press.head(ctx, `The state, ${this.after().toLowerCase()}`, [{ t: 'Record', w: 24 }, { t: '', w: 17 }]), ...poll.slice(0, 10).map((id, i) => press.row(ctx, v, { lead: `${i + 1}`, name: nice(c.team(id).name), mine: id === s.schoolId, cells: [{ t: c.record(id).text, w: 24 }, prev ? press.moveCell(prev.indexOf(id) + 1, i + 1, 10) : { t: '', w: 17 }] })),
       ...(mine > 10 ? [space(5), press.aside(ctx, `${nice(c.school.name)} is ${nth(mine)} of ${poll.length}.`, colW(v))] : []),
-      ...(s.headlines?.length ? [space(8), press.head(ctx, 'Around the state'), ...s.headlines.map((q) => press.para(ctx, line(q), colW(v)))] : [])];
+    ];
   }
   private nationBlocks(ctx: Ctx, v: View): Block[] {
     const c = this.career!, s = c.s, n = s.nation;
@@ -601,10 +617,15 @@ export class CareerScreens extends Book {
 
   private seasonTotals(): TeamStats { return this.career!.s.log.reduce((t, l) => { for (const k of Object.keys(t) as (keyof TeamStats)[]) t[k] += l.line[k] ?? 0; return t; }, newStats()); }
 
-  /** You: how good you are, and what you work on between games. */
+  /** You: how good you are and what you work on, this season's numbers, and the seasons before it. */
   private renderYou(ctx: Ctx, v: View): void {
     const c = this.career!, s = c.s, p = c.player, B = personTop(ctx, v, c.school.colors, c.school.abbr, this.passer('cock', 2.8), `${p.first} ${p.last}`, `No. ${jerseyNo(p)}, ${say(CLASS_NAMES[s.year]).toLowerCase()}, ${archName(p.archetype).toLowerCase()}`, qbOvr(p));
-    this.flow(ctx, v, B.win, [...ratingBlocks(this, ctx, v, p, s.focus, (f) => { s.focus = f; this.save(); }, B.w), ...(p.awards.length ? [space(6), head(ctx, 'Honors'), ...p.awards.slice().reverse().map((a) => para(ctx, nice(a), B.w))] : [])], null, 1, B.x, B.w);
+    const win = parts(this, ctx, B.win, B.x, B.w, ['Ratings', 'Season', 'Career'], this.youPart, (i) => { this.youPart = i; });
+    this.flow(ctx, v, win, [
+      () => ratingBlocks(this, ctx, v, p, s.focus, (f) => { s.focus = f; this.save(); }, B.w),
+      () => seasonBlocks(this, ctx, B.w, this.seasonTotals(), s.log.map((l) => { const o = c.team(l.opp); return { lead: '', name: `${l.home ? '' : 'at '}${nice(o.name)}`, colors: o.colors, us: l.us, them: l.them, line: l.kind === 'none' ? null : l.line, grade: l.grade }; }), (i) => this.openBox(i)),
+      () => careerBlocks(ctx, B.w, p.seasons.map((q) => ({ name: nice(CLASS_NAMES[q.year]), record: q.record, finish: say(q.finish), stats: q.stats, games: q.gp, note: `${nice(q.role)}, ${q.gp ? some(q.gp, 'game') : 'did not play'}. ${q.avg !== undefined ? `Grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall, ${some(q.stars, 'star')}.` })), p.awards, 'Your first season is under way. It goes here when it ends.'),
+    ][this.youPart](), null, 1, B.x, B.w);
   }
   private careerBlocks(ctx: Ctx, v: View, seasons: CareerRecord['seasons'], awards: string[]): Block[] {
     const w = colW(v);
@@ -617,13 +638,20 @@ export class CareerScreens extends Book {
   }
   private renderTeam(ctx: Ctx, v: View): void {
     const c = this.career!, us = this.side(c.s.schoolId), top = teamTop(ctx, v, c.school, `${nice(c.school.mascot)}, ${us.rec}${us.rank ? `, No. ${us.rank} in the state` : ''}`);
-    this.flow(ctx, v, rect(0, top, v.w, frame(v).bottom - top), rosterBlocks(ctx, v, c.rosterWithYou(), displayName(c.player)));
+    const win = parts(this, ctx, rect(0, top, v.w, frame(v).bottom - top), SIDE, v.w - 2 * SIDE, ['Roster', 'Stats'], this.teamPart, (i) => { this.teamPart = i; });
+    this.flow(ctx, v, win, this.teamPart ? this.teamStats(ctx, v) : rosterBlocks(ctx, v, c.rosterWithYou(), displayName(c.player)));
+  }
+  /** What your team does in a game and where that puts it in the state, and who does it. */
+  private teamStats(ctx: Ctx, v: View): Block[] {
+    const c = this.career!, s = c.s, gp = s.log.length, all = c.teamAverages(), me = all.get(s.schoolId);
+    const at = (name: string, k: keyof NonNullable<typeof me>, best: 1 | -1) => { const n = me?.[k] ?? 0, place = 1 + [...all.values()].filter((t) => best * (t[k] - n) > 0.001).length; return { name, value: k === 'pf' || k === 'pa' ? n.toFixed(1) : `${Math.round(n)}`, rank: nth(place), good: place <= 3 }; };
+    return teamBlocks(ctx, v, gp, me ? [at('Points', 'pf', 1), at('Points allowed', 'pa', -1), at('Yards', 'yf', 1), at('Yards allowed', 'ya', -1), at('Passing yards', 'pass', 1), at('Rushing yards', 'rush', 1)] : [], `Of ${s.teams.length} in the state`, c.passers(), c.teamTotals(), colW(v));
   }
   private stateBlocks(ctx: Ctx, v: View): Block[] {
     const c = this.career!, s = c.s, L = c.leaders();
-    if (!L.length) return [press.aside(ctx, 'No games yet.', colW(v))];
+    if (!L.length) return [];
     const list = (text: string, k: 'pf' | 'pa', best: 1 | -1) => [press.head(ctx, text, [{ t: 'A game', w: 24 }]), ...s.teams.map((t) => t.id).sort((a, b) => best * (this.perGame(b, k) - this.perGame(a, k))).slice(0, 5).map((id, i) => press.row(ctx, v, { lead: `${i + 1}`, name: nice(c.team(id).name), mine: id === s.schoolId, cells: [{ t: this.perGame(id, k).toFixed(1), w: 24 }] })), space(7)];
-    return [press.head(ctx, 'Passing', [{ t: 'Yards', w: 26 }, { t: 'TD', w: 16 }]), ...L.slice(0, 10).map((l, i) => press.row(ctx, v, { lead: `${i + 1}`, name: nice(l.name), note: nice(c.team(l.school).name), mine: l.you, cells: [{ t: yds(l.yds), w: 26 }, { t: `${l.td}`, w: 16 }] })), space(7),
+    return [press.head(ctx, 'Passing leaders', [{ t: 'Yards', w: 26 }, { t: 'TD', w: 16 }]), ...L.slice(0, 10).map((l, i) => press.row(ctx, v, { lead: `${i + 1}`, name: nice(l.name), note: nice(c.team(l.school).name), mine: l.you, cells: [{ t: yds(l.yds), w: 26 }, { t: `${l.td}`, w: 16 }] })), space(7),
       ...list('Best offenses', 'pf', 1), ...list('Best defenses', 'pa', -1)];
   }
   /** Points a team scores (pf) or gives up (pa) a game. */
@@ -758,6 +786,7 @@ export class CareerScreens extends Book {
       report: sat ? null : { label: say(l.label || 'The quarterback'), grade: l.grade, line: l.line, keys: l.keys ?? [] }, battle: l.battle !== null && this.battleBefore !== null ? [this.battleBefore, l.battle] : null, gains: l.gains, potg: l.potg ? nice(l.potg) : null,
       about: `About ${last}`, news: l.news.map(press.item), elsewhere: { name: 'Around the state', items: (c.s.headlines ?? []).map(line) },
       scores: { name: 'Scores', list: others.map((g) => { const win = winnerOf(g); return { win: nice(c.team(win).name), lose: nice(c.team(g.home === win ? g.away : g.home).name), a: Math.max(g.hs!, g.as!), b: Math.min(g.hs!, g.as!), ot: !!g.ot }; }) },
+      box: (w) => { const g = this.boxGame(l); return g ? boxBlocks(ctx, v, g, w, 'The box score') : []; },
     }, () => this.toHub());
   }
 

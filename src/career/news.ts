@@ -315,11 +315,11 @@ export function banquet(o: {
  * and every result) stay exactly as played. edge: that offense minus the defense
  * it faced, in rating points.
  */
-export function dressBox(st: TeamStats, edge: number): TeamStats {
+export function dressBox(st: TeamStats, edge: number, part = 1): TeamStats { // (part: how much of a game it is)
   const e = clamp(edge, -12, 12);
   const pct = clamp(0.61 + e * 0.009, 0.45, 0.74); // completion rate: good offenses hit more
   const att = Math.max(st.att, Math.round(st.cmp / pct + (Math.random() - 0.5) * 3));
-  const meanSacks = 1.7 * clamp(1 - e * 0.06, 0.4, 2); // weak lines give up more
+  const meanSacks = 1.7 * part * clamp(1 - e * 0.06, 0.4, 2); // weak lines give up more
   let sacks = 0;
   for (let i = 0; i < 30; i++) if (Math.random() < meanSacks / 30) sacks++;
   return { ...st, att, sacks: st.sacks + sacks, plays: st.plays + (att - st.att) + sacks };

@@ -31,10 +31,17 @@ export interface PlayRaw {
   touchdown: boolean;
   outOfBounds: boolean;
   back?: boolean; // a run by the back (not the QB)
+  who?: Man; // on the field: who had the ball
+  by?: Man; // and who stopped him (a tackle, a sack, an interception)
+  live?: boolean; // played on the field, so the names are known
 }
+/** A player in a box score. */
+export interface Man { name: string; pos: string }
 export const rawFromSim = (sim: Sim): PlayRaw => ({
   result: sim.result!, yards: (LOS_Y - sim.spotY) / YD, touchdown: sim.touchdown, outOfBounds: sim.outOfBounds, back: sim.handed || undefined,
+  live: true, who: man(sim.carrier), by: man(sim.stopper),
 });
+const man = (a: Sim['carrier']): Man | undefined => (a?.pl ? { name: a.pl.name, pos: a.pl.pos } : undefined);
 
 /** A team's (or a QB's) line. yards / tds are passing; rush / ryds / rtd are QB runs, car / cyds / ctd the backs' (older saves lack them: read with ?? 0). */
 export interface TeamStats { plays: number; yards: number; tds: number; cmp: number; att: number; int: number; sacks: number; rush: number; ryds: number; rtd: number; car: number; cyds: number; ctd: number }
