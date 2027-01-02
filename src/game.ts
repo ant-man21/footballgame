@@ -99,6 +99,8 @@ export interface Screens {
   move(p: Vec): void;
   up(p: Vec, v: View): void;
   render(ctx: CanvasRenderingContext2D, v: View): void;
+  /** Which page is open. */
+  readonly at: string;
 }
 
 const HALFTIME_SECS = 30; // the halftime show waits this long for a tap
@@ -839,6 +841,22 @@ export class Game {
     const live = this.sim.phase === 'live' || this.sim.phase === 'air' || this.sim.phase === 'run';
     return !(this.screen === 'play' && live) && this.screen !== 'final' && this.match.timeouts.you > 0;
   }
+
+  /**
+   * What a touch would land on (main.ts): when this changes, touches wait for a
+   * moment, so the second half of a double tap doesn't press something on a page
+   * you haven't seen yet. null: a play is going on, every touch counts at once.
+   */
+  get page(): string | null {
+    if (this.rosterView) return `team${this.rosterView.confirmNew}`;
+    if (this.screen === 'career') return this.careerScreens?.at ?? 'career';
+    if (this.menu?.showSettings) return 'settings';
+    if (this.pauseOpen) return `pause${this.confirmRestart}${this.confirmSim}`;
+    if (this.screen === 'play') return this.onOffense && this.sim.phase === 'presnap' ? 'line' : null;
+    return this.screen === 'title' ? `title${this.menu?.pickLevel}` : this.screen === 'huddle' ? `huddle${this.menu?.side}` : this.screen;
+  }
+  /** One of the pages that are a Book (the career, TEAM) is open. */
+  get onBook(): boolean { return !!this.rosterView || this.screen === 'career'; }
 
   pointerDown(p: Vec): void {
     if (this.screen === 'career' && this.careerScreens && !this.rosterView) { this.careerScreens.down(p); return; } // (a touch counts when the finger lifts: a drag scrolls the page)

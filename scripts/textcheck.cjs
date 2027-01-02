@@ -121,7 +121,7 @@ if (require.main === module) (async () => {
     await pages('trophy case', () => { const u = window.__careerUI, r = u.career.s.recruit; u.career.sign(r.offers[0] ?? window.__recruiting.walkOns(r, u.career.s.state)[0].id); u.screen = 'done'; });
     await look('start again', career, { screen: 'start' });
     await pages('past careers', () => { window.__careerUI.openHistory(); });
-    await page.evaluate(() => { window.__careerUI.goToCollege(true); });
+    await page.evaluate(() => { window.__careerUI.goToCollege(); });
     for (const week of [1, 7, 13, 25]) {
       await page.evaluate((n) => window.__weeks(window.__careerUI.college.career, n), week === 1 ? 0 : week === 25 ? 12 : 6);
       for (let i = 0; i < 3; i++) await pages(`college you ${i} week ${week}`, college, { screen: 'you', youPart: i });
@@ -133,6 +133,12 @@ if (require.main === module) (async () => {
     }
     await pages('college summary', () => { const u = window.__careerUI.college; window.__weeks(u.career, 20); u.screen = 'summary'; });
     await pages('the end of college', college, { screen: 'done' });
+    // the start page with more than one career on it
+    await pages('start from college', () => { window.__careerUI.open(); });
+    await look('erase from college', () => { window.__careerUI.press('wipe', window.__game.view); });
+    await pages('past career with college', () => { const u = window.__careerUI; u.openHistory(); u.press('career0', window.__game.view); });
+    await pages('start with four', () => { const u = window.__careerUI, q = u.college.career.s; if (q.phase === 'done') { q.phase = 'season'; u.college.career.save?.(); } for (const [a, b] of [['CHRISTOPHER', 'WASHINGTON'], ['ELI', 'FITZGERALD'], ['MASON', 'REED']]) u.create(a, b, 'GA', 'dual'); u.open(); u.press('new', window.__game.view); });
+    await look('erase a career', () => { window.__careerUI.press('wipe', window.__game.view); });
     await browser.close();
   };
   await Promise.all(Object.entries(PHONES).map(phone));

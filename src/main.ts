@@ -132,21 +132,52 @@ function toLogical(e: PointerEvent) {
   return turned ? { x: r.right - (p.y / v.h) * r.width, y: r.top + (p.x / v.w) * r.height } : { x: r.left + ((p.x + v.before) / (v.w + v.before + v.after)) * r.width, y: r.top + ((p.y + v.top) / (v.h + v.top + v.below)) * r.height };
 };
 
+/**
+ * One touch does one thing. When a touch has changed the page, another one on
+ * the same spot right after it is the rest of a double tap; when the page
+ * changed by itself, any touch right after it was meant for the page before.
+ * Such a touch is dropped, unless the finger slides (a throw is never half a
+ * double tap) or stays down until the moment (SETTLE, ms) is over. The moment starts when the new page is on the
+ * screen: some take a while to paint, and the phone hands us a touch late then.
+ */
+const SETTLE = 350, SAME = 50;
+type Spot = { x: number; y: number };
+let pageSeen: string | null = null, pageAt = Infinity, pageBy: Spot | null = null, held: { from: Spot; to: Spot; page: Spot; at: number; frames: number } | null = null;
+/** Looks whether the page has changed (by: where the touch that may have done it is, in page pixels); true once it's been there for a moment. */
+function settled(by: Spot | null = null, now = performance.now()): boolean {
+  const k = game.page;
+  if (k !== pageSeen) { pageSeen = k; pageAt = Infinity; pageBy = by; } // (frame() says when it's drawn)
+  return k === null || now - pageAt >= SETTLE;
+}
+const tooSoon = (e: PointerEvent): boolean => !settled(null, e.timeStamp) && (!pageBy || Math.hypot(e.clientX - pageBy.x, e.clientY - pageBy.y) < SAME);
+(window as unknown as { __settled: unknown }).__settled = () => settled(); // tests
+
+/** The touch that had to wait counts after all. */
+function letGo(): void { const h = held!; held = null; game.pointerDown(h.from); game.pointerMove(h.to); }
+
 let activePointer: number | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (activePointer !== null) return; // ignore extra fingers
   activePointer = e.pointerId;
   canvas.setPointerCapture(e.pointerId);
-  game.pointerDown(toLogical(e));
   e.preventDefault();
+  const p = toLogical(e);
+  if (tooSoon(e)) { held = { from: p, to: p, page: { x: e.clientX, y: e.clientY }, at: e.timeStamp, frames: 0 }; return; }
+  game.pointerDown(p);
+  settled({ x: e.clientX, y: e.clientY });
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerId === activePointer) game.pointerMove(toLogical(e));
+  if (e.pointerId !== activePointer) return;
+  if (!held) { game.pointerMove(toLogical(e)); return; }
+  held.to = toLogical(e);
+  if (Math.hypot(e.clientX - held.page.x, e.clientY - held.page.y) > 24) letGo();
 });
 const end = (e: PointerEvent) => {
   if (e.pointerId !== activePointer) return;
   activePointer = null;
-  game.pointerUp(toLogical(e));
+  if (held) { held = null; return; }
+  game.pointerUp(e.type === 'pointercancel' && game.onBook ? { x: -1e4, y: -1e4 } : toLogical(e)); // (the phone took the touch away: that presses nothing)
+  settled({ x: e.clientX, y: e.clientY });
   const after = game.afterTap; // e.g. EXPORT SAVE: the clipboard needs the finger lifting
   game.afterTap = null;
   if (after && e.type === 'pointerup') after();
@@ -176,11 +207,14 @@ function frame(now: number) {
     box.style.transition = 'opacity 0.18s';
     box.style.opacity = '1';
   }
+  if (held && settled() && performance.now() - held.at > 200 && held.frames++ > 1) letGo(); // (a frame or two more: on a busy phone we hear late that the finger is gone)
   const steps = Math.ceil(dt / 0.018); // (a phone at 30 frames a second takes two steps a frame: the play goes the same as at 60)
   for (let i = 0; i < steps; i++) game.update(dt / steps);
   ctx.setTransform(HD, 0, 0, HD, game.view.before * HD, game.view.top * HD);
   ctx.imageSmoothingEnabled = false;
   game.render(ctx);
+  settled();
+  if (pageAt === Infinity) pageAt = performance.now();
   statusBar();
   const work = performance.now() - start;
   game.log.tick(game, gap, work);

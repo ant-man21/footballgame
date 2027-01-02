@@ -4,6 +4,7 @@
 // when the finger lifts, so the copy runs from the pointerup handler (see
 // Game.afterTap). If the clipboard is unavailable, the text is shown in a box
 // to select and copy by hand.
+import { COLLEGE_KEY } from '../career/college';
 import { CAREER_KEY } from '../career/save';
 
 /** The text that gets copied: a small header and the raw saves. */
@@ -11,7 +12,7 @@ export function exportText(): string {
   const read = (k: string) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } };
   return JSON.stringify({
     game: 'footballgame', build: __BUILD__, exported: new Date().toISOString(),
-    settings: read('footballgame.settings'), career: read(CAREER_KEY),
+    settings: read('footballgame.settings'), career: read(CAREER_KEY), college: read(COLLEGE_KEY),
   });
 }
 

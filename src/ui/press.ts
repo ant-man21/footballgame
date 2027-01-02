@@ -21,7 +21,7 @@ type Two = [string, string];
 
 // ---------- the frame of a page ----------
 /** What's printed at the top of every page: the paper, the day, the section. Set by the career before it draws a page. */
-export const masthead = { paper: 'Foot Ball', day: '' };
+export const masthead = { paper: 'Pig Skin', day: '' };
 /** Where things go: the line at the top, the title, the tabs, what the page is about (bar = false: no bar at the bottom). */
 export function frame(v: View, bottomBar = true): { folio: number; title: number; tabs: number; top: number; bottom: number } {
   const bottom = plain(v, bottomBar).bottom;

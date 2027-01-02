@@ -5,6 +5,7 @@
 // active career (live, from its save) and the finished ones.
 import type { TeamStats } from '../drive';
 import type { CareerSave } from './career';
+import { type CollegeSave, type CSeason, classOf, linked } from './college';
 import { rivalOf, rivalTrophy } from './news';
 import { qbOvr } from './player';
 
@@ -24,7 +25,10 @@ export interface CareerRecord {
   stars: number; ovr: number;
   rival?: { trophy: string; vs: string; w: number; l: number };
   saved: string; // when it was archived (ISO date)
+  college?: CollegeYears; // what he did after that
 }
+/** His college career so far (over: no more to come). */
+export interface CollegeYears { id: string; cls: string; over: boolean; seasons: CSeason[]; awards: string[] }
 
 export function loadHistory(): CareerRecord[] {
   try {
@@ -63,9 +67,20 @@ export function archive(rec: CareerRecord): void {
   if (rec.status !== 'graduated') return;
   const list = loadHistory();
   const i = list.findIndex((x) => x.id === rec.id);
-  if (i >= 0) list[i] = rec; else list.unshift(rec);
+  if (i >= 0) list[i] = { ...rec, college: rec.college ?? list[i].college }; else list.unshift(rec);
   saveHistory(list);
 }
+
+/** His college years go into his record (over: this is all there will be). */
+export function archiveCollege(s: CollegeSave, over = s.phase === 'done'): void {
+  const list = loadHistory(), rec = list.find((r) => (r.id | 0) === linked(s.seed));
+  if (!rec) return;
+  const college = collegeYears(s, over);
+  if (JSON.stringify(rec.college) === JSON.stringify(college)) return;
+  rec.college = college;
+  saveHistory(list);
+}
+const collegeYears = (s: CollegeSave, over: boolean): CollegeYears => ({ id: s.schoolId, cls: classOf(s), over, seasons: s.seasons, awards: s.awards });
 
 /** A pasted EXPORT SAVE (or a bare career save) as a record; null if it isn't one. */
 export function recordFromText(text: string): CareerRecord | null {
@@ -75,7 +90,9 @@ export function recordFromText(text: string): CareerRecord | null {
     const o = JSON.parse(text.slice(a, b + 1));
     const s = (o && o.career ? o.career : o) as CareerSave;
     if (!s || !s.player || !Array.isArray(s.teams) || typeof s.seed !== 'number') return null;
-    return recordFrom(s, o.settings?.difficulty ?? 'pro');
+    const rec = recordFrom(s, o.settings?.difficulty ?? 'pro'), co = o.college as CollegeSave | null;
+    if (co?.player && Array.isArray(co.seasons) && linked(co.seed) === (s.seed | 0)) rec.college = collegeYears(co, co.phase === 'done');
+    return rec;
   } catch { return null; }
 }
 

@@ -3,14 +3,15 @@
 import { C } from '../config';
 import { type Passer } from '../career/box';
 import { type TeamLines, yds } from '../career/news';
-import { letterGrade, passerRating } from '../career/player';
+import { CLASS_NAMES, type SeasonLine, letterGrade, passerRating } from '../career/player';
 import type { TeamStats } from '../drive';
 import { write } from '../type';
 import type { View } from '../view';
 import { type Block, type Book, head, para, row, space, together } from './book';
 import { type Rect, HELMET_W, T, helmet, rect, rule, tab } from './kit';
 import { type Cell, figures } from './pages';
-import { nice } from './words';
+import { some } from './stories';
+import { nice, say } from './words';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -49,6 +50,9 @@ export function seasonBlocks(book: Book, ctx: Ctx, w: number, total: TeamStats, 
     space(3), para(ctx, 'Touch a game for its box score.', w, T.faint, 4.6),
   ];
 }
+
+/** His high school seasons, for You > Career (in college too). */
+export const highSchoolYears = (seasons: SeasonLine[]): Year[] => seasons.map((q) => ({ name: nice(CLASS_NAMES[q.year]), record: q.record, finish: say(q.finish), stats: q.stats, games: q.gp, note: `${nice(q.role)}, ${q.gp ? some(q.gp, 'game') : 'did not play'}. ${q.avg !== undefined ? `Grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall, ${some(q.stars, 'star')}.` }));
 
 export interface Year { name: string; record: string; finish: string; stats: TeamStats; games: number; note: string }
 /** Every season so far, the latest first, under what they come to. */

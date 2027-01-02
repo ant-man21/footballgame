@@ -5,6 +5,7 @@
 // (timeout, settings, restart), the clock between plays and the two-minute
 // warning, auto-play a whole game, and check every call fields 11 players.
 // Usage: npm run build && npx vite preview --port 4173 &  then  npm run test:smoke
+// It runs in parts, side by side, each with a browser of its own (about a minute); PART=game runs one of them alone.
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), os = require('os');
 const { watch, PHONES, notch } = require('./textcheck.cjs');
@@ -12,7 +13,21 @@ const { watch, PHONES, notch } = require('./textcheck.cjs');
 const URL = process.env.GAME_URL || 'http://localhost:4173/';
 const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog.json`;
 
-(async () => {
+const PARTS = ['title', 'game', 'rules', 'career'];
+
+/** All the parts at once; their output one after the other, and SMOKE OK at the end if all of them are. */
+async function everything() {
+  const { spawn } = require('child_process');
+  const runs = PARTS.map((part) => new Promise((done) => {
+    const p = spawn(process.execPath, [__filename], { env: { ...process.env, PART: part } }); let text = '';
+    p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
+    p.on('close', (code) => { console.log(`--- ${part}\n${text.trimEnd()}`); done(code === 0 && text.trimEnd().endsWith('PART OK')); });
+  }));
+  const ok = await Promise.all(runs);
+  if (ok.every(Boolean)) console.log('SMOKE OK'); else { console.error(`SMOKE FAIL: ${PARTS.filter((_, i) => !ok[i]).join(', ')}`); process.exit(1); }
+}
+
+async function smoke(part) {
   const browser = await chromium.launch();
   const context = await browser.newContext({ ...devices['Pixel 7'] });
   const page = await context.newPage();
@@ -23,20 +38,26 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
 
   const G = (fn, arg) => page.evaluate(fn, arg);
   const toScreen = (p) => G((p) => window.__toPage(p), p); // logical -> page pixels (a game is turned sideways on an upright phone)
-  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const finger = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const touch = async (type, pts) => { if (type === 'touchStart') await settle(); await finger(type, pts); };
+  const settle = () => page.waitForFunction(() => window.__settled(), null, { polling: 20 }); // (right after the page changes a touch on the same spot doesn't count)
   const tap = async (p) => { await touch('touchStart', [await toScreen(p)]); await touch('touchEnd', []); };
   const phase = () => G(() => window.__game.sim.phase);
   const waitPhase = (ph, timeout = 10000) =>
     page.waitForFunction((ph) => window.__game.sim.phase === ph, ph, { timeout });
   const check = (cond, msg) => { if (!cond) throw new Error(msg); console.log('ok  ' + msg); };
 
-  // 0. Title screen: PLAY NOW / CAREER / TEAM / SETTINGS; the game options live in SETTINGS.
   const mid = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
   // the career's pages know where everything on them is: touch it by its name, with a real finger
   const spot = (id) => G((id) => window.__careerUI.spot(id, window.__game.view), id);
   const press = async (id) => { const r = await spot(id); if (!r) throw new Error(`nothing called ${id} on this page (${await G(() => window.__careerUI.screen)})`); await tap(mid(r)); };
-  check(await G(() => window.__game.screen === 'title' && !window.__game.menu.showSettings), 'the game opens on the title screen (no settings on it)');
   const tt = await G(() => { const g = window.__game; return g.menu.titleLayout(g.view); });
+  // (what the parts share)
+  const offense = `const g = window.__game; g.match.offense = 'you'; g.match.drive.down = 1; g.match.drive.toGo = 10; g.match.drive.ballOn = 25; g.match.clockRunning = false;`;
+
+  if (part === 'title') {
+  // 0. Title screen: PLAY NOW / CAREER / TEAM / SETTINGS; the game options live in SETTINGS.
+  check(await G(() => window.__game.screen === 'title' && !window.__game.menu.showSettings && document.title === 'Pig Skin'), 'the game opens on the title screen (no settings on it), and it\'s called Pig Skin');
   await page.screenshot({ path: `${OUT}/smoke-title.png` });
   // behind it a game goes on, seen from the sideline; the page fills a tall phone, and the buttons are where they look
   const live = await G(() => {
@@ -113,7 +134,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   // ...and shown from the sideline: real plays that end the way the simulation did
   const show = await G(() => {
     const g = window.__game, C = CanvasRenderingContext2D.prototype, put = C.putImageData, pic = C.drawImage, out = { shows: 0, plays: 0, wrong: [], frames: 0, puts: 0, pics: 0, secs: [], ends: 0, skip: null, tap: 0, off: null };
-    const h = document.getElementById('game').getContext('2d'), step = () => { g.update(1 / 60); g.render(h); out.frames++; };
+    const h = document.getElementById('game').getContext('2d'), step = () => { g.update(1 / 60); g.filmMs = 0; g.render(h); out.frames++; }; // (filmMs: a slow phone draws every other picture)
     C.putImageData = function (...a) { if (this === g.fieldCtx) out.puts++; return put.apply(this, a); };
     C.drawImage = function (...a) { if (this === g.fieldCtx) out.pics++; return pic.apply(this, a); };
     const drive = () => { g.match.offense = 'cpu'; g.match.kickoffBy = null; g.match.tryFor = null; g.match.tryChoice = false; Object.assign(g.match, { quarter: 1, clock: 150, over: false }); Object.assign(g.match.drive, { ballOn: 25, ballX: 0, down: 1, toGo: 10 }); g.startHuddle(); };
@@ -180,6 +201,16 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(await G(() => { const g = window.__game; const ok = g.screen === 'huddle' && !g.intro && g.match.clockText === '3:00'; g.introEnabled = false; return ok; }), 'pregame: a tap skips to the opening huddle');
   check(await G(() => { const g = window.__game; g.pickPlay(window.__plays[0]); const ok = g.sim.actors.every((a) => a.pl && a.pl.ovr > 0); g.startHuddle(); return ok; }), 'every player on the field has ratings');
 
+  }
+
+  const pro = async () => { // PLAY NOW > PRO with 3:00 quarters
+    await G(() => { const g = window.__game; g.settings.quarter = '3'; localStorage.setItem('footballgame.settings', JSON.stringify(g.settings)); });
+    await tap(mid(tt.play));
+    await tap(mid(await G(() => { const g = window.__game; return g.menu.levelLayout(g.view).pro; })));
+  };
+
+  if (part === 'game') {
+  await pro();
   // 1. Every defensive call accounts for all 11 defenders, for every play.
   const bad = await G(() => {
     const g = window.__game; const out = [];
@@ -241,7 +272,6 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   // 2. Drive starts at our own 25, 1st & 10.
   check(await G(() => window.__game.match.drive.spotText === 'OWN 25' && window.__game.match.drive.downText === '1ST & 10' && window.__game.match.quarter === 1), 'game starts in Q1, 1ST & 10 at OWN 25');
   // keep the tests below on offense regardless of what happens (e.g. an interception)
-  const offense = `const g = window.__game; g.match.offense = 'you'; g.match.drive.down = 1; g.match.drive.toGo = 10; g.match.drive.ballOn = 25; g.match.clockRunning = false;`;
 
   // 3. Playbook menu: opens on launch; switch tab and pick a play by touch.
   check(await G(() => window.__game.screen === 'huddle' && window.__game.menuOpen), 'the game opens in the huddle: call a play');
@@ -655,7 +685,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await tap({ x: pbtn.x + pbtn.w / 2, y: pbtn.y + pbtn.h / 2 });
   await tap(c(pz.title));
   check(await G(() => window.__game.screen === 'title'), 'MAIN MENU goes back to the title screen');
-  await tap({ x: tl.done.x + tl.done.w / 2, y: tl.done.y + tl.done.h / 2 });
+  await tap(mid(await G(() => window.__game.menu.settingsLayout(window.__game.view).done)));
 
   // 12. Clock: it runs between plays when it's running, and stops at the two-minute warning.
   const clk = await G(() => {
@@ -665,6 +695,17 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   });
   check(clk.clock === 120 && !clk.running && clk.toast === 'TWO-MINUTE WARNING', `clock ran in the huddle and stopped at the two-minute warning (${clk.clock}s, "${clk.toast}")`);
 
+  await G(() => { const g = window.__game; g.autoplay = false; g.level = 'pro'; g.newGame(); });
+  { // the line has only just come up: a tap there is the rest of a double tap (on the play card), a throw counts
+    const q = await toScreen({ x: 160, y: 110 }), line = () => G(() => { const g = window.__game; g.match.offense = 'you'; g.match.clockRunning = false; g.startHuddle(); g.pickPlay(window.__plays.find((x) => x.id === 'mesh')); });
+    await line(); await finger('touchStart', [q]); await finger('touchEnd', []); await page.waitForTimeout(80); const tapped = await phase();
+    await settle(); await line(); await finger('touchStart', [q]); for (let i = 1; i <= 4; i++) await finger('touchMove', [{ x: q.x - 12 * i, y: q.y }]); const pulled = await phase(); await finger('touchEnd', []);
+    check(tapped === 'presnap' && pulled !== 'presnap', `the second tap of a double tap on a play doesn't snap the ball, a quick throw does (${tapped}, ${pulled})`);
+  }
+  }
+
+  if (part === 'rules') {
+  await pro();
   // 8b. Overtime: tied after four quarters -> possessions from the 25, no clock, no punting, until someone wins
   const ot = await G(() => {
     const g = window.__game, Q = window.__quicksim;
@@ -944,6 +985,9 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(ck.button === 42 && ck.early === null && ck.yours, 'calling your own plays the clock is yours: no timeouts or kicks behind your back, and the field goal button is there on any down when the half runs out');
   check(rg.quick, 'simulated games have a run game');
 
+  }
+
+  if (part === 'career') {
   // 9. Career: create a QB from the title screen, the hub, a backup scenario played on the field (coach calls the
   // plays), the save round-trip, simulated defense, a full season into the playoffs and the next season.
   await G(() => { const g = window.__game; g.autoplay = false; g.showTitle(); localStorage.removeItem('footballgame.career.v1'); });
@@ -1021,6 +1065,14 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.waitForFunction(() => window.__careerUI.exportNote, null, { timeout: 5000 });
   const ex = await G(async () => { const t = await navigator.clipboard.readText(); const j = JSON.parse(t);
     return { game: j.game, build: j.build, same: JSON.stringify(j.career) === localStorage.getItem('footballgame.career.v1'), kb: Math.ceil(t.length / 1024), note: window.__careerUI.exportNote.text }; });
+  // one touch does one thing: CAREER opens your careers and its lift presses nothing there; a double tap isn't two taps
+  const quickly = async (p, n) => { await settle(); const at = await toScreen(p); for (let i = 0; i < n; i++) { await finger('touchStart', [at]); await finger('touchEnd', []); } await page.waitForTimeout(60); };
+  const under = await G(() => { const g = window.__game, u = window.__careerUI, c = g.menu ? null : 0; g.showTitle(); const r = g.menu.titleLayout(g.view).career; u.open(); const ids = []; for (let x = r.x + 4; x < r.x + r.w; x += 6) for (let y = r.y + 2; y < r.y + r.h; y += 3) for (const id of ['new', 'history', 'export', 'wipe', 'continue']) { const q = u.spot(id, g.view); if (q && x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h) { ids.push({ id, x, y }); } } g.showTitle(); return ids[0] ?? null; });
+  for (const n of [1, 2, 3]) { await G(() => window.__game.showTitle()); await quickly(under, n); check(await G(() => window.__game.screen === 'career' && window.__careerUI.screen === 'start' && !window.__careerUI.erasing), `${['one tap', 'a double tap', 'three quick taps'][n - 1]} on CAREER opens your careers and nothing on that page (${under.id} is under the finger)`); }
+  { const r = await spot('continue'); await quickly(mid(r), 2); check(await G(() => window.__careerUI.screen === 'hub'), 'a double tap on CONTINUE stops at the home screen'); await G(() => window.__careerUI.open()); }
+  { // a finger that goes down on one button and up on another presses neither; the finger that stays down counts
+    const a = await toScreen(mid(await spot('continue'))), b = await toScreen(mid(await spot('history'))); await settle(); await touch('touchStart', [a]); await touch('touchMove', [b]); await touch('touchEnd', []);
+    check(await G(() => window.__careerUI.screen === 'start'), 'down on one button and up on another presses neither'); }
   check(ex.game === 'footballgame' && ex.same && !!ex.build, `EXPORT SAVE copies the whole save (${ex.kb} KB, build ${ex.build}): "${ex.note}"`);
   await page.screenshot({ path: `${OUT}/smoke-career-export.png` });
   await press('continue');
@@ -1300,25 +1352,37 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   const tc = await G(() => { const p = window.__careerUI.career.player; return p.seasons.map((sl) => ({ balls: (sl.balls || []).length, rival: sl.rival, avg: sl.avg })); });
   check(tc.length === 3 && tc.every((t) => t.rival === 'W' || t.rival === 'L') && tc.some((t) => typeof t.avg === 'number'), `the trophy case: game balls ${tc.map((t) => t.balls).join('/')}, rivalry ${tc.map((t) => t.rival).join('')}`);
   await page.screenshot({ path: `${OUT}/smoke-career-done.png` });
-  // PAST CAREERS keeps only finished careers plus the active one: starting over mid-career doesn't keep the old one
+  // your careers side by side: a new one keeps the old ones, each opens where it was; PAST CAREERS has the finished ones and the active one
   const pc = await G(() => {
-    const ui = window.__careerUI, old = ui.career, raw = localStorage.getItem('footballgame.career.v1'), H0 = localStorage.getItem('footballgame.history.v1');
-    const kept = () => JSON.parse(localStorage.getItem('footballgame.history.v1') || '[]');
-    const n0 = kept().length;
+    const ui = window.__careerUI, v = window.__game.view, raw = localStorage.getItem('footballgame.career.v1'), H0 = localStorage.getItem('footballgame.history.v1'), me = ui.career.s.seed;
+    const kept = () => JSON.parse(localStorage.getItem('footballgame.history.v1') || '[]'), n0 = kept().length;
     const a = ui.create('ACTIVE', 'ONE', 'TX', 'pocket'); ui.openHistory();
-    const first = ui.history[0] && ui.history[0].status, firstId = ui.history[0] && ui.history[0].id;
+    const first = ui.history[0] && ui.history[0].status, isA = (ui.history[0] && ui.history[0].id) === a.s.seed;
+    const oneRaw = localStorage.getItem('footballgame.career.v1');
     ui.create('ACTIVE', 'TWO', 'TX', 'pocket'); ui.openHistory();
-    const out = { n0, n1: kept().length, first, isA: firstId === a.s.seed, noUnfinished: kept().every((r) => r.status === 'graduated'), shown: ui.history.length, aGone: !ui.history.some((r) => r.id === a.s.seed) };
-    localStorage.setItem('footballgame.career.v1', raw); localStorage.setItem('footballgame.history.v1', H0); ui.career = old; ui.screen = 'done';
+    const out = { n0, n1: kept().length, first, isA, noUnfinished: kept().every((r) => r.status === 'graduated'), shown: ui.history.length, aGone: !ui.history.some((r) => r.id === a.s.seed) };
+    ui.open(); out.three = ui.others.length;
+    ui.press(`other-${a.s.seed | 0}`, v); out.one = localStorage.getItem('footballgame.career.v1') === oneRaw && ui.career.player.last === 'ONE' && ui.others.length === 2;
+    { // no room left on the phone: nobody is replaced
+      const S = Storage.prototype, put = S.setItem, all = JSON.stringify({ ...localStorage }); S.setItem = function (k, x) { if (k.includes('careers')) throw new Error('full'); return put.call(this, k, x); };
+      ui.create('ACTIVE', 'NOBODY', 'TX', 'pocket'); S.setItem = put; out.room = JSON.stringify({ ...localStorage }) === all && ui.screen === 'start' && !!ui.noNew && ui.career.player.last === 'ONE'; }
+    ui.create('ACTIVE', 'FOUR', 'TX', 'pocket'); ui.open(); ui.press('new', v); out.full = ui.screen === 'start' && !!ui.noNew && ui.career.player.last === 'FOUR';
+    // erasing one asks first, and the button that does it isn't where the finger was
+    for (let i = 0; i < 3; i++) { const r = ui.spot('wipe', v) ; ui.press('wipe', v); const e = ui.spot('erase', v), k = ui.spot('keep', v); out.apart = !!e && !!k && !(r.y + r.h / 2 >= e.y && r.y + r.h / 2 < e.y + e.h); if (i === 0) { ui.press('keep', v); out.kept = ui.career.player.last === 'FOUR' && !ui.erasing; ui.press('wipe', v); } ui.press('erase', v); if (ui.career.s.seed === me) break; }
+    for (let i = 0; i < 4 && ui.career.s.seed !== me; i++) { ui.press('wipe', v); ui.press('erase', v); }
+    out.back = localStorage.getItem('footballgame.career.v1') === raw; out.left = ui.others.length;
+    localStorage.removeItem('footballgame.careers.v1'); localStorage.setItem('footballgame.history.v1', H0); ui.open(); ui.screen = 'done';
     return out;
   });
   check(pc.first === 'active' && pc.isA && pc.n1 === pc.n0 && pc.noUnfinished && pc.aGone && pc.shown === pc.n0 + 1,
-    `PAST CAREERS: the active career first, finished ones kept, an abandoned one dropped (${pc.shown} shown)`);
+    `PAST CAREERS: the active career first, finished ones kept, one still going on isn't in it (${pc.shown} shown)`);
+  check(pc.three === 2 && pc.one && pc.full && pc.room, 'a new career keeps the old ones: they wait on the start page, each opens as it was left, four at most, and a full phone loses nobody');
+  check(pc.apart && pc.kept && pc.back, `erasing a career asks first, somewhere else on the page; the next one opens (${pc.left} left)`);
   // COLLEGE (phase 1): the graduated QB goes to the school he signed with; a full season with the 12-team playoff
   const col = await G(() => {
     const ui = window.__careerUI, M = window.__college, R = window.__recruiting, Q = window.__quicksim;
     localStorage.removeItem('footballgame.college.v1');
-    const cc = ui.goToCollege(true), s = cc.s;
+    const cc = ui.goToCollege(), s = cc.s;
     const cnt = {}, wk = new Set(); let clash = 0;
     for (const g of s.games) for (const id of [g.home, g.away]) { cnt[id] = (cnt[id] || 0) + 1; const k = id + '@' + g.week; if (wk.has(k)) clash++; wk.add(k); }
     const fbs = R.COLLEGES.filter((c) => c.division === 'FBS');
@@ -1343,6 +1407,25 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     ui.screen = 'done'; window.__game.showCareer(ui);
     return out;
   });
+  // one career: high school and college are the same player. CONTINUE goes to where he is, his high school years are on his page
+  const one = await G(() => {
+    const ui = window.__careerUI, v = window.__game.view, get = (k) => localStorage.getItem(`footballgame.${k}.v1`), hs0 = get('career'), co0 = get('college'), seed = ui.career.s.seed, out = {};
+    ui.open(); out.start = ui.screen === 'start' && !!ui.now && ui.now.s.player.last === ui.career.player.last && !ui.spot('college', v) && ui.others.length === 0;
+    ui.press('continue', v); out.college = window.__game.careerScreens === ui.college && ui.college.career.s.seed === JSON.parse(co0).seed;
+    ui.college.screen = 'you'; ui.college.youPart = 2; out.years = !!ui.college.spot('highschool', v); ui.college.press('highschool', v); out.trophies = ui.screen === 'done' && window.__game.careerScreens === ui;
+    ui.press('college', v); out.back = window.__game.careerScreens === ui.college;
+    // a phone from before: a new high school career next to an older player's college save. Both are kept, as two careers
+    const other = JSON.parse(hs0); Object.assign(other, { seed: 777, phase: 'season' }); other.player.first = 'SECOND';
+    localStorage.setItem('footballgame.career.v1', JSON.stringify(other)); localStorage.removeItem('footballgame.careers.v1'); ui.open();
+    out.split = ui.career.player.first === 'SECOND' && !ui.now && ui.others.length === 1 && get('college') === null;
+    ui.press(`other-${seed | 0}`, v); out.swapped = get('college') === co0 && ui.now.s.seed === JSON.parse(co0).seed && ui.others.length === 1 && ui.others[0].hs.seed === 777;
+    ui.press('continue', v); out.opened = window.__game.careerScreens === ui.college;
+    // the exported save has both, and PAST CAREERS knows where he is
+    ui.openHistory(); out.past = (ui.history.find((r) => r.id === seed) || {}).college?.id === JSON.parse(co0).schoolId;
+    localStorage.removeItem('footballgame.careers.v1'); localStorage.setItem('footballgame.career.v1', hs0); localStorage.setItem('footballgame.college.v1', co0); ui.open(); out.same = get('career') === hs0 && get('college') === co0; ui.screen = 'done';
+    return out;
+  });
+  check(Object.values(one).every(Boolean), `high school and college are one career (${JSON.stringify(one)})`);
   check(col.school === col.signed && col.scr === 'hub' && col.fbs12 && col.clash === 0, `GO TO COLLEGE: ${col.school}, every FBS school plays 12 games, no clashes (${col.role})`);
   check(col.phase === 'summary' && col.field === 12 && col.r1 === 4 && col.title === 1 && col.fcs === 1 && col.ccg === 10 && col.bowls >= 20 && col.seasons === 1 && col.saved,
     `a college season: 10 title games, a 12-team playoff (4 first-round games, byes for the top 4), ${col.bowls} bowls, saved`);
@@ -1405,6 +1488,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
       u.screen = 'you'; window.__texts();
       return { bad, off: [Math.abs(x0 - (w - 1 - x1)) / hd, Math.abs(y0 - (h - 1 - y1)) / hd], left: a.x, top: a.y, right: innerWidth - e.x, under: innerHeight - at(0, v.h - 4).y, tap: at(t.x + t.w / 2, t.y + t.h / 2), home: (u.screen = 'hub'), color: u.career.school.colors[0] };
     });
+    await np.waitForFunction(() => window.__settled(), null, { polling: 20 });
     await np.touchscreen.tap(n.tap.x, n.tap.y);
     const hit = await np.waitForFunction(() => window.__careerUI.screen === 'you', null, { timeout: 2000 }).then(() => true, () => false);
     const bar = () => np.evaluate(() => document.querySelector('meta[name="theme-color"]').content.toLowerCase());
@@ -1423,7 +1507,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await lp.goto(URL);
   const lcdp = await lctx.newCDPSession(lp);
   const LG = (fn, arg) => lp.evaluate(fn, arg);
-  const ltouch = (type, pts) => lcdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  const ltouch = async (type, pts) => { if (type === 'touchStart') await lp.waitForFunction(() => window.__settled(), null, { polling: 20 }); await lcdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts }); };
   const lscreen = (q) => LG((q) => window.__toPage(q), q);
   const lw = await LG(() => window.__game.view.landscape ? Math.round(window.__game.view.before + window.__game.view.w + window.__game.view.after) : 0);
   check(lw >= 320, `landscape: ${lw}x180 view (fills a ${(915/412).toFixed(2)}:1 phone) when the phone is sideways`);
@@ -1461,8 +1545,11 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(!fast[0] && fast[1] === slow.from && first[0] && first[1] === slow.from && second[1] < first[1] && second[2] === first[1] && third[1] < second[1] && fourth[1] === third[1], `a slow phone gets a coarser picture between plays (${slow.out.map((o) => o[1]).join(', ')} dots wide), a fast one doesn't`);
   await LG(() => { window.__game.showTitle(); });
   check(await LG(() => !window.__game.view.landscape && Math.abs(document.getElementById('game').width - 412 * devicePixelRatio) < 3), '...and the title screen is upright again, at the phone\'s own sharpness');
+  }
 
   await browser.close();
   if (errors.length) throw new Error('page errors: ' + errors.join('; '));
-  console.log('SMOKE OK');
-})().catch((e) => { console.error('SMOKE FAIL:', e.message); process.exit(1); });
+  console.log('PART OK');
+}
+
+(process.env.PART ? smoke(process.env.PART) : everything()).catch((e) => { console.error('SMOKE FAIL:', e.message); process.exit(1); });

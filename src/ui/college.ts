@@ -2,7 +2,7 @@
 // game day, the result, the season's end and the end of college. The games run through Game.playCareerGame, exactly
 // like high school, and the pages are made of the same parts (book.ts, pages.ts; the paper: press.ts).
 import {
-  type CGame, type CLog, type CPlan, type CRound, type CollegeCareer, collegePoll, confOrder, played, rivalryGame, saveCollege, winnerOf,
+  type CGame, type CLog, type CPlan, type CRound, type CSeason, type CollegeCareer, collegePoll, confOrder, played, rivalryGame, saveCollege, winnerOf,
 } from '../career/college';
 import { PLAYOFF_SIZES, bowlOf, makeBowls, playoffField, roundsFor, sizeName, sizeNote } from '../career/postseason';
 import { Rng } from '../career/rng';
@@ -15,7 +15,7 @@ import { DIFFICULTIES, type Difficulty, cycle, quarterName, stepQuarter } from '
 import { type Kit, kitsFor } from '../sprites';
 import type { Photo } from '../photo';
 import type { View } from '../view';
-import { type Rect, rect, screenBg, theme } from './kit';
+import { type Rect, T, rect, screenBg, theme } from './kit';
 import { type Choice, SIDE, bottomButton, drawDuel, drawHome, frame, homeLayout, personTop, teamTop, title } from './pages';
 import { type Block, Book, type Filler, colW, menuRow, nice, ratingBlocks, rosterBlocks, say, space, together } from './book';
 import { P, caption, edition, fitHead, headline, spinIn } from './paper';
@@ -29,7 +29,8 @@ import { practicePage } from './practice';
 import { Match } from '../match';
 import { clamp } from '../util';
 import { type Game as BoxGame, boxBlocks, picker } from './box';
-import { careerBlocks, parts, seasonBlocks, teamBlocks } from './stats';
+import { careerBlocks, highSchoolYears, parts, seasonBlocks, teamBlocks } from './stats';
+import { write } from '../type';
 import { coachOf, paperName, yds } from '../career/news';
 
 type Screen = 'hub' | 'paper' | 'you' | 'team' | 'plan' | 'gameday' | 'result' | 'summary' | 'done' | 'practice';
@@ -39,8 +40,15 @@ const NAV = ['Home', 'Paper', 'You', 'Team'] as const, NAV_SCREENS: Screen[] = [
 const PRINTED: Screen[] = ['paper', 'result', 'summary', 'done'];
 const PAPER = ['News', 'Schedule', 'Standings', 'Top 25', 'Playoff', 'Box score'] as const, BOX = 5;
 const CLASSES: Record<string, string> = { FR: 'Freshman', SO: 'Sophomore', JR: 'Junior', SR: 'Senior' };
-const classText = (c: string) => (c.startsWith('RS ') ? `Redshirt ${CLASSES[c.slice(3)].toLowerCase()}` : CLASSES[c] ?? c);
+export const classText = (c: string) => (c.startsWith('RS ') ? `Redshirt ${CLASSES[c.slice(3)].toLowerCase()}` : CLASSES[c] ?? c);
 const DIFF_NOTE: Record<Difficulty, string> = { rookie: 'Weaker teams', pro: 'The standard career', allpro: 'Better teams' };
+
+/** His college seasons in the paper, the latest first. */
+export const collegeYears = (ctx: Ctx, seasons: CSeason[]): Block[] => seasons.slice().reverse().flatMap((q): Block[] => [
+  press.head(ctx, `${classText(q.cls)}, ${q.record}`, [{ t: `${say(q.finish)}${q.rank ? `, No. ${q.rank}` : ''}`, w: 90 }]),
+  press.fact(ctx, 'Passing', q.gp ? press.passLine(q.stats) : q.redshirt ? 'Redshirt year' : 'Did not play'), ...(press.runLine(q.stats) ? [press.fact(ctx, 'Running', press.runLine(q.stats))] : []),
+  press.fact(ctx, `${nice(q.role)}, ${some(q.gp, 'game')}`, `${q.avg !== undefined ? `grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall`), space(6),
+]);
 
 export class CollegeScreens extends Book {
   career: CollegeCareer | null = null;
@@ -56,7 +64,8 @@ export class CollegeScreens extends Book {
   private printedAt = 0; // when the paper with your last game came out
 
   private backdrop: Backdrop;
-  constructor(private game: Game, private backToStart: () => void) { super(); this.backdrop = new Backdrop(game); }
+  /** before: the career's other pages (career.ts): his high school years, EXPORT SAVE. */
+  constructor(private game: Game, private before: { career: unknown; exportNote: { text: string; color: string; until: number } | null; exportSave(): void; showHighSchool(): void }) { super(); this.backdrop = new Backdrop(game); }
 
   /** Opens a college career (the hub, or the screen for its phase). */
   open(c: CollegeCareer): void {
@@ -134,6 +143,7 @@ export class CollegeScreens extends Book {
 
   // ---------- pages ----------
 
+  get at(): string { return `college,${this.screen}`; }
   protected where(): string { return [this.screen, this.paperTab, this.boxAt, this.youPart, this.teamPart].join(); }
 
   /** Saturdays from the first weekend of September; the title games on the first one of December, then the bowls. */
@@ -276,7 +286,10 @@ export class CollegeScreens extends Book {
       saveCollege(s);
     });
     const y = top + (v.landscape ? Math.ceil(list.length / 2) * 25 : list.length * 29) + 6, h = v.landscape ? 20 : 25;
-    menuRow(this, ctx, 'quit', rect(SIDE, y, v.w - 2 * SIDE, h), 'Leave', 'Your career is saved', () => this.backToStart());
+    const all = v.w - 2 * SIDE, half = (all - 20) / 2, a = v.landscape ? rect(SIDE, y, half, h) : rect(SIDE, y, all, h), b = v.landscape ? rect(SIDE + half + 20, y, half, h) : rect(SIDE, y + h, all, h);
+    menuRow(this, ctx, 'export', a, 'Export save', 'Copies it as text', () => { this.game.afterTap = () => this.before.exportSave(); });
+    menuRow(this, ctx, 'quit', b, 'Main menu', 'Your career is saved', () => this.game.showTitle());
+    this.note(ctx, SIDE, b.y + h + 6, all, this.before.exportNote);
   }
 
   // ---------- the season ----------
@@ -433,9 +446,11 @@ export class CollegeScreens extends Book {
     this.flow(ctx, v, win, [
       () => ratingBlocks(this, ctx, v, p, s.focus, (f) => { s.focus = f; saveCollege(s); }, B.w),
       () => seasonBlocks(this, ctx, B.w, this.totals(), s.log.map((l) => { const o = c.team(l.opp); return { lead: '', name: `${l.home ? '' : 'at '}${nice(o.name)}`, colors: o.colors, us: l.us, them: l.them, line: l.kind === 'none' ? null : l.line, grade: l.grade }; }), (i) => this.openBox(i)),
-      () => careerBlocks(ctx, B.w, s.seasons.map((q) => ({ name: classText(q.cls), record: q.record, finish: `${say(q.finish)}${q.rank ? `, No. ${q.rank}` : ''}`, stats: q.stats, games: q.gp, note: `${nice(q.role)}, ${q.gp ? some(q.gp, 'game') : q.redshirt ? 'redshirt year' : 'did not play'}. ${q.avg !== undefined ? `Grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall.` })), s.awards, 'Your first season is under way. It goes here when it ends.', [
-        ['Eligibility used', `${s.elig} of 4 seasons${s.redshirted ? ', redshirted' : ''}`], ...(rid && ser.w + ser.l ? [[`Against ${nice(c.team(rid).name)}`, `${ser.w}-${ser.l}`] as [string, string]] : []), ['High school', `${nice(s.hs.school)}, ${some(s.hs.stars, 'star')}`],
-      ]),
+      () => [...careerBlocks(ctx, B.w, s.seasons.map((q) => ({ name: classText(q.cls), record: q.record, finish: `${say(q.finish)}${q.rank ? `, No. ${q.rank}` : ''}`, stats: q.stats, games: q.gp, note: `${nice(q.role)}, ${q.gp ? some(q.gp, 'game') : q.redshirt ? 'redshirt year' : 'did not play'}. ${q.avg !== undefined ? `Grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall.` })), s.awards, 'Your first season is under way. It goes here when it ends.', [
+        ['Eligibility used', `${s.elig} of 4 seasons${s.redshirted ? ', redshirted' : ''}`], ...(rid && ser.w + ser.l ? [[`Against ${nice(c.team(rid).name)}`, `${ser.w}-${ser.l}`] as [string, string]] : []),
+      ]), space(10), { h: 20, head: true, draw: (x: number, y: number, w: number) => { const n = write(ctx, 'HIGH SCHOOL', x, y + 4, { size: 8.5, face: 'show' }); write(ctx, `${nice(s.hs.school)}, ${some(s.hs.stars, 'star')}`, x + w, y + 7, { color: T.dim, align: 'right', max: w - n - 8 }); } },
+      ...(this.before.career ? [{ h: 22, draw: (x: number, y: number, w: number) => menuRow(this, ctx, 'highschool', rect(x, y, w, 20), 'Trophy case', 'What he won there', () => this.before.showHighSchool()) } as Block] : []),
+      ...careerBlocks(ctx, B.w, highSchoolYears(p.seasons), p.awards.filter((a) => !a.startsWith('SIGNED')), '')],
     ][this.youPart](), null, 1, B.x, B.w);
   }
   /** What your team does in a game, and who does it. */
@@ -458,11 +473,7 @@ export class CollegeScreens extends Book {
     return [
       ...(s.seasons.length ? [{ h: 27, draw: (x: number, y: number, rw: number) => { press.figures(ctx, x, y + 2, rw, [[yds(tot.yards), 'Yards'], [`${tot.tds}`, 'TD'], [`${tot.int}`, 'INT'], [tot.att ? passerRating(tot).toFixed(1) : '\u2013', 'Rating']], 10); } } as Block] : []),
       press.para(ctx, `${s.elig ? cap(some(s.elig, 'season')) : 'None'} of his four seasons of eligibility used${s.redshirted ? ', with a redshirt year' : ''}.`, w), space(3),
-      ...s.seasons.slice().reverse().flatMap((q): Block[] => [
-        press.head(ctx, `${classText(q.cls)}, ${q.record}`, [{ t: `${say(q.finish)}${q.rank ? `, No. ${q.rank}` : ''}`, w: 90 }]),
-        press.fact(ctx, 'Passing', q.gp ? press.passLine(q.stats) : q.redshirt ? 'Redshirt year' : 'Did not play'), ...(press.runLine(q.stats) ? [press.fact(ctx, 'Running', press.runLine(q.stats))] : []),
-        press.fact(ctx, `${nice(q.role)}, ${some(q.gp, 'game')}`, `${q.avg !== undefined ? `grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall`), space(6),
-      ]),
+      ...collegeYears(ctx, s.seasons),
       ...(s.awards.length ? [press.head(ctx, 'Honors'), ...s.awards.map((a) => press.para(ctx, nice(a), w)), space(4)] : []),
       ...(rid && ser.w + ser.l ? [press.fact(ctx, `Against ${nice(c.team(rid).name)}`, `${ser.w}-${ser.l}`), space(4)] : []),
       press.head(ctx, 'Before college'), press.para(ctx, `${nice(s.hs.school)} High School, ${s.hs.stars}-star recruit${s.walkOn ? ', walked on here' : ''}.`, w),
@@ -543,6 +554,6 @@ export class CollegeScreens extends Book {
     const c = this.career!, s = c.s, p = c.player, B = bottomButton(v), wins = s.seasons.reduce((t, q) => t + +q.record.split('-')[0], 0), last = nice(p.last);
     const { top, photo } = this.cover(ctx, v, `${last} says goodbye to ${nice(c.school.name)}`, `${nice(p.first)} ${last}: ${some(s.seasons.length, 'year')}, ${wins} wins.`);
     this.flow(ctx, v, rect(0, top, v.w, B.y - 4 - top), [photo, press.para(ctx, 'College is over. The draft is not built yet, so his story stops here for now.', colW(v)), space(3), ...this.careerBlocks(ctx, v)]);
-    press.go(this, ctx, 'menu', B, 'Main menu', () => this.backToStart());
+    press.go(this, ctx, 'menu', B, 'Main menu', () => this.game.showTitle());
   }
 }

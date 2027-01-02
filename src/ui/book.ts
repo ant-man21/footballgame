@@ -52,9 +52,10 @@ export abstract class Book {
   down(p: Vec): void { this.scroll.down(p); this.pressed = this.find(p)?.id ?? null; }
   move(p: Vec): void { this.scroll.move(p); }
   up(p: Vec, v: View): void {
+    const was = this.pressed;
     this.scroll.up();
     this.pressed = null;
-    if (!this.scroll.moved) this.tap(p, v);
+    if (was && !this.scroll.moved && this.where() === this.shown && this.find(p)?.id === was) this.tap(p, v); // (the finger went down and up on the same thing, on this page: never the end of a touch that opened it)
   }
   /** A touch at p (tests call it straight away: the page is drawn first if it's another one by now). */
   tap(p: Vec, v: View): void {
@@ -186,10 +187,10 @@ export function rosterBlocks(ctx: Ctx, v: View, team: Roster, me?: string): Bloc
     space(8), head(ctx, 'Defense', [{ t: 'Overall', w: 20 }]), ...team.players.filter((p) => !off.includes(p.pos)).map(line),
   ];
 }
-/** A row of a menu: its name, something small under or beside it, an arrow. */
-export function menuRow(book: Book, ctx: Ctx, id: string, r: Rect, text: string, note: string, act: () => void, color: string = C.white): void {
+/** A row of a menu: its name, something small beside it, an arrow. lead: room before the name (for a helmet). */
+export function menuRow(book: Book, ctx: Ctx, id: string, r: Rect, text: string, note: string, act: () => void, color: string = C.white, lead = 0): void {
   book.on(id, r, act);
-  const nw = write(ctx, text, r.x, r.y + r.h / 2 - 3, { size: 6, face: 'bold', color });
+  const nw = lead + write(ctx, text, r.x + lead, r.y + r.h / 2 - 3, { size: 6, face: 'bold', color, max: r.w - lead - 50 });
   write(ctx, note, r.x + r.w - 10, r.y + r.h / 2 - 2.3, { size: 4.6, color: T.faint, align: 'right', max: r.w - nw - 16 });
   ctx.strokeStyle = T.faint; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.moveTo(r.x + r.w - 4, r.y + r.h / 2 - 2.4); ctx.lineTo(r.x + r.w - 1.6, r.y + r.h / 2); ctx.lineTo(r.x + r.w - 4, r.y + r.h / 2 + 2.4); ctx.stroke();
   rule(ctx, r.x, r.y + r.h - 0.5, r.w);

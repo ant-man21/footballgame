@@ -29,6 +29,8 @@ export { P4_CONFS, REGULAR_WEEKS, RIVALRIES, makeBowls, makeCollegeSchedule, pla
 
 export const COLLEGE_KEY = 'footballgame.college.v1';
 export const COLLEGE_VERSION = 1;
+/** A player's college seed from his high school one, and back. */
+export const linked = (seed: number): number => (seed ^ 0x2c011e9e) | 0;
 /** College norms sit this far below the base game's (a QB norm of about 70 overall). */
 export const COLLEGE_TIER = -6;
 /** The most a rating can grow to in college. */
@@ -225,6 +227,9 @@ const CLASS = ['FR', 'SO', 'JR', 'SR'];
 const STARTER_FIRST = 'ABCDEFGHJKLMNPRSTW';
 const STARTER_LAST = ['ALLEN', 'BRADY', 'COOK', 'DIXON', 'ELLIOTT', 'FIELDS', 'GRANT', 'HOWARD', 'IRVING', 'JORDAN', 'KING', 'LEWIS', 'MASON', 'NOLAN', 'PAYNE', 'REESE', 'SANDERS', 'TURNER', 'WALLACE', 'YOUNG'];
 
+/** "SO", "RS JR". */
+export const classOf = (s: CollegeSave): string => `${s.redshirted ? 'RS ' : ''}${CLASS[Math.min(3, s.elig)]}`;
+
 export class CollegeCareer {
   constructor(public s: CollegeSave) {
     // saves from before the playoff had sizes: the FCS field from its first games
@@ -239,7 +244,7 @@ export class CollegeCareer {
   /** A graduated high school career signs in: his first year on campus. */
   static fromHighSchool(hs: CareerSave): CollegeCareer {
     const id = hs.recruit.signed!;
-    const seed = (hs.seed ^ 0x2c011e9e) | 0;
+    const seed = linked(hs.seed);
     const rng = new Rng(seed);
     const teams: Record<string, CTeam> = {};
     for (const c of COLLEGES) { const t = { id: c.id, off: 0, def: 0 }; rollStrength(t, c, rng, true); teams[c.id] = t; }
@@ -277,7 +282,7 @@ export class CollegeCareer {
   team(id: string): College { return college(id)!; }
   get oppShift(): number { return { rookie: -3, pro: 0, allpro: 3 }[this.s.difficulty] ?? 0; }
   /** FR / RS FR / SO ... */
-  get classLabel(): string { return `${this.s.redshirted ? 'RS ' : ''}${CLASS[Math.min(3, this.s.elig)]}`; }
+  get classLabel(): string { return classOf(this.s); }
   get nextGame(): CGame | null {
     if (this.s.phase !== 'season') return null;
     return this.s.games.find((g) => g.week === this.s.week && this.mine(g) && !played(g)) ?? null;

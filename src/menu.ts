@@ -97,6 +97,7 @@ export class Menu {
 
   get selectedId(): string | null { return this.o.selectedId; }
   get practicing(): boolean { return !!this.o.practice; }
+  get side(): 'offense' | 'defense' { return this.o.kind; }
 
   /** Card grid: 2 columns x 3 rows in portrait, 3 x 2 in landscape; pages beyond that. */
   layout(v: View) {

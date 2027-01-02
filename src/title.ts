@@ -75,12 +75,13 @@ export class TitleShow {
 }
 
 // ---------- the name ----------
-/** FOOT over BALL, leaning forward: gold letters with a red side and an ink line. size: how high a line's letters are. */
+const NAME = ['PIG', 'SKIN'];
+/** PIG over SKIN, leaning forward: gold letters with a red side and an ink line. size: how high a line's letters are. */
 export function drawLogo(ctx: CanvasRenderingContext2D, mid: number, y: number, size: number): void {
-  const style = { size, face: 'show' as const }, gap = size * 1.13, deep = size * 0.1, k = 1.06, w = [widthOf('FOOT', style) * k, widthOf('BALL', style) * k], lean = size * 0.1;
+  const style = { size, face: 'show' as const }, gap = size * 1.13, deep = size * 0.1, k = 1.06, w = NAME.map((t) => widthOf(t, style) * k), lean = size * 0.1;
   ctx.save();
   ctx.font = fontOf('show', size); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
-  const each = (dx: number, dy: number, draw: (t: string) => void) => ['FOOT', 'BALL'].forEach((t, i) => { ctx.save(); ctx.translate(mid - w[i] / 2 + (i ? -lean : lean) + dx, y + size + i * gap + dy); ctx.scale(k, 1); draw(t); ctx.restore(); });
+  const each = (dx: number, dy: number, draw: (t: string) => void) => NAME.forEach((t, i) => { ctx.save(); ctx.translate(mid - w[i] / 2 + (i ? -lean : lean) + dx, y + size + i * gap + dy); ctx.scale(k, 1); draw(t); ctx.restore(); });
   ctx.strokeStyle = '#0b0c12'; ctx.lineWidth = size * 0.26;
   for (const d of [0, deep * 0.5, deep]) each(0, d, (t) => ctx.strokeText(t, 0, 0));
   ctx.fillStyle = '#c42f3b'; ctx.strokeStyle = '#c42f3b'; ctx.lineWidth = size * 0.04;

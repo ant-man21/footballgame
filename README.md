@@ -1,4 +1,4 @@
-# footballgame
+# Pig Skin
 
 Top-down, vertical, pixel-art football game for phone and laptop (browser / installable web app).
 

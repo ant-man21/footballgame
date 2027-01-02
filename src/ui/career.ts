@@ -9,12 +9,13 @@ import { type GameRec, REGION_NAMES, ROUND_NAMES, playoffRounds, played, regionC
 import { natRow } from '../career/nation';
 import { ARCHETYPES, type Archetype, CLASS_NAMES, CLASS_SHORT, abilityOf, displayName, jerseyNo, letterGrade, passerRating, qbOvr } from '../career/player';
 import { type College, MAX_VISITS, TIER_NAMES, board, college, offerList, toNextStar, walkOns } from '../career/recruiting';
-import { deleteCareer, loadCareer, saveCareer } from '../career/save';
-import { type CareerRecord, archive, growthLabel, loadHistory, recordFrom, recordFromText } from '../career/history';
+import { type Saved, MAX_CAREERS, careerId, eraseCareer, isOver, openCareer, otherCareers, switchTo, tidyCareers } from '../career/careers';
+import { loadCareer, saveCareer } from '../career/save';
+import { type CareerRecord, archive, archiveCollege, growthLabel, loadHistory, recordFrom, recordFromText } from '../career/history';
 import { coachOf, paperName, pollRank, rivalOf, rivalTrophy, statePoll, storyline, weatherFor, weatherText, yds } from '../career/news';
 import { copyText, exportText } from './export';
-import { CollegeCareer, loadCollege } from '../career/college';
-import { CollegeScreens } from './college';
+import { CollegeCareer, classOf, linked, loadCollege } from '../career/college';
+import { CollegeScreens, classText, collegeYears } from './college';
 import { type Kit, kitsFor } from '../sprites';
 import { type TeamStats, newStats } from '../drive';
 import type { Game } from '../game';
@@ -38,7 +39,7 @@ import { practicePage } from './practice';
 import { Match } from '../match';
 import { ball, cup, framed, medal, plaque, statue } from './art';
 import { type Game as BoxGame, boxBlocks, picker } from './box';
-import { careerBlocks, parts, seasonBlocks, teamBlocks } from './stats';
+import { careerBlocks, highSchoolYears, parts, seasonBlocks, teamBlocks } from './stats';
 
 const WOOD = '#8a5a34', WOOD_DARK = '#5f3b22'; // (signing day's table)
 type Screen = 'start' | 'create' | 'hub' | 'paper' | 'you' | 'team' | 'recruiting' | 'gameplan' | 'banquet' | 'ceremony' | 'history' | 'record' | 'gameday' | 'result' | 'summary' | 'signing' | 'done' | 'practice';
@@ -65,7 +66,10 @@ export class CareerScreens extends Book {
   plan: GamePlan | null = null;
   lastLog: WeekLog | null = null;
   battleBefore: number | null = null;
-  confirmNew = false;
+  erasing = false; // ERASE THIS CAREER was touched: keep him, or not
+  noNew = ''; // why there can't be a new career right now
+  now: CollegeCareer | null = null; // where he is, once he's in college (the start page)
+  others: Saved[] = []; // your other careers (the start page)
   pick: string | null = null; // recruiting / signing day: the school tapped once (tap again to confirm)
   exportNote: { text: string; color: string; until: number } | null = null; // EXPORT SAVE feedback
   paperTab = 0; // NEWS / SCHEDULE / STANDINGS / RANKINGS / BOX SCORE
@@ -89,53 +93,68 @@ export class CareerScreens extends Book {
 
   college: CollegeScreens;
   private backdrop: Backdrop;
-  confirmCollege = false;
+  constructor(private game: Game) { super(); this.backdrop = new Backdrop(game); this.college = new CollegeScreens(game, this); }
 
-  constructor(private game: Game) { super(); this.backdrop = new Backdrop(game); this.college = new CollegeScreens(game, () => this.open()); }
+  /** Is he in college already? */
+  private get inCollege(): boolean { const cs = loadCollege(), c = this.career; return !!cs && !!c && linked(cs.seed) === (c.s.seed | 0); }
 
-  /** The college save on this device, if any. */
-  collegeSave() { return loadCollege(); }
-
-  /** Is the college save this graduated player's? */
-  private collegeIsMine(): boolean {
-    const cs = loadCollege(), c = this.career;
-    return !!cs && !!c && cs.player.first === c.player.first && cs.player.last === c.player.last && cs.seed === ((c.s.seed ^ 0x2c011e9e) | 0);
-  }
-
-  /** GO TO COLLEGE (the trophy case): his college career, started from this save, or continued. Tests call it too. */
-  goToCollege(force = false): CollegeCareer | null {
+  /** GO TO COLLEGE (the trophy case): his college career, started from his high school one, or where he is in it. Tests call it too. */
+  goToCollege(): CollegeCareer | null {
     const c = this.career;
     if (!c || c.s.phase !== 'done' || !c.s.recruit.signed) return null;
-    const cs = loadCollege();
-    if (cs && this.collegeIsMine()) { const cc = new CollegeCareer(cs); this.college.open(cc); return cc; }
-    if (cs && !force && !this.confirmCollege) { this.confirmCollege = true; return null; } // another player's college save would be replaced
-    this.confirmCollege = false;
-    const cc = CollegeCareer.fromHighSchool(c.s);
+    tidyCareers(); // (somebody else's college save gets its own place)
+    const cs = loadCollege(), cc = cs && this.inCollege ? new CollegeCareer(cs) : CollegeCareer.fromHighSchool(c.s);
     this.college.open(cc);
     return cc;
   }
 
-  /** COLLEGE (the start screen): continue the college save. */
-  openCollege(): CollegeCareer | null {
-    const cs = loadCollege();
-    if (!cs) return null;
-    const cc = new CollegeCareer(cs);
-    this.college.open(cc);
-    return cc;
-  }
-
-  /** From the title screen's CAREER button. */
+  /** From the title screen's CAREER button: your careers. */
   open(): void {
-    const saved = loadCareer();
+    tidyCareers();
+    const saved = loadCareer(), cs = loadCollege();
     if (saved?.seed !== this.career?.s.seed) this.picture = null;
     this.career = saved ? new Career(saved) : null;
-    this.confirmNew = false;
+    this.now = cs ? new CollegeCareer(cs) : null;
+    this.others = otherCareers();
+    this.erasing = false;
+    this.noNew = '';
     if (this.career?.s.phase === 'done') archive(recordFrom(this.career.s)); // a career that graduated before PAST CAREERS existed
-    if (!this.career && !loadHistory().length) this.newCreate();
+    if (cs) archiveCollege(cs);
+    if (!this.career && !cs && !this.others.length && !loadHistory().length) this.newCreate();
     else this.screen = 'start';
     this.game.showCareer(this);
   }
 
+  /** CONTINUE: where he is now. */
+  private resume(): void { if (this.now) this.college.open(this.now); else this.toHub(); }
+  /** Another one of your careers: he's the open one now. */
+  private change(id: number): void { if (switchTo(id)) this.open(); }
+  /** NEW CAREER: the ones you have are kept, up to a few. */
+  private another(): void {
+    const open = openCareer();
+    if (this.others.length + (open && !isOver(open) ? 1 : 0) >= MAX_CAREERS) { this.noNew = `${MAX_CAREERS} at most: erase one first`; this.screen = 'start'; return; }
+    this.newCreate();
+  }
+  private erase(): void {
+    const cs = loadCollege();
+    if (this.career) archive(recordFrom(this.career.s)); // (kept if he finished high school)
+    if (cs) archiveCollege(cs, true);
+    eraseCareer();
+    const next = otherCareers()[0];
+    if (next) switchTo(careerId(next));
+    this.open();
+  }
+  /** One of the others, in a line. */
+  private about(o: Saved): { name: string; note: string; colors: [string, string] } {
+    const p = (o.college ?? o.hs!).player, name = nice(`${p.first} ${p.last}`);
+    if (o.college) { const sc = college(o.college.schoolId)!; return { name, note: `${classText(classOf(o.college))}, ${nice(sc.name)}`, colors: sc.colors }; }
+    const s = o.hs!, sc = s.teams[s.schoolId], to = s.phase === 'done' && s.recruit.signed ? college(s.recruit.signed) : null;
+    return { name, note: to ? `Signed with ${nice(to.name)}` : `${nice(CLASS_NAMES[s.year])}, ${nice(sc.name)}`, colors: (to ?? sc).colors };
+  }
+  /** From college: back to the page with his high school years. */
+  showHighSchool(): void { if (this.career) { this.screen = 'done'; this.game.showCareer(this); } }
+  /** Which page a touch lands on (Game.page). */
+  get at(): string { return ['career', this.screen, this.pick, this.erasing, this.career?.s.seed, this.now?.s.seed].join(); }
 
   private newCreate(): void {
     const n = randomName();
@@ -159,8 +178,11 @@ export class CareerScreens extends Book {
 
   /** Creates the career (tests call this directly). */
   create(first = this.first, last = this.last, stateId = STATES[this.stateIdx].id, arch = this.arch): Career {
-    if (this.career) archive(recordFrom(this.career.s)); // a graduated one is kept in PAST CAREERS; an unfinished one is gone
-    deleteCareer();
+    const cs = loadCollege();
+    if (this.career) archive(recordFrom(this.career.s));
+    if (cs) archiveCollege(cs);
+    if (!switchTo(null)) { this.noNew = 'No room left on this phone'; this.screen = 'start'; return this.career!; } // (the career that was open waits in the list)
+    this.now = null;
     this.career = Career.create(first, last, stateId, arch, Number(this.game.settings.quarter) * 60, this.diff);
     this.screen = 'hub';
     return this.career;
@@ -326,38 +348,55 @@ export class CareerScreens extends Book {
   /** The town's paper, today's date, and the second colour it's printed in. */
   private setType(c: Career | null): void {
     edition(c?.school.colors);
-    Object.assign(masthead, { paper: c ? this.paperOf(c.school.name, c.school.id) : 'Foot Ball', day: !c ? '' : c.s.phase === 'season' ? `Friday, ${this.date(Math.min(c.s.week, 15))}` : c.s.phase === 'signing' || c.s.phase === 'done' ? 'Signing day' : 'December' });
+    Object.assign(masthead, { paper: c ? this.paperOf(c.school.name, c.school.id) : 'Pig Skin', day: !c ? '' : c.s.phase === 'season' ? `Friday, ${this.date(Math.min(c.s.week, 15))}` : c.s.phase === 'signing' || c.s.phase === 'done' ? 'Signing day' : 'December' });
   }
 
   // ---------- before a career ----------
 
+  /** Your careers: the one that's open (who he is, where he is now, CONTINUE), the others, a new one. */
   private renderStart(ctx: Ctx, v: View): void {
-    const c = this.career, land = v.landscape, cs = loadCollege();
-    const ph = land ? v.h : 150, pw = land ? Math.round(v.w * 0.44) : v.w, colors = c?.school.colors ?? HOUSE, P = rect(-v.before, -v.top, land ? pw + v.before : v.w + v.before + v.after, land ? ph + v.top + v.below : ph + v.top);
-    poster(ctx, P, colors, c?.school.abbr);
+    const c = this.career, cc = this.now, p = cc?.player ?? c?.player, sc = cc?.school ?? c?.school, land = v.landscape;
+    const ph = land ? v.h : 150, pw = land ? Math.round(v.w * 0.44) : v.w, colors = sc?.colors ?? HOUSE, P = rect(-v.before, -v.top, land ? pw + v.before : v.w + v.before + v.after, land ? ph + v.top + v.below : ph + v.top);
+    poster(ctx, P, colors, sc?.abbr);
     ctx.save(); ctx.beginPath(); ctx.rect(P.x, P.y, P.w, P.h); ctx.clip();
     const tall = land ? 168 : 140;
-    figure(ctx, passer(c ? displayName(c.player) : 'QB', kitsFor(colors, ['#ffffff', '#222222']).home, c ? jerseyNo(c.player) : 12), pw - (land ? 42 : 48), (land ? v.h : ph) + tall * 0.17, tall);
+    figure(ctx, passer(p ? displayName(p) : 'QB', kitsFor(colors, ['#ffffff', '#222222']).home, p ? jerseyNo(p) : 12), pw - (land ? 42 : 48), (land ? v.h : ph) + tall * 0.17, tall);
     ctx.restore();
-    this.onPoster(ctx, v, colors, () => this.game.showTitle());
+    this.onPoster(ctx, v, colors, () => { if (this.erasing) this.erasing = false; else this.game.showTitle(); });
     const ink = inkOn(colors[0]);
     write(ctx, 'CAREER', SIDE, land ? 30 : 32, { size: 14, face: 'show', color: ink });
-    if (c) {
-      const p = c.player, y = land ? 96 : 98;
+    if (p && sc) {
+      const y = land ? 96 : 98, signed = c?.s.recruit.signed ? college(c.s.recruit.signed) : null;
+      const [where, when] = cc ? [`${classText(cc.classLabel)}, ${nice(sc.name)}`, cc.s.phase === 'done' ? 'College complete' : cc.nextGame ? `Week ${cc.nextGame.week}, ${cc.record().text}` : `${cc.record().text}, ${say(cc.finish()).toLowerCase()}`]
+        : [`${nice(CLASS_NAMES[c!.s.year])}, ${nice(sc.name)}`, c!.s.phase === 'done' ? (signed ? `Signed with ${nice(signed.name)}` : 'High school complete') : `${nice(c!.weekName)}, ${c!.record().text}`];
       write(ctx, nice(`${p.first} ${p.last}`), SIDE, y, { size: 7, face: 'bold', color: ink, max: pw - 90 });
-      write(ctx, `${nice(CLASS_NAMES[c.s.year])}, ${nice(c.school.name)}`, SIDE, y + 12, { size: 5, color: ink, max: pw - 90 });
-      write(ctx, c.s.phase === 'done' ? 'High school complete' : `${nice(c.weekName)}, ${c.record().text}`, SIDE, y + 21, { size: 5, color: ink, max: pw - 90 });
+      write(ctx, where, SIDE, y + 12, { size: 5, color: ink, max: pw - 90 });
+      write(ctx, when, SIDE, y + 21, { size: 5, color: ink, max: pw - 90 });
     }
-    const x = land ? pw + 14 : SIDE, w = v.w - x - SIDE;
+    const x = land ? pw + 14 : SIDE, w = v.w - x - SIDE, gold = land ? 25 : 30, h = land ? 21 : 25;
     let y = land ? 14 : ph + 12;
-    if (c) { this.go(ctx, 'continue', rect(x, y, w, land ? 25 : 30), 'CONTINUE', () => this.toHub()); y += land ? 31 : 37; }
-    const h = land ? 21 : 25, item = (id: string, text: string, note: string, act: () => void, color?: string) => { menuRow(this, ctx, id, rect(x, y, w, h), text, note, act, color); y += h; };
-    if (cs) item('college', 'College career', nice(`${cs.player.first} ${cs.player.last}`), () => { this.openCollege(); });
-    if (c) item('new', this.confirmNew ? 'Touch again to start over' : 'New career', this.confirmNew ? 'This career is erased' : '', () => { if (this.confirmNew) this.newCreate(); else this.confirmNew = true; }, this.confirmNew ? C.orange : C.white);
-    else { this.go(ctx, 'new', rect(x, y, w, land ? 25 : 30), 'NEW CAREER', () => this.newCreate()); y += land ? 31 : 37; }
-    item('history', 'Past careers', '', () => this.openHistory());
-    if (c) item('export', 'Export save', 'Copies it as text', () => { this.confirmNew = false; this.game.afterTap = () => this.exportSave(); });
-    this.note(ctx, x, y + 7, w, this.exportNote);
+    if (this.erasing && p) { // (KEEP is where the finger isn't going: the way to erase him is further down)
+      const name = nice(`${p.first} ${p.last}`), left = c?.s.phase === 'done' ? " What he's done so far stays in Past careers." : '';
+      y = prose(ctx, `Erase ${name}'s career? It can't be brought back.${left}`, x, y, w, { size: 5.4, color: C.white }) + 6;
+      this.go(ctx, 'keep', rect(x, y, w, gold), `KEEP ${p.first}`, () => { this.erasing = false; });
+      this.button(ctx, 'erase', rect(x, y + gold + 8, w, h), `Erase ${name}`, () => this.erase(), C.orange);
+      return;
+    }
+    const over = cc?.s.phase === 'done';
+    if (p && !over) { this.go(ctx, 'continue', rect(x, y, w, gold), 'CONTINUE', () => this.resume()); y += gold + (land ? 6 : 7); }
+    else { this.go(ctx, 'new', rect(x, y, w, gold), 'NEW CAREER', () => this.another()); y += gold + (land ? 6 : 7); }
+    const note = this.exportNote && performance.now() < this.exportNote.until ? this.exportNote.text : 'Copies it as text';
+    const item = (id: string, text: string, n: string, act: () => void, color?: string): Block => ({ h, draw: (bx, by, bw) => menuRow(this, ctx, id, rect(bx, by, bw, h), text, n, act, color) });
+    this.flow(ctx, v, rect(0, y - 2, v.w, v.h - y + 2), [
+      ...this.others.map((o): Block => { const who = this.about(o); return { h, draw: (bx, by, bw) => {
+        menuRow(this, ctx, `other-${careerId(o)}`, rect(bx, by, bw, h), who.name, who.note, () => this.change(careerId(o)), C.white, 11 * HELMET_W + 5);
+        helmet(ctx, bx, by + h / 2 - 5.5, 11, who.colors);
+      } }; }),
+      ...(over && p ? [item('continue', 'Look back', `${nice(p.first)}'s whole career`, () => this.resume())] : []),
+      ...(p && !over ? [item('new', 'New career', this.noNew || (this.others.length ? '' : `${nice(p.first)}'s is kept`), () => this.another(), this.noNew ? C.orange : C.white)] : []),
+      item('history', 'Past careers', '', () => this.openHistory()),
+      ...(p ? [item('export', 'Export save', note, () => { this.game.afterTap = () => this.exportSave(); }), item('wipe', 'Erase this career', '', () => { this.erasing = true; }, T.dim)] : []),
+    ], null, 1, x, w);
   }
 
   private createChoices(): Choice[] {
@@ -383,7 +422,7 @@ export class CareerScreens extends Book {
     const tall = land ? 104 : 128;
     figure(ctx, passer(`${this.first[0]}.${this.last}`, kitsFor(HOUSE, ['#ffffff', '#222222']).home, 12, this.arch === 'dual' ? 'idle' : this.arch === 'gunslinger' ? 'cock' : 'hold', this.arch === 'gunslinger' ? 2.3 : 2.7), v.w - 46, ph + tall * 0.3, tall);
     ctx.restore();
-    this.onPoster(ctx, v, HOUSE, () => { if (this.career) this.screen = 'start'; else this.game.showTitle(); });
+    this.onPoster(ctx, v, HOUSE, () => { if (this.career || this.now || this.others.length) this.screen = 'start'; else this.game.showTitle(); });
     write(ctx, 'Your quarterback', SIDE, land ? 24 : 32, { size: 5, color: T.dim });
     write(ctx, `${this.first} ${this.last}`, SIDE, land ? 34 : 43, { size: land ? 11 : 12, face: 'show', max: v.w - (land ? 100 : 84) });
     const by = land ? 53 : 68, bh = land ? 15 : 18;
@@ -624,7 +663,7 @@ export class CareerScreens extends Book {
     this.flow(ctx, v, win, [
       () => ratingBlocks(this, ctx, v, p, s.focus, (f) => { s.focus = f; this.save(); }, B.w),
       () => seasonBlocks(this, ctx, B.w, this.seasonTotals(), s.log.map((l) => { const o = c.team(l.opp); return { lead: '', name: `${l.home ? '' : 'at '}${nice(o.name)}`, colors: o.colors, us: l.us, them: l.them, line: l.kind === 'none' ? null : l.line, grade: l.grade }; }), (i) => this.openBox(i)),
-      () => careerBlocks(ctx, B.w, p.seasons.map((q) => ({ name: nice(CLASS_NAMES[q.year]), record: q.record, finish: say(q.finish), stats: q.stats, games: q.gp, note: `${nice(q.role)}, ${q.gp ? some(q.gp, 'game') : 'did not play'}. ${q.avg !== undefined ? `Grade ${letterGrade(q.avg)}, ` : ''}${q.ovr} overall, ${some(q.stars, 'star')}.` })), p.awards, 'Your first season is under way. It goes here when it ends.'),
+      () => careerBlocks(ctx, B.w, highSchoolYears(p.seasons), p.awards, 'Your first season is under way. It goes here when it ends.'),
     ][this.youPart](), null, 1, B.x, B.w);
   }
   private careerBlocks(ctx: Ctx, v: View, seasons: CareerRecord['seasons'], awards: string[]): Block[] {
@@ -904,8 +943,8 @@ export class CareerScreens extends Book {
     ];
     const B = bottomButton(v), by = land ? B.y : v.h - 30 - 24, half = (all - 4) / 2, small = land ? { a: rect(SIDE, by + 1, 70, 19), b: rect(SIDE + 74, by + 1, 62, 19) } : { a: rect(SIDE, v.h - 24, half, 19), b: rect(SIDE + half + 4, v.h - 24, half, 19) };
     this.flow(ctx, v, rect(0, top, v.w, by - 4 - top), blocks);
-    if (signed) press.go(this, ctx, 'college', land ? rect(v.w - SIDE - 180, by, 180, 21) : rect(SIDE, by, all, 26), this.collegeIsMine() ? 'Continue college' : this.confirmCollege ? 'Replace the college save?' : `On to ${nice(signed.name)}`, () => { this.goToCollege(); });
-    press.button(this, ctx, 'fresh', small.a, this.confirmNew ? 'Sure?' : 'New career', () => { if (this.confirmNew) { this.confirmNew = false; this.newCreate(); } else this.confirmNew = true; }, this.confirmNew ? { color: P.spot } : undefined);
+    if (signed) press.go(this, ctx, 'college', land ? rect(v.w - SIDE - 180, by, 180, 21) : rect(SIDE, by, all, 26), this.inCollege ? 'Back to college' : `On to ${nice(signed.name)}`, () => { this.goToCollege(); });
+    press.button(this, ctx, 'fresh', small.a, 'New career', () => { this.others = otherCareers(); this.another(); });
     press.button(this, ctx, 'menu', small.b, 'Main menu', () => this.game.showTitle());
   }
 
@@ -917,9 +956,10 @@ export class CareerScreens extends Book {
       this.on(`career${i}`, rect(x - 3, y, w + 6, 34), () => { this.recordIdx = i; this.screen = 'record'; });
       thin(ctx, x, y, w);
       headline(ctx, fitHead(nice(`${h.first} ${h.last}`), w - 48, 9, 1), x, y + 5);
-      print(ctx, h.status === 'active' ? `Playing now for ${nice(h.school.name)}` : `${nice(h.school.name)}${last ? `; ${say(last.finish).toLowerCase()}` : ''}${signed ? `; signed with ${nice(signed.name)}` : ''}`, x, y + 20, { size: 4.5, max: w });
+      const co = h.college, at = co ? nice(college(co.id)!.name) : '';
+      print(ctx, h.status === 'active' ? `Playing now for ${nice(h.school.name)}` : co ? `${nice(h.school.name)}; ${co.over ? `${co.seasons.length ? some(co.seasons.length, 'year') : 'signed'} at ${at}` : `now a ${classText(co.cls).toLowerCase()} at ${at}`}` : `${nice(h.school.name)}${last ? `; ${say(last.finish).toLowerCase()}` : ''}${signed ? `; signed with ${nice(signed.name)}` : ''}`, x, y + 20, { size: 4.5, max: w });
       starRow(ctx, x + w - 34, y + 6.5, h.stars, 6);
-    } })) : [press.para(ctx, 'A career is kept here once he signs with a college. You can also import a save you exported.', colW(v))];
+    } })) : [press.para(ctx, 'A career is kept here once he signs with a college. What he does there goes in as well. You can also import a save you exported.', colW(v))];
     this.flow(ctx, v, rect(0, top, v.w, B.y - 14 - top), blocks);
     this.note(ctx, SIDE, B.y - 9, v.w - 2 * SIDE, this.flash);
     press.button(this, ctx, 'import', B, 'Import a save', () => { this.game.afterTap = () => this.importCareer(); });
@@ -930,6 +970,7 @@ export class CareerScreens extends Book {
     const h = this.history[this.recordIdx], w = colW(v);
     if (!h) { this.screen = 'history'; return; }
     press.back(this, ctx, v, nice(`${h.first} ${h.last}`), () => { this.screen = 'history'; });
+    const part = (text: string): Block => ({ h: 17, head: true, draw: (x, y, rw) => headline(ctx, fitHead(text, rw, 9, 1), x, y + 3) });
     const signed = h.signed ? college(h.signed.id) : null, top = v.landscape ? 30 : 36, tot = h.seasons.reduce((t, sl) => ({ y: t.y + sl.stats.yards, td: t.td + sl.stats.tds, int: t.int + sl.stats.int }), { y: 0, td: 0, int: 0 });
     this.flow(ctx, v, rect(0, top, v.w, v.h - top), [
       press.head(ctx, `${nice(h.school.name)} ${nice(h.school.mascot)}`), press.para(ctx, `${archName(h.archetype)}, ${h.ovr} overall, on ${diffName(h.difficulty)}.`, w),
@@ -938,7 +979,9 @@ export class CareerScreens extends Book {
       ...(h.status === 'graduated' ? [press.fact(ctx, 'Development', say(growthLabel(h.growth)).toLowerCase())] : []),
       ...(h.rival ? [press.fact(ctx, `Against ${nice(h.rival.vs)}`, `${h.rival.w}-${h.rival.l}`)] : []),
       ...(h.offers.length ? [press.para(ctx, `${cap(some(h.offers.length, 'offer'))}, from ${h.offers.map((id) => college(id)).filter((q): q is College => !!q).sort((a, b) => b.prestige - a.prestige).slice(0, 4).map((q) => nice(q.name)).join(', ')}.`, w)] : []),
-      space(6), ...this.careerBlocks(ctx, v, h.seasons, h.awards),
+      space(6),
+      ...(h.college?.seasons.length ? [part(`At ${nice(college(h.college.id)!.name)}`), ...collegeYears(ctx, h.college.seasons), ...(h.college.awards.length ? [press.head(ctx, 'College honors'), ...h.college.awards.map((a) => press.para(ctx, nice(a), w)), space(6)] : []), part('In high school')] : []),
+      ...this.careerBlocks(ctx, v, h.seasons, h.awards),
     ]);
   }
 }

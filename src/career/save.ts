@@ -17,10 +17,6 @@ export function saveCareer(s: CareerSave): void {
   try { localStorage.setItem(CAREER_KEY, JSON.stringify(s)); } catch { /* private mode / full */ }
 }
 
-export function deleteCareer(): void {
-  try { localStorage.removeItem(CAREER_KEY); } catch { /* ignore */ }
-}
-
 /** Brings an older save up to date; null if it can't be read. */
 export function migrate(s: { v?: number } & Record<string, unknown>): CareerSave | null {
   if (!s || typeof s !== 'object' || typeof s.v !== 'number') return null;

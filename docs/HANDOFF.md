@@ -79,6 +79,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    ball and the clock with a lead, kicks on an earlier down when time runs out and
    takes a knee when it's won. The simulated games follow the same rules.
 
+15. Jan 2027, Pig Skin: the game has a name (the owner's). One touch does one thing
+   (no tapping through to the next page, no double taps: `main.ts`). High school and
+   college are one career, and up to four players stand side by side on the start
+   page (`career/careers.ts`); a new career never erases one.
+
 **Asked for next:** nothing open from the owner's list of Jan 1, 2027. Ideas not asked
 for yet: practice on defense (the MIKE), the halftime highlight show, abilities.
 
@@ -121,10 +126,9 @@ compare against the numbers in `CLAUDE.md` > QB runs):
 **Status (Nov 2026): phase 1 is built** (`career/college.ts`, `ui/college.ts`):
 GO TO COLLEGE from a graduated save, every FBS + FCS school, the schedule
 algorithm, weekly rankings, conference title games, the 12-team playoff,
-bowls, the FCS playoff, the QB battle, redshirts, eligibility, awards. The
-college save has its own key (one high school + one college save on the
-device). Not yet: true save slots / several careers at once, keeping ratings
-in PAST CAREERS records, rivalry games, the transfer portal, NIL, the NFL
+bowls, the FCS playoff, the QB battle, redshirts, eligibility, awards. Since
+Jan 2027 high school and college are one career, several can stand side by side,
+and there are rivalry games. Not yet: keeping ratings in PAST CAREERS records, the transfer portal, NIL, the NFL
 draft, a college `career.cjs`-style balance script (`scratchpad` runs showed a
 ~72 overall recruit at a P4 starts by year 2, ends ~83; simulated QBs grade
 ~90 so they win awards far more than people will). Known: independents
@@ -168,7 +172,7 @@ multiple save games."
   every FBS game with `simGame` (cheap: ~60 games a week).
 
 ### Suggested scope for version 1
-- **Save slots**: the save is one key (`footballgame.career.v1`). Add a slot
+- **Save slots** (done another way, Jan 2027: `career/careers.ts`): the save is one key (`footballgame.career.v1`). Add a slot
   list (e.g. `footballgame.careers.v2`: `{ slots: [{ id, label, level }] }`,
   each slot's save under its own key), migrate the current save into slot 1,
   and keep `footballgame.history.v1` (PAST CAREERS) as is. The career start
