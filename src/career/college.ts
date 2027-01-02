@@ -2,8 +2,8 @@
 // and plays up to five years (four seasons of eligibility; a freshman who plays
 // four games or fewer keeps the year: a redshirt). Every FBS school is in the
 // league with its real conference; FCS schools are guests on FBS schedules.
-// Each season: 12 games (conference games by rotation, non-conference games
-// matched week by week by level, distance and prestige), a weekly top 25,
+// Each season: 12 games (schedule.ts: the rivalries, conference games, big and
+// small ones outside the conference), a weekly top 25,
 // conference championship games, the 12-team playoff (the five highest-ranked
 // conference champions plus the next seven, the top four seeds get a bye) and
 // bowl games for the other teams with 6+ wins. Your week works like high
@@ -15,13 +15,14 @@ import { type RatingKey, type Roster, makeRoster } from '../ratings';
 import type { Difficulty } from '../settings';
 import { clamp } from '../util';
 import type { Appearance, CareerSave, Role } from './career';
-import { STATES } from './hsnames';
 import {
   type CareerPlayer, type Focus, asRosterPlayer, checkAbility, displayName, gameXp, gradeGame, offseason, practice, qbNormOvr, qbOvr,
 } from './player';
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { COLLEGES, type College, college } from './recruiting';
 import { Rng } from './rng';
+import { P4_CONFS, REGULAR_WEEKS, RIVALRIES, RIVALRY_WEEK, type Rivalry, makeCollegeSchedule, rivalryOf, rivalsOf } from './schedule';
+export { P4_CONFS, REGULAR_WEEKS, RIVALRIES, makeCollegeSchedule };
 
 export const COLLEGE_KEY = 'footballgame.college.v1';
 export const COLLEGE_VERSION = 1;
@@ -30,8 +31,6 @@ export const COLLEGE_TIER = -6;
 /** The most a rating can grow to in college. */
 export const COLLEGE_CAP = 94;
 
-export const P4_CONFS = new Set(['SEC', 'BIG TEN', 'ACC', 'BIG 12']);
-export const REGULAR_WEEKS = 13;
 export const CCG_WEEK = 14;
 export const POST_WEEK = 15; // bowls and the playoff's first round; quarterfinals 16, semifinals 17, the title 18
 export const LAST_WEEK = 18;
@@ -61,6 +60,8 @@ export interface CGame {
   fcs?: boolean; // the FCS playoff (otherwise the College Football Playoff)
   bowl?: string; // the bowl's name (bowls and the playoff's quarterfinals / semifinals)
   neutral?: boolean;
+  site?: string; // a neutral city
+  series?: 1 | 2; // a home and home outside the conference: the first game, or the return game
   box?: { home: TeamStats; away: TeamStats };
 }
 
@@ -76,6 +77,7 @@ export interface CLog {
 export interface CSeason {
   year: number; cls: string; school: string; role: 'STARTER' | 'BACKUP'; gp: number; gs: number; stats: TeamStats;
   record: string; finish: string; rank: number | null; ovr: number; avg?: number; awards: string[]; redshirt: boolean;
+  rivals?: { opp: string; won: boolean }[]; // the rivalry games his school played
 }
 
 export interface CollegeSave {
@@ -119,11 +121,8 @@ export interface CPlan {
 }
 
 const FBS = () => COLLEGES.filter((c) => c.division === 'FBS');
-const FCS = () => COLLEGES.filter((c) => c.division === 'FCS');
-const REGION_OF = new Map(STATES.map((st) => [st.id, st.region]));
 export const played = (g: CGame) => g.hs !== undefined && g.as !== undefined;
 export const winnerOf = (g: CGame) => (g.hs! > g.as! ? g.home : g.away);
-const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 /** A school's strength for the season: pulled toward its prestige, with turnover. */
 function rollStrength(t: CTeam, c: College, rng: Rng, fresh: boolean): void {
@@ -131,123 +130,6 @@ function rollStrength(t: CTeam, c: College, rng: Rng, fresh: boolean): void {
   const base = fresh ? target + rng.range(-2.5, 2.5) : ((t.off + t.def) / 2) * 0.35 + target * 0.65 + rng.range(-2.5, 2.5);
   t.off = Math.round((base + rng.range(-2, 2)) * 10) / 10;
   t.def = Math.round((base + rng.range(-2, 2)) * 10) / 10;
-}
-
-/**
- * The regular season for every FBS school: 12 games in 13 weeks.
- * 1. Conference games (9 in the Power 4, 8 elsewhere, fewer in a small
- *    conference): rounds of a round robin over a shuffled order, on weeks
- *    picked for each conference between 4 and 13.
- * 2. Non-conference games fill each school to 12, week by week (weeks 1-3
- *    first, then the open weeks): the best available partner by level (Power 4
- *    schools buy games from the Group of 5), distance (same state, then the same
- *    region) and prestige, never a conference mate or a repeat. A Power 4 school
- *    plays at most one FCS team (often in week 1 or 2); FCS teams fill gaps.
- */
-export function makeCollegeSchedule(rng: Rng): CGame[] {
-  const fbs = FBS(), fcs = FCS(), all = [...fbs, ...fcs];
-  const games: CGame[] = [];
-  const busy = new Map<string, Set<number>>(all.map((c) => [c.id, new Set<number>()]));
-  const count = new Map<string, number>(all.map((c) => [c.id, 0]));
-  const homes = new Map<string, number>(all.map((c) => [c.id, 0]));
-  const target = (c: College) => (c.division === 'FBS' ? 12 : 11); // FCS schools play 11
-  const fcsGames = new Map<string, number>(fbs.map((c) => [c.id, 0]));
-  const met = new Set<string>();
-  const buys = new Map<string, number>(fbs.map((c) => [c.id, 0])); // Power 4 vs Group of 5 games
-  const add = (week: number, a: string, b: string, conf: boolean) => {
-    const ca = college(a)!, cb = college(b)!;
-    // the bigger program hosts the buy game; otherwise whoever has fewer home games
-    let home = a;
-    if (cb.division === 'FCS') home = a;
-    else if (ca.tier !== cb.tier && !conf) {
-      const big = ca.tier === 'P4' ? a : cb.tier === 'P4' ? b : null;
-      home = big && homes.get(big)! < 7 ? big : homes.get(a)! <= homes.get(b)! ? a : b; // the big program hosts (up to 7 home games)
-      if (big) buys.set(big, buys.get(big)! + 1);
-    }
-    else home = homes.get(a)! < homes.get(b)! ? a : homes.get(a)! > homes.get(b)! ? b : rng.next() < 0.5 ? a : b;
-    const away = home === a ? b : a;
-    games.push({ week, home, away, conf: conf || undefined });
-    for (const id of [a, b]) {
-      busy.get(id)!.add(week);
-      count.set(id, count.get(id)! + 1);
-    }
-    if (homes.has(home)) homes.set(home, homes.get(home)! + 1);
-    met.add(pairKey(a, b));
-  };
-  const fcsFor = (a: College, week: number) => {
-    const reg = REGION_OF.get(a.state);
-    const open = fcs.filter((c) => !busy.get(c.id)!.has(week) && !met.has(pairKey(a.id, c.id)));
-    const free = open.filter((c) => count.get(c.id)! < target(c));
-    const pool = free.length ? free : open; // (an FCS school with a full schedule only as a last resort)
-    const near = pool.filter((c) => REGION_OF.get(c.state) === reg);
-    return near.length ? rng.pick(near) : pool.length ? rng.pick(pool) : null;
-  };
-  const playFcs = (week: number, a: College) => {
-    const f = fcsFor(a, week);
-    if (!f) return; // no FCS school is free that week
-    add(week, a.id, f.id, false);
-    fcsGames.set(a.id, fcsGames.get(a.id)! + 1);
-  };
-
-  // 1. conference games
-  const confs = new Map<string, string[]>();
-  for (const c of all) if (c.conference !== 'INDEPENDENT') confs.set(c.conference, [...(confs.get(c.conference) ?? []), c.id]);
-  for (const [conf, list] of confs) {
-    const ids: (string | null)[] = rng.shuffle([...list]);
-    if (ids.length % 2) ids.push(null); // a bye
-    const n = ids.length, k = Math.min(P4_CONFS.has(conf) ? 9 : 8, n - 1);
-    const fixed = ids[0], rot = ids.slice(1);
-    // each conference plays its rounds on its own weeks between 4 and 13 (so somebody is always open for the independents)
-    const weeks = rng.shuffle([4, 5, 6, 7, 8, 9, 10, 11, 12, 13]).slice(0, k).sort((x, y) => x - y);
-    for (let round = 0; round < k; round++) {
-      const line = [fixed, ...rot];
-      for (let i = 0; i < n / 2; i++) {
-        const a = line[i], b = line[n - 1 - i];
-        if (a && b) add(weeks[round], a, b, true);
-      }
-      rot.unshift(rot.pop()!);
-    }
-  }
-  // 2. non-conference games, week by week (FBS first: their FCS games fill FCS schedules too)
-  const order = [1, 2, 3, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4];
-  for (const week of order) {
-    const pool = rng.shuffle(fbs.filter((c) => count.get(c.id)! < 12 && !busy.get(c.id)!.has(week)));
-    while (pool.length) {
-      const a = pool.shift()!;
-      if (week <= 2 && a.tier === 'P4' && fcsGames.get(a.id)! === 0 && rng.next() < 0.45) { playFcs(week, a); continue; }
-      let best = -1, bestS = -Infinity;
-      pool.forEach((b, i) => {
-        if ((b.conference === a.conference && a.conference !== 'INDEPENDENT') || met.has(pairKey(a.id, b.id))) return;
-        const tiers = [a.tier, b.tier].sort().join('');
-        const p4 = a.tier === 'P4' ? a : b.tier === 'P4' ? b : null;
-        // a Power 4 school buys two or so games a year from the Group of 5, then plays its peers
-        const fit = tiers === 'G5P4' ? (buys.get(p4!.id)! >= 2 ? 0.6 : 2.5) : tiers === 'P4P4' ? 1.6 : 2;
-        const near = a.state === b.state ? 4 : REGION_OF.get(a.state) === REGION_OF.get(b.state) ? 1.5 : 0;
-        const s = fit + near - Math.abs(a.prestige - b.prestige) / 30 + rng.next() * 2;
-        if (s > bestS) { bestS = s; best = i; }
-      });
-      if (best >= 0) { add(week, a.id, pool[best].id, false); pool.splice(best, 1); }
-      // independents have no conference weeks to fill: they take extra FCS games when nobody's free
-      else if (fcsGames.get(a.id)! < (a.conference === 'INDEPENDENT' ? 2 : a.tier === 'P4' ? 1 : 2)) playFcs(week, a);
-    }
-  }
-  // somebody still a game short (often an independent): one more FCS opponent in a free week
-  for (const week of order) for (const c of fbs) if (count.get(c.id)! < 12 && !busy.get(c.id)!.has(week)) playFcs(week, c);
-  // 3. FCS schools fill to 11 against each other (nearby first)
-  for (const week of order) {
-    const pool = rng.shuffle(fcs.filter((c) => count.get(c.id)! < 11 && !busy.get(c.id)!.has(week)));
-    while (pool.length) {
-      const a = pool.shift()!;
-      let best = -1, bestS = -Infinity;
-      pool.forEach((b, i) => {
-        if (b.conference === a.conference || met.has(pairKey(a.id, b.id))) return;
-        const sc = (a.state === b.state ? 4 : REGION_OF.get(a.state) === REGION_OF.get(b.state) ? 2 : 0) - Math.abs(a.prestige - b.prestige) / 30 + rng.next() * 2;
-        if (sc > bestS) { bestS = sc; best = i; }
-      });
-      if (best >= 0) { add(week, a.id, pool[best].id, false); pool.splice(best, 1); }
-    }
-  }
-  return games.sort((x, y) => x.week - y.week);
 }
 
 export interface CStanding { id: string; w: number; l: number; cw: number; cl: number; pf: number; pa: number }
@@ -383,6 +265,9 @@ export function fcsPlayoff(games: CGame[], order: string[]): CGame[] | null {
   return null;
 }
 
+/** The rivalry a regular-season game belongs to (null: just a game). */
+export const rivalryGame = (g: CGame): Rivalry | null => (g.round || g.bowl || g.ccg ? null : rivalryOf(g.home, g.away));
+
 /** A game's name for the screens. */
 export function gameTitle(g: CGame): string {
   if (g.fcs) return g.round === 'F' ? 'FCS NATIONAL CHAMPIONSHIP' : g.round === 'SF' ? 'FCS PLAYOFF SEMIFINAL' : 'FCS PLAYOFF QUARTERFINAL';
@@ -390,6 +275,8 @@ export function gameTitle(g: CGame): string {
   if (g.round) return `${CFP_NAMES[g.round]}${g.bowl ? ` - ${g.bowl}` : ''}`;
   if (g.bowl) return g.bowl;
   if (g.ccg) return `${g.ccg} CHAMPIONSHIP`;
+  const r = rivalryGame(g);
+  if (r) return r.name ?? (g.week === RIVALRY_WEEK ? 'RIVALRY WEEK' : 'RIVALRY GAME');
   return `WEEK ${g.week}${g.conf ? '' : ' - NON-CONFERENCE'}`;
 }
 
@@ -442,6 +329,19 @@ export class CollegeCareer {
     const st = collegeStandings(this.s.games).get(id) ?? { w: 0, l: 0, cw: 0, cl: 0 };
     return { w: st.w, l: st.l, cw: st.cw, cl: st.cl, text: `${st.w}-${st.l}` };
   }
+  /** Your school's rivalry games against another one while you've been there (this season's included once it's played). */
+  rivalSeries(opp: string): { w: number; l: number; last: 'W' | 'L' | undefined } {
+    const past = this.s.seasons.flatMap((q) => q.rivals ?? []).filter((q) => q.opp === opp).map((q) => q.won);
+    const now = this.s.phase === 'season' ? this.rivalGames().filter((q) => q.opp === opp).map((q) => q.won) : [];
+    const res = [...past, ...now];
+    return { w: res.filter((x) => x).length, l: res.filter((x) => !x).length, last: past.length ? (past[past.length - 1] ? 'W' : 'L') : undefined };
+  }
+  /** This season's rivalry games that are over. */
+  rivalGames(): { opp: string; won: boolean }[] {
+    return this.s.games.filter((g) => this.mine(g) && played(g) && rivalryGame(g)).map((g) => ({ opp: this.opponentOf(g), won: winnerOf(g) === this.s.schoolId }));
+  }
+  /** The school's biggest rival (null if it has none). */
+  get rivalId(): string | null { const r = rivalsOf(this.s.schoolId)[0]; return r ? r.teams[r.teams[0] === this.s.schoolId ? 1 : 0] : null; }
   /** A school's place in the top 25 (null if unranked). */
   rank(id: string): number | null { const i = this.s.poll.indexOf(id); return i >= 0 && i < 25 ? i + 1 : null; }
   /** A team's name with its ranking: "NO.4 ALABAMA". */
@@ -460,7 +360,7 @@ export class CollegeCareer {
 
   private startSeason(rng: Rng): void {
     const s = this.s, sc = this.school;
-    s.games = makeCollegeSchedule(rng);
+    s.games = makeCollegeSchedule(rng, s.year, s.games);
     s.week = 1; s.log = []; s.dry = 0; s.field = undefined; s.pollPrev = undefined;
     s.poll = this.poll();
     s.phase = 'season';
@@ -478,8 +378,21 @@ export class CollegeCareer {
       s.battle = s.year === 0 ? (s.walkOn ? 5 : 20) : Math.round(clamp(s.battle * 0.7 + 15, 15, 75));
       if (qbOvr(this.player) >= ovr + 4 && s.year > 0) { s.role = 'starter'; s.starter = null; } // you've passed him in the off-season
     }
-    s.headlines = [`${sc.name} OPENS NO.${s.poll.indexOf(sc.id) + 1} IN THE PRESEASON POLL`];
+    s.headlines = [`${sc.name} OPENS NO.${s.poll.indexOf(sc.id) + 1} IN THE PRESEASON POLL`, ...this.bigDates()];
     this.skipByes([]);
+  }
+
+  /** The season's games to look forward to outside the conference: a big school on neutral ground, a home and home. */
+  private bigDates(): string[] {
+    const s = this.s, out: string[] = [];
+    for (const g of s.games) {
+      if (!this.mine(g) || g.conf || rivalryGame(g)) continue;
+      const o = this.team(this.opponentOf(g)), home = g.home === s.schoolId;
+      if (g.site) out.push(`${this.school.name} AND ${o.name} MEET IN ${g.site} IN WEEK ${g.week}`);
+      else if (g.series === 1) out.push(`${home ? `${o.name} COMES TO ${this.school.name}` : `${this.school.name} GOES TO ${o.name}`} IN WEEK ${g.week}, WITH THE RETURN GAME NEXT YEAR`);
+      else if (g.series === 2) out.push(`${o.name} AGAIN: THIS YEAR'S GAME IS AT ${home ? this.school.name : o.name}`);
+    }
+    return out.slice(0, 2);
   }
 
   /** Sets up this week's game: a starter plays it all; a backup watches until a moment he's needed. */
@@ -639,7 +552,13 @@ export class CollegeCareer {
       else if (g.ccg) out.push(`${this.team(w).name} WINS THE ${g.ccg}, ${score}`);
       else if (rk(l) && (!rk(w) || rk(w)! > rk(l)! + 5)) out.push(`UPSET: ${this.team(w).name} STUNS NO.${rk(l)} ${this.team(l).name}, ${score}`);
     }
-    return out.slice(0, 4);
+    // the rivalries with a ranked team in them, the best ones first
+    const best = (g: CGame) => Math.min(rk(g.home) ?? 99, rk(g.away) ?? 99);
+    const rivals = s.games.filter((g) => g.week === wk && played(g) && !this.mine(g) && rivalryGame(g) && best(g) <= 25).sort((a, b) => best(a) - best(b)).map((g) => {
+      const r = rivalryGame(g)!, w = winnerOf(g), l = w === g.home ? g.away : g.home;
+      return { l, t: `${this.team(w).name} ${r.prize ? `TAKES ${r.prize} FROM ${this.team(l).name}` : r.name && r.name !== 'THE GAME' ? `BEATS ${this.team(l).name} IN ${r.name}` : `BEATS RIVAL ${this.team(l).name}`}, ${Math.max(g.hs!, g.as!)}-${Math.min(g.hs!, g.as!)}` };
+    }).filter((x) => !out.some((t) => t.includes(`STUNS NO.${rk(x.l)} `))).map((x) => x.t);
+    return [...out.slice(0, wk === RIVALRY_WEEK ? 2 : 3), ...rivals].slice(0, 4);
   }
 
   /** How your season ended, in words. */
@@ -689,7 +608,7 @@ export class CollegeCareer {
     const cls = this.classLabel;
     s.seasons.push({
       year: s.year, cls, school: this.school.name, role: gs >= 5 ? 'STARTER' : 'BACKUP', gp, gs, stats: line, record: this.record().text,
-      finish: fin, rank: rank <= 25 ? rank : null, ovr: qbOvr(p), avg: n ? Math.round(avg) : undefined, awards, redshirt,
+      finish: fin, rank: rank <= 25 ? rank : null, ovr: qbOvr(p), avg: n ? Math.round(avg) : undefined, awards, redshirt, rivals: this.rivalGames(),
     });
     s.awards.push(...awards.map((a) => `${a} (${cls})`));
     if (redshirt) { s.redshirted = true; news.push('REDSHIRT YEAR: YOU KEEP YOUR ELIGIBILITY'); } else s.elig++;

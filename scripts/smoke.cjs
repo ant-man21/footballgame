@@ -1224,19 +1224,31 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     for (const g of s.games) for (const id of [g.home, g.away]) { cnt[id] = (cnt[id] || 0) + 1; const k = id + '@' + g.week; if (wk.has(k)) clash++; wk.add(k); }
     const fbs = R.COLLEGES.filter((c) => c.division === 'FBS');
     const out = { school: s.schoolId, signed: ui.career.s.recruit.signed, scr: ui.college.screen, fbs12: fbs.every((c) => cnt[c.id] === 12), clash, role: s.role };
+    // the rivalries: the ones played every year are all there, in their week; Notre Dame plays real opponents
+    const key = (a, b) => [a, b].sort().join('|'), find = (games, r) => games.find((g) => !g.round && !g.bowl && !g.ccg && key(g.home, g.away) === key(...r.teams)), first = s.games.slice(), every = M.RIVALRIES.filter((r) => r.play >= 1);
+    out.rivals = every.length; out.gone = every.filter((r) => !find(first, r)).map((r) => r.teams.join('-')); out.late = every.filter((r) => r.week && find(first, r) && find(first, r).week !== r.week).length;
+    const byId = Object.fromEntries(R.COLLEGES.map((c) => [c.id, c])), opp = (games, id) => games.filter((g) => g.home === id || g.away === id).map((g) => byId[g.home === id ? g.away : g.home]);
+    out.nd = opp(first, 'notre-dame').filter((c) => c.tier === 'P4').length;
+    out.cheap = fbs.filter((c) => c.tier === 'P4' && opp(first, c.id).filter((o) => o.division === 'FCS').length > 1).length;
     let n = 0;
     while (s.phase === 'season' && n++ < 40) { const p = cc.prepareGame(); if (!p) break; if (p.kind !== 'none') Q.simToEnd(p.match, p.units); cc.finishGame(p); }
     Object.assign(out, { phase: s.phase, field: (s.field || []).length, r1: s.games.filter((g) => g.round === 'R1').length, title: s.games.filter((g) => g.round === 'F' && M.played(g)).length,
       ccg: s.games.filter((g) => g.ccg).length, bowls: s.games.filter((g) => g.bowl && !g.round).length, seasons: s.seasons.length, saved: !!M.loadCollege() && M.loadCollege().seasons.length === 1 });
     cc.nextSeason();
     out.next = s.year === 1 && s.phase === 'season' && s.games.length > 800;
+    // a year later: the other one hosts the rivalry, and a home and home gets its return game
+    out.turned = every.filter((r) => { const a = find(first, r), b = find(s.games, r); return a && b && a.home === b.away; }).length;
+    const ser = first.filter((g) => g.series === 1); out.series = ser.length; out.back = ser.filter((g) => s.games.some((h) => h.series === 2 && h.home === g.away && h.away === g.home)).length;
+    const mine = first.filter((g) => (g.home === s.schoolId || g.away === s.schoolId) && M.rivalryGame(g)); out.mine = mine.length; out.kept = (s.seasons[0].rivals || []).length;
     ui.screen = 'done'; window.__game.showCareer(ui);
     return out;
   });
   check(col.school === col.signed && col.scr === 'hub' && col.fbs12 && col.clash === 0, `GO TO COLLEGE: ${col.school}, every FBS school plays 12 games, no clashes (${col.role})`);
   check(col.phase === 'summary' && col.field === 12 && col.r1 === 4 && col.title === 1 && col.ccg === 10 && col.bowls >= 20 && col.seasons === 1 && col.saved,
     `a college season: 10 title games, a 12-team playoff (4 first-round games, byes for the top 4), ${col.bowls} bowls, saved`);
+  check(!col.gone.length && col.late <= 3 && col.nd >= 8 && !col.cheap, `college rivalries: all ${col.rivals} yearly ones are played, ${col.late} moved to another week; Notre Dame has ${col.nd} big opponents${col.gone.length ? ` (missing: ${col.gone.join(', ')})` : ''}`);
   check(col.next, 'the next college season starts');
+  check(col.turned >= col.rivals - 3 && col.back >= col.series * 0.8 && col.kept === col.mine, `...home and away turn around in ${col.turned} rivalries, ${col.back} of ${col.series} home and homes get their return game, and his ${col.mine} rivalry results are kept`);
   // a save from before recruiting (v1, mid senior year) is upgraded and caught up
   await G(() => {
     const s = JSON.parse(localStorage.getItem('footballgame.career.v1'));

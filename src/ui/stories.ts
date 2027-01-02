@@ -23,7 +23,7 @@ export interface Preview {
   game: string | null; // a big one: "the state semifinal", "the Rose Bowl"
   left: number; // wins from the title, in the playoffs (0 = not in them)
   title: string; // "a state title"
-  rival: { prize: string; w: number; l: number } | null;
+  rival: { prize: string | null; name?: string | null; w: number; l: number; kept?: 'W' | 'L' } | null; // what they play for, what the game's called, his record in it, who won last year
   tag: string | null; // homecoming, senior night...
   season: TeamStats; games: number; streak: number; // won in a row (-: lost)
   was: { opp: string; us: number; them: number } | null; // the last game
@@ -31,7 +31,7 @@ export interface Preview {
 }
 export function before(p: Preview): Story {
   const { us, opp, last, rival, backup, seed } = p, at = p.at === 'away' ? 'at' : 'against', s = p.season, tds = s.tds + (s.rtd ?? 0);
-  const head = rival ? pick(seed, [`${us.mascot}, ${opp.mascot} play for ${rival.prize}`, `It's ${opp.town} week in ${us.town}`])
+  const head = rival ? pick(seed, [rival.prize ? `${us.mascot}, ${opp.mascot} play for ${rival.prize}` : rival.name ? `${us.mascot}, ${opp.mascot} meet in ${rival.name}` : `It's rivalry week: ${opp.town} ${p.at === 'home' ? 'comes to' : 'waits for'} ${us.town}`, `It's ${opp.town} week ${rival.name === undefined ? 'in' : 'at'} ${us.town}`])
     : p.left === 1 ? `One win away: ${us.mascot} play for ${p.title}`
     : p.left ? `${us.mascot} are ${num(p.left)} wins from ${p.title}`
     : p.game ? `${us.mascot} meet ${opp.town} in ${p.game}`
@@ -48,7 +48,7 @@ export function before(p: Preview): Story {
     : p.games && tds ? `${last} has ${some(tds, 'touchdown')} in ${some(p.games, 'game')}` : `${p.first} ${last} starts at quarterback`;
   const where = p.at === 'home' ? `plays ${opp.town} (${opp.rec}) at home` : p.at === 'away' ? `goes to ${opp.town} (${opp.rec})` : `meets ${opp.town} (${opp.rec})`;
   const paras = [`*${us.town.toUpperCase()}* \u2013 ${us.town} (${us.rec}) ${where} ${p.when}${p.game ? ` in ${p.game}` : ''}.${opp.rank && !us.rank ? ` The ${opp.mascot} are ranked No. ${opp.rank}.` : ''}${p.was ? ` The ${us.mascot} ${p.was.us > p.was.them ? 'beat' : 'lost to'} ${p.was.opp} ${Math.max(p.was.us, p.was.them)}-${Math.min(p.was.us, p.was.them)} last time out.` : ''}`];
-  if (rival) paras.push(`The winner gets ${rival.prize}.${rival.w + rival.l ? ` ${last} is ${rival.w}-${rival.l} in this one.` : ` It's ${last}'s first.`}`);
+  if (rival) paras.push([rival.prize ? `The winner gets ${rival.prize}.` : rival.name ? '' : 'They are old rivals.', rival.kept ? `${rival.kept === 'W' ? us.town : opp.town} won it last year.` : '', rival.w + rival.l ? `${last} is ${rival.w}-${rival.l} in this one.` : `It's ${last}'s first.`].filter(Boolean).join(' '));
   paras.push(backup ? `${p.first} ${last}, the ${p.cls} backup, ${backup.battle >= 70 ? `could take the job from ${backup.starter} any week now` : backup.battle >= 35 ? `is making ${backup.starter} look over his shoulder` : `is still well behind ${backup.starter}. Good snaps will change that`}.`
     : p.games ? `${last}, a ${p.cls} ${p.style}, has thrown for ${yds(s.yards)} yards with ${some(s.tds, 'touchdown')} and ${some(s.int, 'interception')}${(s.ryds ?? 0) >= 60 ? `, and run for ${yds(s.ryds!)} more` : ''}.` : `${last}, a ${p.cls} ${p.style}, gets the first start of the season.`);
   paras.push(...p.more);
@@ -61,6 +61,7 @@ export interface Report {
   line: TeamStats | null; // null: you didn't play
   part: string; // what you did out there, if it wasn't the whole game: "in relief"
   rival: string | null; // the prize
+  duel?: string | null; // a rivalry without one: what the game's called (or just "the rivalry")
   kept: 'W' | 'L' | undefined; // who had it
   final: boolean; title: string;
   target: string; // "K. Hill caught five for 81 yards"
@@ -73,6 +74,7 @@ export function after(r: Report): Story {
   const beat = r.ot ? 'outlast' : by >= 21 ? pick(r.seed, ['roll past', 'run away from']) : by >= 8 ? pick(r.seed, ['beat', 'handle']) : pick(r.seed, ['edge', 'hold off', 'slip past']);
   const head = won && r.final ? `${us.mascot} win ${r.title}`
     : r.rival ? (won ? `${r.kept === 'W' ? `${cap(r.rival)} stays` : `${cap(r.rival)} comes home`}: ${us.mascot} ${beat} ${opp.town}` : `${opp.mascot} take ${r.rival}`)
+    : r.duel ? (won ? `${us.mascot} ${beat} ${opp.town} in ${r.duel}` : `${opp.town} wins ${r.duel}${r.kept === 'L' ? ' again' : ''}`)
     : won ? (full && tds >= 3 ? `${last} ${!run ? 'throws' : !l!.tds ? 'runs for' : 'has'} ${num(tds)} touchdowns as ${us.mascot} ${beat} ${opp.town}` : full && l!.yards >= 300 ? `${last} throws for ${l!.yards} as ${us.mascot} ${beat} ${opp.town}` : full && ryds >= 100 ? `${last} runs for ${ryds} as ${us.mascot} ${beat} ${opp.town}` : `${us.mascot} ${beat} ${opp.town}`)
     : full && tds >= 3 ? `${cap(num(tds))} from ${last} not enough against ${opp.town}`
     : r.ot ? `${us.mascot} fall to ${opp.town} in overtime` : by >= 21 ? `Long night for ${us.mascot} against ${opp.town}` : by <= 3 ? `${us.mascot} come up just short against ${opp.town}` : `${opp.town} too much for ${us.mascot}`;

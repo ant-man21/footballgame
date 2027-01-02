@@ -1,5 +1,6 @@
 // The game's data and news are written in capitals. Here they're turned into ordinary writing for the pages:
 // nice() for names and headlines ("OKLAHOMA STATE" -> "Oklahoma State"), say() for sentences.
+import { KICKOFF_SITES, RIVALRIES } from '../career/schedule';
 import { COLLEGES } from '../career/recruiting';
 import { STATES } from '../career/hsnames';
 
@@ -43,7 +44,7 @@ export function playing(names: string[]): void {
   for (const n of short) known.set(n, n);
   finder = null; said.clear();
 }
-function learn(): void { taught = true; know([...COLLEGES.flatMap((c) => [c.name, c.mascot, c.conference]), ...STATES.map((s) => s.name), 'HEISMAN', 'WALTER PAYTON', 'FRIDAY', 'SATURDAY', 'SATURDAYS', 'ALL-AMERICAN', 'ALL-STATE', 'MR. FOOTBALL', 'PREP ZONE', 'COACH', 'I']); }
+function learn(): void { taught = true; know([...COLLEGES.flatMap((c) => [c.name, c.mascot, c.conference]), ...STATES.map((s) => s.name), ...RIVALRIES.flatMap((r) => [r.name, r.prize]).filter((n): n is string => !!n && n !== 'THE GAME').map((n) => n.replace(/^THE /, '')), ...RIVALRIES.flatMap((r) => r.site ?? []), ...KICKOFF_SITES, 'HEISMAN', 'WALTER PAYTON', 'FRIDAY', 'SATURDAY', 'SATURDAYS', 'ALL-AMERICAN', 'ALL-STATE', 'MR. FOOTBALL', 'PREP ZONE', 'COACH', 'I']); }
 /** A sentence: small letters, with capitals for the names in it. */
 export function say(text: string): string {
   let t = said.get(text);

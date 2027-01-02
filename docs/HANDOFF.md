@@ -56,9 +56,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    stats, the morning after), not all of it (the owner turned down both an all
    dark-card version and an all-newspaper version).
 
-**Asked for next (Jan 1, 2027), in this order:** college rivalry games in the
-right week and a better non-conference schedule; the playoff's size as an
-option, and real bowl games; practice (free practice of any play, and the
+10. Jan 2027, the college schedule (`career/schedule.ts`, `data/rivalries.json`):
+   158 real rivalries, most in the last week of the season, with names, prizes
+   and your record; home and homes, neutral-site openers, Notre Dame's own year.
+
+**Asked for next (Jan 1, 2027), in this order:** the playoff's size as an option, and real bowl games; practice (free practice of any play, and the
 coach's weekly script that is then used in the game if you start).
 
 **Ideas that came up while building it** (not asked for yet): option runs (the
