@@ -693,7 +693,7 @@ export class Game {
   /** 4th down decided by the CPU or your coach: punts or kicks (true), or goes for it (false). */
   private cpuFourthDown(lead: number): boolean {
     const m = this.match;
-    const call = fourthDownCall(m.drive, lead, m.quarter, m.clock, m.ot);
+    const call = fourthDownCall(m.drive, lead, m.quarter, m.clock, m.ot, m.lastTurn);
     if (call === 'punt') { this.showPunt(); return true; }
     if (call === 'fg') { this.showFieldGoal(); return true; }
     return false;

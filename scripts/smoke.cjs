@@ -683,6 +683,11 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     // second team scores: game over
     m.afterPlay({ result: 'catch', yards: 25, touchdown: true, outOfBounds: false }, 4);
     const end = { over: m.over, you: m.score.you, cpu: m.score.cpu };
+    // 4th and 8 on their 15, the other team has had its turn: more than 3 down your coach goes for it, otherwise he kicks (4th and 1 too)
+    const coach = (down, toGo) => { let kicks = 0; for (let i = 0; i < 12; i++) { g.newGame(); g.autoplay = true; const q = g.match; Object.assign(q, { quarter: 5, ot: 1, otPoss: 1, clock: 0, offense: 'you', score: { you: 20 - down, cpu: 20 } }); Object.assign(q.drive, { ballOn: 85, down: 4, toGo }); const was = q.fieldGoal; q.fieldGoal = function () { kicks++; return was.call(this); }; g.startHuddle(); } g.autoplay = false; return kicks; };
+    const fourth = { d7: coach(7, 8), d4: coach(4, 8), d3: coach(3, 1), d0: coach(0, 1) };
+    // down 8 in the first overtime (they went for two): a touchdown needs two more, the extra point would lose by one
+    let byOne = 0; for (let i = 0; i < 40; i++) { const q = new m.constructor('you', 150); Object.assign(q, { quarter: 5, ot: 1, otPoss: 1, clock: 0, offense: 'you', score: { you: 14, cpu: 22 } }); q.drive.ballOn = 75; q.afterPlay({ result: 'catch', yards: 25, touchdown: true, outOfBounds: false }, 4); if (q.over || q.tryFor !== 'you') byOne++; }
     // and the quick-sim always finishes overtime with a winner
     let ties = 0, ots = 0, maxOt = 0;
     for (let i = 0; i < 400; i++) {
@@ -698,12 +703,13 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     }
     const simTd = Math.round((100 * td) / 600);
     g.newGame();
-    return { start, punt, first, second, end, ties, ots, maxOt, simTd };
+    return { start, punt, first, second, end, fourth, byOne, ties, ots, maxOt, simTd };
   });
   check(ot.start.ot === 1 && ot.start.period === 'OT' && ot.start.ballOn === 75 && !ot.start.over, `tied after four quarters: overtime from the 25 (${ot.start.period})`);
   check(ot.punt === false, 'no PUNT on 4th down in overtime');
   check(ot.second.off !== ot.first && ot.second.ballOn === 75 && !ot.second.over, 'a stop on downs: the other team gets its turn at the 25');
   check(ot.end.over && ot.end.you !== ot.end.cpu, `a score on the second possession wins it (${ot.end.you}-${ot.end.cpu})`);
+  check(ot.fourth.d7 === 0 && ot.fourth.d4 === 0 && ot.fourth.d3 === 12 && ot.fourth.d0 === 12 && ot.byOne === 0, `overtime: the coach never kicks when 3 points lose it (down 7: ${ot.fourth.d7} of 12, down 4: ${ot.fourth.d4}), kicks to tie or win (${ot.fourth.d3}, ${ot.fourth.d0}), goes for 2 when he needs it`);
   check(ot.ots >= 380 && ot.ties === 0 && ot.maxOt <= 20, `quick-simmed overtimes always end with a winner (${ot.ots}/400 went to OT, ${ot.ties} ties, longest OT${ot.maxOt}: one-play shootouts from OT3)`);
   check(ot.simTd >= 20 && ot.simTd <= 48, `simulated defense: an even opponent scores a TD on ${ot.simTd}% of drives from its 25 (target ~35%, before the game's form)`);
 

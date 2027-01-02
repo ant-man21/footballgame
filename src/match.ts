@@ -366,6 +366,9 @@ export class Match {
     this.clockRunning = false;
   }
 
+  /** Overtime, and the other team has had its turn: this possession decides it. */
+  get lastTurn(): boolean { return this.ot > 0 && this.otPoss === 1; }
+
   private otPossessionOver(had: Side, b: Banner): void {
     this.otPoss++;
     const note = (t: string) => { b.note = b.note ? `${b.note} - ${t}` : t; };

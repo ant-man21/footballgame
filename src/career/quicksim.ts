@@ -40,7 +40,7 @@ export function simPlay(m: Match, u: Record<Side, Units>, o: SimOptions = {}): b
   const off = m.offense, def = m.defense, d = m.drive;
   if (d.down === 4) {
     const lead = m.score[off] - m.score[def];
-    const call = fourthDownCall(d, lead, m.quarter, m.clock, m.ot);
+    const call = fourthDownCall(d, lead, m.quarter, m.clock, m.ot, m.lastTurn);
     if (call === 'punt') { note(m, o, 'punt', 0, false); m.punt(); return !m.over; }
     if (call === 'fg') { const l = note(m, o, 'fg', 0, false), was = m.score[off]; m.fieldGoal(); if (l) l.good = m.score[off] > was; return !m.over; }
   }

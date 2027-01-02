@@ -186,11 +186,13 @@ export const fgOdds = (dist: number) => clamp(0.95 - (dist - 20) * 0.019, 0.05, 
 /**
  * After a touchdown: go for two? lead = the scoring team's lead with the 6
  * points, before the try. The standard chart, from the 4th quarter on; from the
- * 2nd overtime every try is for two (college rules).
+ * 2nd overtime every try is for two (college rules), in the 1st only if they're
+ * still two down (the other side went for two: a kick would lose by one).
  */
 export function twoPointCall(lead: number, quarter: number, ot = 0): boolean {
   if (ot >= 2) return true;
-  if (ot || quarter < 4) return false;
+  if (ot) return lead === -2;
+  if (quarter < 4) return false;
   return [-2, -5, -9, -10, -13, -16, 1, 5, 12].includes(lead);
 }
 
@@ -203,14 +205,17 @@ export function onsideCall(lead: number, quarter: number, clock: number, quarter
 /**
  * 4th down for the CPU (or your coach): go for it, kick a field goal or punt.
  * No punting inside the other team's 30. Late in the game, trailing, only kick
- * if 3 points ties or wins it. In overtime there's no punting; from the third
- * overtime (the two-point shootout) it's go only.
+ * if 3 points ties or wins it; tied in the last minute, take the 3 that win it.
+ * In overtime there's no punting, and more than 3 down a field goal loses: go
+ * (last: the other team has had its turn, so 3 points win a tied game). From the
+ * third overtime (the two-point shootout) it's go only.
  */
-export function fourthDownCall(drive: Drive, lead: number, quarter: number, clock: number, ot = 0): 'go' | 'fg' | 'punt' {
+export function fourthDownCall(drive: Drive, lead: number, quarter: number, clock: number, ot = 0, last = false): 'go' | 'fg' | 'punt' {
   if (ot >= 3) return 'go';
   const inRange = fgDistance(drive.ballOn) <= 50;
-  if (ot) return inRange && drive.toGo > 2 ? 'fg' : 'go';
+  if (ot) return inRange && lead >= -3 && (last || drive.toGo > 2) ? 'fg' : 'go';
   if (quarter === 4 && lead < 0 && clock < 150) return lead >= -3 && inRange ? 'fg' : 'go'; // need points now
+  if (quarter === 4 && lead === 0 && clock < 60 && inRange) return 'fg'; // to win it
   if (drive.ballOn >= 70) return drive.toGo <= 2 && Math.random() < 0.5 ? 'go' : inRange ? 'fg' : 'go'; // no punting in their 30
   if (inRange && drive.toGo > 2) return 'fg';
   if (drive.toGo <= 2 && drive.ballOn >= 45) return 'go';
