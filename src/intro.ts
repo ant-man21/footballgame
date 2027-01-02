@@ -26,6 +26,7 @@ export interface IntroInfo {
   colors: Record<Side, [string, string]>;
   college?: boolean; // a college game: a marching band, a bigger stadium
   tags?: Record<Side, string>; // under each badge, e.g. "NO.4 9-1"
+  neutral?: boolean; // nobody is at home
 }
 
 /** What the show needs from the Game. */
@@ -259,7 +260,7 @@ export class Intro {
       write(ctx, small || abbrs[s], at, y + 33, { color: ink, align, max: half - 26 });
     });
     slant(ctx, rect(mid - 10, y + 20, 20, 15), PLATE, 3);
-    write(ctx, 'AT', mid, y + 25, { face: 'bold', align: 'center', color: C.yellow });
+    write(ctx, info.neutral ? 'VS' : 'AT', mid, y + 25, { face: 'bold', align: 'center', color: C.yellow });
     write(ctx, info.top, mid, y + 4, { size: 5.4, face: 'bold', align: 'center', color: C.yellow, max: w - 16 });
   }
 

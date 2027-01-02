@@ -75,6 +75,7 @@ export function after(r: Report): Story {
   const head = won && r.final ? `${us.mascot} win ${r.title}`
     : r.rival ? (won ? `${r.kept === 'W' ? `${cap(r.rival)} stays` : `${cap(r.rival)} comes home`}: ${us.mascot} ${beat} ${opp.town}` : `${opp.mascot} take ${r.rival}`)
     : r.duel ? (won ? `${us.mascot} ${beat} ${opp.town} in ${r.duel}` : `${opp.town} wins ${r.duel}${r.kept === 'L' ? ' again' : ''}`)
+    : won && r.game ? pick(r.seed, [`${us.mascot} win ${r.game}`, `${us.mascot} ${beat} ${opp.town} in ${r.game}`])
     : won ? (full && tds >= 3 ? `${last} ${!run ? 'throws' : !l!.tds ? 'runs for' : 'has'} ${num(tds)} touchdowns as ${us.mascot} ${beat} ${opp.town}` : full && l!.yards >= 300 ? `${last} throws for ${l!.yards} as ${us.mascot} ${beat} ${opp.town}` : full && ryds >= 100 ? `${last} runs for ${ryds} as ${us.mascot} ${beat} ${opp.town}` : `${us.mascot} ${beat} ${opp.town}`)
     : full && tds >= 3 ? `${cap(num(tds))} from ${last} not enough against ${opp.town}`
     : r.ot ? `${us.mascot} fall to ${opp.town} in overtime` : by >= 21 ? `Long night for ${us.mascot} against ${opp.town}` : by <= 3 ? `${us.mascot} come up just short against ${opp.town}` : `${opp.town} too much for ${us.mascot}`;

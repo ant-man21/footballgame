@@ -74,7 +74,7 @@ export interface CareerGameSetup {
   endAtHalf: boolean; // a two-minute drill: your stint ends at halftime
   label: string; // shown as you take the field
   kits?: Record<Side, Kit>; // the two schools' uniforms (otherwise blue vs red)
-  crowd?: { home: [string, string]; away: [string, string]; homeName: string; big?: boolean; abbr?: string }; // the schools' colours: the home crowd fills the stadium (big: a college stadium)
+  crowd?: { home: [string, string]; away: [string, string]; homeName: string; big?: boolean; abbr?: string; event?: { logo: string; awayName: string; name: string } }; // the schools' colours: the home crowd fills the stadium (big: a college stadium; event: a neutral field, half the crowd each, the game's name at midfield)
   intro?: IntroInfo; // the pregame show (only for a game from the opening kickoff)
   form?: number; // simulated defense: the opponent offense's form this game (rating points), set when the game starts
   difficulty?: Difficulty; // the career's difficulty (otherwise the settings')
@@ -97,9 +97,9 @@ const HALFTIME_SECS = 30; // the halftime show waits this long for a tap
 
 /** A stadium in the home school's colours (or the classic one). */
 export const makeTheme = (c: CareerGameSetup['crowd'], light: Light, snow: boolean): Theme => ({
-  light, snow, big: !!c?.big, logo: c?.abbr ?? (c ? c.homeName.slice(0, 1) : null),
+  light, snow, big: !!c?.big, logo: c?.event?.logo ?? c?.abbr ?? (c ? c.homeName.slice(0, 1) : null), split: !!c?.event,
   home: c?.home ?? ['#2f7fe8', '#24408f'], away: c?.away ?? ['#e2463f', '#8c2230'],
-  signs: c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
+  signs: c?.event ? [c.event.name, `GO ${c.homeName}`, c.event.name, `GO ${c.event.awayName}`] : c ? [`GO ${c.homeName}`, 'DEFENSE!', c.homeName, 'HOT DOGS'] : ['GO TEAM', 'BIG GAME', 'HOT DOGS', 'DEFENSE!'],
 });
 /** The colour of a school's end zone. */
 export const zoneColor = (k: Kit): string => shade(k.jersey === '#fff1e8' ? k.trim : k.jersey, -0.3);

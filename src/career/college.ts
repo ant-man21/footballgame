@@ -4,9 +4,8 @@
 // league with its real conference; FCS schools are guests on FBS schedules.
 // Each season: 12 games (schedule.ts: the rivalries, conference games, big and
 // small ones outside the conference), a weekly top 25,
-// conference championship games, the 12-team playoff (the five highest-ranked
-// conference champions plus the next seven, the top four seeds get a bye) and
-// bowl games for the other teams with 6+ wins. Your week works like high
+// conference championship games, then the playoff and the bowls (postseason.ts;
+// the playoff's size is yours to choose). Your week works like high
 // school: win the job (the QB battle), play your snaps, the rest is quick-simmed.
 import type { TeamStats } from '../drive';
 import { newStats } from '../drive';
@@ -21,8 +20,9 @@ import {
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { COLLEGES, type College, college } from './recruiting';
 import { Rng } from './rng';
+import { CCG_WEEK, POST_WEEK, bowlOf, makeBowls, nextRound, playoffField, roundsFor, titleWeek } from './postseason';
 import { P4_CONFS, REGULAR_WEEKS, RIVALRIES, RIVALRY_WEEK, type Rivalry, makeCollegeSchedule, rivalryOf, rivalsOf } from './schedule';
-export { P4_CONFS, REGULAR_WEEKS, RIVALRIES, makeCollegeSchedule };
+export { P4_CONFS, REGULAR_WEEKS, RIVALRIES, makeBowls, makeCollegeSchedule, playoffField };
 
 export const COLLEGE_KEY = 'footballgame.college.v1';
 export const COLLEGE_VERSION = 1;
@@ -31,18 +31,11 @@ export const COLLEGE_TIER = -6;
 /** The most a rating can grow to in college. */
 export const COLLEGE_CAP = 94;
 
-export const CCG_WEEK = 14;
-export const POST_WEEK = 15; // bowls and the playoff's first round; quarterfinals 16, semifinals 17, the title 18
-export const LAST_WEEK = 18;
-export type CRound = 'R1' | 'QF' | 'SF' | 'F';
-export const CFP_ROUNDS: CRound[] = ['R1', 'QF', 'SF', 'F'];
-export const CFP_NAMES: Record<CRound, string> = { R1: 'CFP FIRST ROUND', QF: 'CFP QUARTERFINAL', SF: 'CFP SEMIFINAL', F: 'NATIONAL CHAMPIONSHIP' };
-const QF_BOWLS = ['ROSE BOWL', 'SUGAR BOWL', 'ORANGE BOWL', 'COTTON BOWL'];
-const SF_BOWLS = ['FIESTA BOWL', 'PEACH BOWL'];
-const BOWLS = ['CITRUS BOWL', 'ALAMO BOWL', 'GATOR BOWL', 'MUSIC CITY BOWL', 'LAS VEGAS BOWL', 'HOLIDAY BOWL', 'SUN BOWL', 'LIBERTY BOWL',
-  'PINSTRIPE BOWL', 'TEXAS BOWL', 'DUKES MAYO BOWL', 'ARMED FORCES BOWL', 'BIRMINGHAM BOWL', 'MILITARY BOWL', 'FENWAY BOWL', 'INDEPENDENCE BOWL',
-  'GUARANTEED RATE BOWL', 'HOLIDAY BOWL', 'FIRST RESPONDER BOWL', 'GASPARILLA BOWL', 'HAWAII BOWL', 'BOCA RATON BOWL', 'NEW MEXICO BOWL',
-  'CURE BOWL', 'MYRTLE BEACH BOWL', 'FAMOUS IDAHO POTATO BOWL', 'CAMELLIA BOWL', 'NEW ORLEANS BOWL', 'FRISCO BOWL', 'LA BOWL', 'ARIZONA BOWL'];
+/** The playoff's rounds (R2: only with more than 16 teams). */
+export type CRound = 'R1' | 'R2' | 'QF' | 'SF' | 'F';
+export const CFP_NAMES: Record<CRound, string> = { R1: 'CFP FIRST ROUND', R2: 'CFP SECOND ROUND', QF: 'CFP QUARTERFINAL', SF: 'CFP SEMIFINAL', F: 'NATIONAL CHAMPIONSHIP' };
+/** Where the conferences that have one play their title game; the others play at the first-place team's. */
+const CCG_SITES: Record<string, string> = { SEC: 'ATLANTA', 'BIG TEN': 'INDIANAPOLIS', ACC: 'CHARLOTTE', 'BIG 12': 'DALLAS', MAC: 'DETROIT' };
 
 /** A school's strength this season (rating points vs the college norm). */
 export interface CTeam { id: string; off: number; def: number }
@@ -71,6 +64,7 @@ export interface CLog {
   kind: Appearance; label: string; title: string; // title: e.g. "SEC CHAMPIONSHIP", "WEEK 3"
   line: TeamStats; grade: number | null; battle: number | null;
   gains: Partial<Record<RatingKey, number>>; news: string[];
+  mvp?: boolean; // the best player of a bowl or the national championship
 }
 
 /** One season of your college career. */
@@ -101,7 +95,9 @@ export interface CollegeSave {
   log: CLog[];
   poll: string[]; // the top 25 (school ids), after the latest week
   pollPrev?: string[];
-  field?: string[]; // the playoff's 12 seeds (FCS: the 8-team FCS playoff)
+  field?: string[]; // the playoff's seeds, once it's set (none: no playoff this year)
+  fcsField?: string[]; // the FCS playoff's
+  playoff?: number; // how many teams your division's playoff has (not set: 12, FCS 8); changed on the options page
   phase: 'season' | 'summary' | 'done';
   roster: Roster;
   defense: 'play' | 'sim';
@@ -198,71 +194,8 @@ export function makeChampionships(games: CGame[]): CGame[] {
   const confs = [...new Set(FBS().map((c) => c.conference))].filter((x) => x !== 'INDEPENDENT'); // (FCS conferences have no title game)
   return confs.map((conf) => {
     const [a, b] = confOrder(conf, games);
-    return { week: CCG_WEEK, home: a.id, away: b.id, conf: true, ccg: conf, neutral: true };
+    return { week: CCG_WEEK, home: a.id, away: b.id, conf: true, ccg: conf, ...(CCG_SITES[conf] ? { neutral: true, site: CCG_SITES[conf] } : {}) };
   });
-}
-
-/** The 12-team field: the five highest-ranked conference champions plus the next seven, seeded by the ranking. */
-export function playoffField(order: string[], games: CGame[]): string[] {
-  const champs = games.filter((g) => g.ccg && played(g)).map(winnerOf);
-  const rankOf = (id: string) => order.indexOf(id);
-  const auto = champs.sort((a, b) => rankOf(a) - rankOf(b)).slice(0, 5);
-  const rest = order.filter((id) => !auto.includes(id)).slice(0, 7);
-  return [...auto, ...rest].sort((a, b) => rankOf(a) - rankOf(b));
-}
-
-/** The playoff's first round (seeds 5-12; 1-4 have a bye) and the bowls for everyone else with 6+ wins. */
-export function makePostseason(order: string[], field: string[], games: CGame[], rng: Rng): CGame[] {
-  const out: CGame[] = [];
-  for (const [hi, lo] of [[4, 11], [5, 10], [6, 9], [7, 8]]) out.push({ week: POST_WEEK, home: field[hi], away: field[lo], round: 'R1' });
-  const st = collegeStandings(games);
-  const eligible = order.filter((id) => !field.includes(id) && (st.get(id)?.w ?? 0) >= 6);
-  const names = rng.shuffle([...BOWLS]);
-  for (let i = 0; i + 1 < eligible.length && i / 2 < names.length; i += 2) {
-    out.push({ week: POST_WEEK, home: eligible[i], away: eligible[i + 1], bowl: names[i / 2], neutral: true });
-  }
-  return out;
-}
-
-/** The next playoff round once one is complete (null if none). Quarterfinals: 1 v 8/9, 2 v 7/10, 3 v 6/11, 4 v 5/12. */
-export function nextPlayoffRound(games: CGame[], field: string[]): CGame[] | null {
-  const seed = (id: string) => field.indexOf(id);
-  const cfp = games.filter((g) => !g.fcs);
-  const r1 = cfp.filter((g) => g.round === 'R1'), qf = cfp.filter((g) => g.round === 'QF'), sf = cfp.filter((g) => g.round === 'SF');
-  if (r1.length && r1.every(played) && !qf.length) {
-    const winner = (a: number, b: number) => winnerOf(r1.find((g) => (seed(g.home) === a || seed(g.home) === b))!);
-    return [[0, 7, 8], [1, 6, 9], [2, 5, 10], [3, 4, 11]].map(([top, a, b], i) =>
-      ({ week: POST_WEEK + 1, home: field[top], away: winner(a, b), round: 'QF' as CRound, bowl: QF_BOWLS[i], neutral: true }));
-  }
-  if (qf.length && qf.every(played) && !sf.length) {
-    const w = qf.map(winnerOf); // QF order: 1, 2, 3, 4 sides -> 1/4 side vs 2/3 side
-    return [{ week: POST_WEEK + 2, home: w[0], away: w[3], round: 'SF', bowl: SF_BOWLS[0], neutral: true },
-      { week: POST_WEEK + 2, home: w[1], away: w[2], round: 'SF', bowl: SF_BOWLS[1], neutral: true }];
-  }
-  if (sf.length && sf.every(played) && !cfp.some((g) => g.round === 'F')) {
-    const [a, b] = sf.map(winnerOf);
-    return [{ week: LAST_WEEK, home: seed(a) <= seed(b) ? a : b, away: seed(a) <= seed(b) ? b : a, round: 'F', neutral: true }];
-  }
-  return null;
-}
-
-/** The FCS playoff: the top 8 of the FCS ranking (QF week 15, SF 16, the title 17); the next round when one is done. */
-export const FCS_ROUNDS: CRound[] = ['QF', 'SF', 'F'];
-export function fcsPlayoff(games: CGame[], order: string[]): CGame[] | null {
-  const fg = games.filter((g) => g.fcs);
-  if (!fg.length) {
-    const f = order.slice(0, 8);
-    return [[0, 7], [3, 4], [1, 6], [2, 5]].map(([a, b]) => ({ week: POST_WEEK, home: f[a], away: f[b], round: 'QF' as CRound, fcs: true }));
-  }
-  for (const [i, round] of FCS_ROUNDS.entries()) {
-    const these = fg.filter((g) => g.round === round), next = FCS_ROUNDS[i + 1];
-    if (!next || fg.some((g) => g.round === next)) continue;
-    if (!these.length || !these.every(played)) return null;
-    const w = these.map(winnerOf), out: CGame[] = [];
-    for (let k = 0; k < w.length; k += 2) out.push({ week: these[0].week + 1, home: w[k], away: w[k + 1], round: next, fcs: true, neutral: next === 'F' });
-    return out;
-  }
-  return null;
 }
 
 /** The rivalry a regular-season game belongs to (null: just a game). */
@@ -270,7 +203,7 @@ export const rivalryGame = (g: CGame): Rivalry | null => (g.round || g.bowl || g
 
 /** A game's name for the screens. */
 export function gameTitle(g: CGame): string {
-  if (g.fcs) return g.round === 'F' ? 'FCS NATIONAL CHAMPIONSHIP' : g.round === 'SF' ? 'FCS PLAYOFF SEMIFINAL' : 'FCS PLAYOFF QUARTERFINAL';
+  if (g.fcs) return g.round === 'F' ? 'FCS NATIONAL CHAMPIONSHIP' : CFP_NAMES[g.round!].replace('CFP', 'FCS PLAYOFF');
   if (g.round === 'F') return CFP_NAMES.F;
   if (g.round) return `${CFP_NAMES[g.round]}${g.bowl ? ` - ${g.bowl}` : ''}`;
   if (g.bowl) return g.bowl;
@@ -285,7 +218,11 @@ const STARTER_FIRST = 'ABCDEFGHJKLMNPRSTW';
 const STARTER_LAST = ['ALLEN', 'BRADY', 'COOK', 'DIXON', 'ELLIOTT', 'FIELDS', 'GRANT', 'HOWARD', 'IRVING', 'JORDAN', 'KING', 'LEWIS', 'MASON', 'NOLAN', 'PAYNE', 'REESE', 'SANDERS', 'TURNER', 'WALLACE', 'YOUNG'];
 
 export class CollegeCareer {
-  constructor(public s: CollegeSave) {}
+  constructor(public s: CollegeSave) {
+    // saves from before the playoff had sizes: the FCS field from its first games
+    const q = s.games.filter((g) => g.fcs && g.round === 'QF');
+    if (s.field && !s.fcsField && q.length === 4) s.fcsField = [q[0], q[2], q[3], q[1]].map((g) => g.home).concat([q[1], q[3], q[2], q[0]].map((g) => g.away));
+  }
 
   /** A graduated high school career signs in: his first year on campus. */
   static fromHighSchool(hs: CareerSave): CollegeCareer {
@@ -313,6 +250,16 @@ export class CollegeCareer {
   get school(): College { return college(this.s.schoolId)!; }
   get conf(): string { return this.school.conference; }
   get fcs(): boolean { return this.school.division === 'FCS'; }
+  /** How many teams your division's playoff has: this year's once it's set (`now`), or the one you chose. */
+  size(now = false): number { const f = this.fcs ? this.s.fcsField : this.s.field; return now && f ? f.length : this.s.playoff ?? (this.fcs ? 8 : 12); }
+  /** The week of the last game of the season. */
+  get lastWeek(): number { const s = this.s; return Math.max(titleWeek(s.field?.length ?? (this.fcs ? 12 : this.size())), POST_WEEK + Math.max(0, roundsFor(s.fcsField?.length ?? (this.fcs ? this.size() : 8)).length - 1)); }
+  /** The national champion of your division, once there is one (without a playoff: the last poll's No. 1). */
+  get champion(): string | null {
+    const f = this.s.games.find((g) => g.round === 'F' && !!g.fcs === this.fcs);
+    if (f) return played(f) ? winnerOf(f) : null;
+    return this.s.phase !== 'season' && (this.fcs ? this.s.fcsField : this.s.field)?.length === 0 ? this.s.poll[0] : null;
+  }
   /** The ranking for your division (FBS or FCS). */
   private poll(): string[] { return collegePoll(this.s.teams, this.s.games, this.fcs ? 'FCS' : 'FBS'); }
   team(id: string): College { return college(id)!; }
@@ -361,7 +308,7 @@ export class CollegeCareer {
   private startSeason(rng: Rng): void {
     const s = this.s, sc = this.school;
     s.games = makeCollegeSchedule(rng, s.year, s.games);
-    s.week = 1; s.log = []; s.dry = 0; s.field = undefined; s.pollPrev = undefined;
+    s.week = 1; s.log = []; s.dry = 0; s.field = undefined; s.fcsField = undefined; s.pollPrev = undefined;
     s.poll = this.poll();
     s.phase = 'season';
     const me = s.teams[sc.id];
@@ -456,9 +403,11 @@ export class CollegeCareer {
     }
     const log: CLog = { week: rec.week, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label, title: plan.title, line, grade, battle, gains, news };
     s.log.push(log);
+    const mvp = won && grade !== null && grade >= 72 && plan.kind === 'full';
     if (rec.round === 'F' && won) news.push('NATIONAL CHAMPIONS!');
     else if (rec.ccg && won) news.push(`${rec.ccg} CHAMPIONS!`);
     else if (rec.bowl && !rec.round && won) news.push(`${rec.bowl} CHAMPIONS!`);
+    if (mvp && (rec.round === 'F' || (rec.bowl && !rec.round))) { log.mvp = true; news.push(`YOU ARE THE MVP OF THE ${rec.bowl ?? CFP_NAMES.F}`); }
     this.simWeek(rec.week);
     this.advance(news);
     saveCollege(s);
@@ -505,24 +454,20 @@ export class CollegeCareer {
       if (mine) news.push(`YOU'RE IN THE ${mine.ccg} CHAMPIONSHIP!`);
     }
     if (s.week === POST_WEEK && !s.field) {
-      const order = collegePoll(s.teams, s.games, 'FBS');
-      s.field = playoffField(order, s.games);
-      s.games.push(...makePostseason(order, s.field, s.games, new Rng(s.seed + s.year * 31 + 7)));
-      const seed = s.field.indexOf(me);
-      if (this.fcs) { /* the FCS playoff is set below */ } else if (seed >= 0) news.push(`IN THE COLLEGE FOOTBALL PLAYOFF: NO.${seed + 1} SEED${seed < 4 ? ' (A BYE)' : ''}!`);
-      else { const b = s.games.find((g) => g.bowl && !g.round && this.mine(g)); news.push(b ? `BOWL BID: THE ${b.bowl}` : 'NO BOWL THIS YEAR'); }
-    }
-    if (s.week > POST_WEEK && s.field) {
-      const nr = nextPlayoffRound(s.games, s.field);
-      if (nr) s.games.push(...nr);
-    }
-    // the FCS playoff (top 8 of the FCS ranking)
-    if (s.week >= POST_WEEK && s.week <= POST_WEEK + 2) {
-      const fp = fcsPlayoff(s.games, collegePoll(s.teams, s.games, 'FCS'));
-      if (fp) {
-        s.games.push(...fp);
-        if (this.fcs && fp.some((g) => this.mine(g)) && fp[0].round === 'QF') news.push('IN THE FCS PLAYOFF!');
+      const order = collegePoll(s.teams, s.games, 'FBS'), size = this.fcs ? 12 : this.size();
+      s.field = playoffField(order, s.games, size);
+      s.fcsField = collegePoll(s.teams, s.games, 'FCS').slice(0, this.fcs ? this.size() : 8);
+      s.games.push(...makeBowls(order, s.field, s.games, s.year, new Rng(s.seed + s.year * 31 + 7)));
+      const mine = this.fcs ? s.fcsField : s.field, seed = mine.indexOf(me), rounds = roundsFor(mine.length).length, bye = seed >= 0 && seed < 2 ** rounds - mine.length;
+      if (seed >= 0) news.push(mine.length === 2 ? 'PLAYING FOR THE NATIONAL CHAMPIONSHIP!' : `IN THE ${this.fcs ? 'FCS PLAYOFF' : 'COLLEGE FOOTBALL PLAYOFF'}: NO.${seed + 1} SEED${bye ? ' (A BYE)' : ''}!`);
+      else if (!this.fcs) {
+        const b = s.games.find((g) => g.bowl && !g.round && this.mine(g));
+        news.push(b ? `BOWL BID: THE ${b.bowl} IN ${b.site}, AGAINST ${this.team(this.opponentOf(b)).name}` : 'NO BOWL THIS YEAR');
       }
+    }
+    if (s.week >= POST_WEEK && s.field) {
+      s.games.push(...nextRound(s.games, s.field, titleWeek(s.field.length), s.year));
+      if (s.fcsField?.length) s.games.push(...nextRound(s.games, s.fcsField, POST_WEEK + roundsFor(s.fcsField.length).length - 1, s.year, true));
     }
   }
 
@@ -531,7 +476,7 @@ export class CollegeCareer {
     const s = this.s;
     let guard = 0;
     while (s.phase === 'season' && !this.nextGame && guard++ < 30) {
-      if (s.week > LAST_WEEK || (s.week === LAST_WEEK && s.games.some((g) => g.round === 'F' && played(g)))) { this.endSeason(news); return; }
+      if (s.week > this.lastWeek) { this.endSeason(news); return; }
       const hasGames = s.games.some((g) => g.week === s.week);
       if (s.week <= REGULAR_WEEKS && hasGames && !news.includes('BYE WEEK')) news.push('BYE WEEK');
       this.simWeek(s.week);
@@ -548,7 +493,8 @@ export class CollegeCareer {
     for (const g of s.games) {
       if (g.week !== wk || !played(g) || this.mine(g)) continue;
       const w = winnerOf(g), l = w === g.home ? g.away : g.home, score = `${Math.max(g.hs!, g.as!)}-${Math.min(g.hs!, g.as!)}`;
-      if (g.round === 'F') out.push(`${this.team(w).name} WINS THE NATIONAL TITLE, ${score}`);
+      if (g.round === 'F') out.push(`${this.team(w).name} WINS THE ${g.fcs ? 'FCS' : 'NATIONAL'} TITLE, ${score}`);
+      else if (g.bowl && !g.round && bowlOf(g.bowl)?.big) out.push(`${this.team(w).name} WINS THE ${g.bowl}, ${score}`);
       else if (g.ccg) out.push(`${this.team(w).name} WINS THE ${g.ccg}, ${score}`);
       else if (rk(l) && (!rk(w) || rk(w)! > rk(l)! + 5)) out.push(`UPSET: ${this.team(w).name} STUNS NO.${rk(l)} ${this.team(l).name}, ${score}`);
     }
@@ -566,6 +512,7 @@ export class CollegeCareer {
     const s = this.s, mine = s.games.filter((g) => this.mine(g) && played(g));
     const f = mine.find((g) => g.round === 'F');
     if (f) return winnerOf(f) === s.schoolId ? `${f.fcs ? 'FCS ' : ''}NATIONAL CHAMPIONS` : `${f.fcs ? 'FCS ' : ''}NATIONAL RUNNER-UP`;
+    if (this.champion === s.schoolId) return `${this.fcs ? 'FCS ' : ''}NATIONAL CHAMPIONS`; // (by the last poll)
     const po = mine.filter((g) => g.round);
     if (po.length) return `LOST IN THE ${gameTitle(po[po.length - 1]).replace(/ - .*/, '')}`;
     const bowl = mine.find((g) => g.bowl);
@@ -589,6 +536,8 @@ export class CollegeCareer {
     const avg = n ? sum / n : 50;
     const finalOrder = this.poll();
     const rank = finalOrder.indexOf(s.schoolId) + 1;
+    s.poll = finalOrder;
+    s.phase = 'summary';
     const awards: string[] = [];
     const mine = s.games.filter((g) => this.mine(g) && played(g));
     const fin = this.finish();
@@ -597,6 +546,7 @@ export class CollegeCareer {
     if (mine.some((g) => g.round)) awards.push(this.fcs ? 'FCS PLAYOFF' : 'COLLEGE FOOTBALL PLAYOFF');
     const bowl = mine.find((g) => g.bowl && !g.round && winnerOf(g) === s.schoolId);
     if (bowl) awards.push(`${bowl.bowl} CHAMPION`);
+    for (const l of s.log) if (l.mvp) awards.push(`${l.title.replace(/ - .*/, '')} MVP`);
     if (this.fcs) { if (gs >= 9 && avg >= 80 && rank <= 10) awards.push('WALTER PAYTON AWARD'); } // the FCS player of the year
     else if (gs >= 11 && avg >= 86 && rank <= 6) awards.push('HEISMAN TROPHY');
     else if (gs >= 10 && avg >= 80 && rank <= 12) awards.push('HEISMAN FINALIST');
@@ -613,7 +563,6 @@ export class CollegeCareer {
     s.awards.push(...awards.map((a) => `${a} (${cls})`));
     if (redshirt) { s.redshirted = true; news.push('REDSHIRT YEAR: YOU KEEP YOUR ELIGIBILITY'); } else s.elig++;
     news.push(`SEASON OVER: ${fin}`);
-    s.phase = 'summary';
   }
 
   /** From the season summary: the off-season, then the next season (or the end of college). */

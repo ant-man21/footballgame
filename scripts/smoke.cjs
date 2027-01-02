@@ -1232,7 +1232,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     out.cheap = fbs.filter((c) => c.tier === 'P4' && opp(first, c.id).filter((o) => o.division === 'FCS').length > 1).length;
     let n = 0;
     while (s.phase === 'season' && n++ < 40) { const p = cc.prepareGame(); if (!p) break; if (p.kind !== 'none') Q.simToEnd(p.match, p.units); cc.finishGame(p); }
-    Object.assign(out, { phase: s.phase, field: (s.field || []).length, r1: s.games.filter((g) => g.round === 'R1').length, title: s.games.filter((g) => g.round === 'F' && M.played(g)).length,
+    Object.assign(out, { phase: s.phase, field: (s.field || []).length, r1: s.games.filter((g) => g.round === 'R1' && !g.fcs).length, title: s.games.filter((g) => g.round === 'F' && !g.fcs && M.played(g)).length, fcs: s.games.filter((g) => g.round === 'F' && g.fcs && M.played(g)).length,
       ccg: s.games.filter((g) => g.ccg).length, bowls: s.games.filter((g) => g.bowl && !g.round).length, seasons: s.seasons.length, saved: !!M.loadCollege() && M.loadCollege().seasons.length === 1 });
     cc.nextSeason();
     out.next = s.year === 1 && s.phase === 'season' && s.games.length > 800;
@@ -1244,9 +1244,26 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     return out;
   });
   check(col.school === col.signed && col.scr === 'hub' && col.fbs12 && col.clash === 0, `GO TO COLLEGE: ${col.school}, every FBS school plays 12 games, no clashes (${col.role})`);
-  check(col.phase === 'summary' && col.field === 12 && col.r1 === 4 && col.title === 1 && col.ccg === 10 && col.bowls >= 20 && col.seasons === 1 && col.saved,
+  check(col.phase === 'summary' && col.field === 12 && col.r1 === 4 && col.title === 1 && col.fcs === 1 && col.ccg === 10 && col.bowls >= 20 && col.seasons === 1 && col.saved,
     `a college season: 10 title games, a 12-team playoff (4 first-round games, byes for the top 4), ${col.bowls} bowls, saved`);
   check(!col.gone.length && col.late <= 3 && col.nd >= 8 && !col.cheap, `college rivalries: all ${col.rivals} yearly ones are played, ${col.late} moved to another week; Notre Dame has ${col.nd} big opponents${col.gone.length ? ` (missing: ${col.gone.join(', ')})` : ''}`);
+  // the playoff at any size, and the bowls
+  const post = await G(() => {
+    const ui = window.__careerUI, M = window.__college, Q = window.__quicksim, byId = Object.fromEntries(window.__recruiting.COLLEGES.map((c) => [c.id, c])), out = [];
+    ui.college.screen = 'plan'; window.__game.showCareer(ui.college);
+    for (const size of [0, 2, 24]) {
+      const cc = new M.CollegeCareer(M.loadCollege()), s = cc.s; ui.college.career = cc; s.phase = 'season';
+      for (let i = 0; i < 9 && cc.size() !== size; i++) { ui.college.screen = 'plan'; ui.college.press('playoff+', window.__game.view); }
+      let n = 0; while (s.phase === 'season' && n++ < 40) { const p = cc.prepareGame(); if (!p) break; if (p.kind !== 'none') Q.simToEnd(p.match, p.units); cc.finishGame(p); }
+      const key = s.schoolId && cc.fcs ? 'fcsField' : 'field', bowls = s.games.filter((g) => g.bowl && !g.round), ids = bowls.flatMap((g) => [g.home, g.away]), rounds = s.games.filter((g) => g.round && !!g.fcs === cc.fcs);
+      out.push({ size, field: s[key].length, games: rounds.length, champ: cc.champion, over: s.phase === 'summary', bowls: bowls.length, twice: ids.length - new Set(ids).size + ids.filter((id) => s.field.includes(id)).length, same: bowls.filter((g) => byId[g.home].conference === byId[g.away].conference).length, sites: bowls.every((g) => g.site && g.neutral) });
+      ui.college.screen = 'paper'; ui.college.paperTab = 4; ui.college.render(document.getElementById('game').getContext('2d'), window.__game.view);
+      cc.nextSeason();
+    }
+    window.__game.showCareer(ui); return out;
+  });
+  check(post.every((q) => q.field === q.size && q.games === Math.max(0, q.size - 1) && q.champ && q.over), `the playoff can have no teams, 2 or 24 (set on the options page): ${post.map((q) => `${q.size}: ${q.games} games`).join(', ')}, a champion every time`);
+  check(post.every((q) => q.bowls >= 20 && !q.twice && q.same <= 4 && q.sites), `bowl games: ${post.map((q) => q.bowls).join(' / ')}, nobody plays two or a playoff as well, each in its own city`);
   check(col.next, 'the next college season starts');
   check(col.turned >= col.rivals - 3 && col.back >= col.series * 0.8 && col.kept === col.mine, `...home and away turn around in ${col.turned} rivalries, ${col.back} of ${col.series} home and homes get their return game, and his ${col.mine} rivalry results are kept`);
   // a save from before recruiting (v1, mid senior year) is upgraded and caught up

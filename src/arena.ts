@@ -13,6 +13,7 @@ export interface Theme {
   light: Light;
   snow: boolean;
   home: [string, string]; // the home school's colours: the crowd, the wall, the logo at midfield
+  split?: boolean; // neutral ground: half the crowd is theirs
   away: [string, string];
   signs: string[]; // on the wall
   logo: string | null; // letters at midfield
@@ -181,6 +182,7 @@ function fan(g: Px, x: number, y: number, r: () => number, dim: number, k: numbe
 
 export class Fans {
   readonly tops: string[];
+  private theirs: string[]; // on neutral ground
   readonly dim: number;
   /** Rows behind an end zone, by row and size: two halves that jump in turn. 560 x 44 dots at size 1. All painted up front: never during a play. */
   readonly rows: Px[][][];
@@ -190,14 +192,16 @@ export class Fans {
     const [h0, h1] = t.home;
     this.tops = [h0, h0, h0, h0, h1, h1, t.away[0], '#c9d0e2', '#f2f0ea', '#4a5378', shade(h0, 0.3), shade(h0, -0.3)];
     this.dim = AIR[t.light].dim;
+    const [a0, a1] = t.away;
+    this.theirs = t.split ? [a0, a0, a0, a0, a1, a1, a0, '#c9d0e2', '#f2f0ea', '#4a5378', shade(a0, 0.3), shade(a0, -0.3)] : this.tops;
     const r = rng(23);
-    this.singles = FAN_SIZES.map((f) => Array.from({ length: 14 }, () => { const p = new Px(FAN, FAN); fan(p, 20, 18, r, this.dim - 0.16, 1.1 * f, this.tops, t.home); return p; }));
+    this.singles = FAN_SIZES.map((f) => Array.from({ length: 14 }, (_, i) => { const p = new Px(FAN, FAN), away = t.split && i % 2; fan(p, 20, 18, r, this.dim - 0.16, 1.1 * f, away ? this.theirs : this.tops, away ? t.away : t.home); return p; }));
     this.rows = Array.from({ length: ROWS }, (_, i) => FAN_SIZES.map((f) => this.row(i, f)));
   }
   private row(i: number, f: number): Px[] {
     const r = rng(11 + i * 31), pics = [0, 1].map(() => new Px(Math.ceil(560 * f), Math.ceil(FAN * f)));
     let x = 8;
-    for (let n = 0; x < 552; n++) { fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, this.tops, this.t.home); x += 12 + r() * 3.8; }
+    for (let n = 0; x < 552; n++) { const away = this.t.split && x > 280; fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, away ? this.theirs : this.tops, away ? this.t.away : this.t.home); x += 12 + r() * 3.8; }
     return pics;
   }
 }

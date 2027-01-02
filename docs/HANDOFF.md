@@ -60,7 +60,11 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    158 real rivalries, most in the last week of the season, with names, prizes
    and your record; home and homes, neutral-site openers, Notre Dame's own year.
 
-**Asked for next (Jan 1, 2027), in this order:** the playoff's size as an option, and real bowl games; practice (free practice of any play, and the
+11. Jan 2027, the college postseason (`career/postseason.ts`, `data/bowls.json`):
+   the playoff's size is an option (none, 2, 4, 8, 12, 16, 24, 32); 41 bowls with
+   their cities, dates and conferences; your bowl is a game on neutral ground.
+
+**Asked for next (Jan 1, 2027):** practice (free practice of any play, and the
 coach's weekly script that is then used in the game if you start).
 
 **Ideas that came up while building it** (not asked for yet): option runs (the

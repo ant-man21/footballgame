@@ -250,6 +250,13 @@ export const feature = (ctx: Ctx, v: View, text: string, paras: string[]): Block
 };
 /** A line of a table with dots: "Yards ..... 1,204". */
 export const fact = (ctx: Ctx, a: string, b: string): Block => ({ h: 9.4, draw: (x, y, w) => { const p = print(ctx, a, x, y + 2, { size: 4.7, face: 'agate' }), q = print(ctx, b, x + w, y + 2, { size: 4.7, face: 'agateb', align: 'right', max: w - p - 6 }); leaders(ctx, x + p, x + w - q, y + 6.2); } });
+/** A game with a name: the name and where it is, then who plays or who won under it. Yours is on grey. */
+export const event = (ctx: Ctx, name: string, where: string, text: string, mine = false): Block => ({ h: 17.5, draw: (x, y, w) => {
+  if (mine) fill(ctx, rect(x - 3, y, w + 6, 16.5), P.tint);
+  const q = print(ctx, where, x + w, y + 3, { size: 4, face: 'agate', color: P.soft, align: 'right' });
+  print(ctx, name, x, y + 2.6, { size: 4.7, face: 'agateb', max: w - q - 6 });
+  print(ctx, text, x, y + 9.6, { size: 4.7, face: 'agate', max: w });
+} });
 /** How far a team moved in a ranking (out: how long the ranking is). */
 export function moveCell(was: number, now: number, out: number): Cell { const d = was - now; return was < 1 || was > out ? { t: 'new', w: 17, color: P.spot } : { t: d > 0 ? `+${d}` : d < 0 ? `\u2013${-d}` : '', w: 17, color: P.soft }; }
 /** "W 35-14": a win is what stands out. */
