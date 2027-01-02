@@ -113,12 +113,15 @@ export function addXp(p: CareerPlayer, k: RatingKey, amount: number, cap = HS_CA
   return gained;
 }
 
-/** A week of practice: most of it goes into the focus. Returns the points gained per rating. */
-export function practice(p: CareerPlayer, focus: Focus, cap = HS_CAP): Partial<Record<RatingKey, number>> {
+/**
+ * A week of practice: most of it goes into the focus. ran: how much of the coach's script you ran and got right (0-1),
+ * which is worth a little more. Returns the points gained per rating.
+ */
+export function practice(p: CareerPlayer, focus: Focus, cap = HS_CAP, ran = 0): Partial<Record<RatingKey, number>> {
   const out: Partial<Record<RatingKey, number>> = {};
   for (const k of ['acc', 'arm', 'dec', 'spd', 'elu'] as RatingKey[]) {
     const on = k === focus || (focus === 'spd' && k === 'elu'); // MOBILITY works on speed and elusiveness
-    const n = addXp(p, k, on ? rand(0.35, 0.6) * (focus === 'spd' ? 0.75 : 1) : k === 'spd' || k === 'elu' ? rand(0, 0.04) : rand(0.05, 0.12), cap);
+    const n = addXp(p, k, on ? (rand(0.35, 0.6) + 0.12 * ran) * (focus === 'spd' ? 0.75 : 1) : k === 'spd' || k === 'elu' ? rand(0, 0.04) : rand(0.05, 0.12), cap);
     if (n) out[k] = n;
   }
   return out;

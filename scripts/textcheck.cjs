@@ -81,6 +81,14 @@ if (require.main === module) (async () => {
     await look('settings', () => { window.__game.showTitle(); window.__game.menu.showSettings = true; });
     await look('huddle', () => { const g = window.__game; g.settings.defense = 'sim'; g.newGame(); g.match.offense = 'you'; Object.assign(g.match.drive, { ballOn: 60, down: 4, toGo: 3 }); g.lastPlayId = 'flood'; g.startHuddle(); });
     await look('at the line', () => { const g = window.__game; g.pickPlay(window.__plays.find((q) => q.id === 'flood')); });
+    await look('practice', () => { const g = window.__game; g.startPractice({ onDone: () => g.showTitle() }); });
+    await look('practice against', () => { const g = window.__game; g.practiceAction(g.practice, { type: 'against' }); });
+    await look('practice snap', () => { const g = window.__game; Object.assign(g.practiceStats, { cmp: 12, att: 18, yards: 164, car: 7, cyds: 41 }); g.practice.call = g.menu.layout(g.view).cards[1].it.call; g.practiceAction(g.practice, { type: 'pick', play: window.__plays.find((q) => q.id === 'pa-seams') }); });
+    await look('practice pause', () => { window.__game.pauseOpen = true; });
+    await look('practice script', () => { const g = window.__game, w = window.__script.makeScript('x', 'three'); w.reps = [1, 2, 1, 1, 1, 0]; g.pauseOpen = false; g.startPractice({ script: w, style: w.style, onDone: () => g.showTitle() }); });
+    await look('huddle with a script', () => { const g = window.__game, w = window.__script.makeScript('x', 'three'); w.reps = [1, 2, 1, 1, 1, 0]; g.level = 'hs'; g.newGame(); g.endIntro(); g.careerGame.script = window.__script.gameScript(w, true); g.match.offense = 'you'; g.match.kickoffBy = null; g.startHuddle(); });
+    await look('sharp at the line', () => { const g = window.__game; g.pickPlay(window.__plays.find((q) => q.id === g.careerGame.script.plays[0].id)); });
+    await page.evaluate(() => { const g = window.__game; g.level = 'pro'; g.newGame(); g.match.offense = 'you'; g.startHuddle(); g.pickPlay(window.__plays.find((q) => q.id === 'flood')); });
     for (const camera of ['close', 'normal', 'wide']) await look(`settings in a game ${camera}`, (c) => { const g = window.__game; if (!g.menu) { g.log.data.rows.push({ n: 1 }); g.pauseOpen = true; const b = g.pauseButtons.settings, P = { x: b.x + 5, y: b.y + 5 }; g.pointerDown(P); g.pointerUp(P); } g.settings.camera = c; g.applySettings(); }, camera);
     await page.evaluate(() => { const g = window.__game; g.settings.camera = 'normal'; g.settings.defense = 'play'; g.applySettings(); });
     await look('start', () => { window.__game.showTitle(); window.__careerUI.open(); });
@@ -97,7 +105,7 @@ if (require.main === module) (async () => {
         const when = `year ${year + 1} week ${week}`;
         await page.evaluate((n) => window.__weeks(window.__careerUI.career, n), { 1: 0, 4: 3, 9: 5 }[week]);
         await look(`home ${when}`, () => { const u = window.__careerUI; u.toHubForTest(); u.screen = 'hub'; if (u.career.s.year) u.career.s.role = 'starter'; });
-        for (const screen of ['you', 'team', 'recruiting', 'gameplan']) await pages(`${screen} ${when}`, career, { screen });
+        for (const screen of ['you', 'team', 'recruiting', 'gameplan', 'practice']) await pages(`${screen} ${when}`, career, { screen });
         for (let paperTab = 0; paperTab < 5; paperTab++) await pages(`paper ${paperTab} ${when}`, career, { screen: 'paper', paperTab });
         await look(`game day ${when}`, () => { const u = window.__careerUI; u.screen = 'hub'; u.gameDay(); });
         await pages(`result ${when}`, () => { const u = window.__careerUI, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });
@@ -114,7 +122,7 @@ if (require.main === module) (async () => {
     await page.evaluate(() => { window.__careerUI.goToCollege(true); });
     for (const week of [1, 7, 13, 25]) {
       await page.evaluate((n) => window.__weeks(window.__careerUI.college.career, n), week === 1 ? 0 : week === 25 ? 12 : 6);
-      for (const screen of ['hub', 'you', 'team', 'plan']) await pages(`college ${screen} week ${week}`, college, { screen });
+      for (const screen of ['hub', 'you', 'team', 'plan', ...(week < 25 ? ['practice'] : [])]) await pages(`college ${screen} week ${week}`, college, { screen });
       for (let paperTab = 0; paperTab < 6; paperTab++) await pages(`college paper ${paperTab} week ${week}`, college, { screen: 'paper', paperTab });
       await look(`college game day week ${week}`, () => { const u = window.__careerUI.college; u.screen = 'hub'; if (u.career.s.phase === 'season') u.gameDay(); });
       await pages(`college result week ${week}`, () => { const u = window.__careerUI.college, q = u.plan; if (q && u.screen === 'gameday') { window.__quicksim.simToEnd(q.match, q.units); u.finish({ ...q.match.stats.you }); } u.printedAt = -1e9; });

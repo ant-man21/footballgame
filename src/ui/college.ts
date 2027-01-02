@@ -25,9 +25,11 @@ import { type Side, type Story, after, before, cap, num, some } from './stories'
 import { line, surname } from './words';
 import { type Figure, passer } from './portrait';
 import { Backdrop } from './backdrop';
-import { paperName, yds } from '../career/news';
+import { practicePage } from './practice';
+import { Match } from '../match';
+import { coachOf, paperName, yds } from '../career/news';
 
-type Screen = 'hub' | 'paper' | 'you' | 'team' | 'plan' | 'gameday' | 'result' | 'summary' | 'done';
+type Screen = 'hub' | 'paper' | 'you' | 'team' | 'plan' | 'gameday' | 'result' | 'summary' | 'done' | 'practice';
 type Ctx = CanvasRenderingContext2D;
 const NAV = ['Home', 'Paper', 'You', 'Team'] as const, NAV_SCREENS: Screen[] = ['hub', 'paper', 'you', 'team'];
 /** The screens that are newspaper pages. */
@@ -89,7 +91,7 @@ export class CollegeScreens extends Book {
       units: { you: plan.units.you, cpu: { off: plan.units.cpu.off + shift, def: plan.units.cpu.def + shift } },
       kits,
       crowd: home || plan.rec.neutral ? { home: sc.colors, away: o.colors, homeName: sc.mascot, big: true, abbr: sc.abbr, event: plan.rec.neutral ? this.event(plan) : undefined } : { home: o.colors, away: sc.colors, homeName: o.mascot, big: true, abbr: o.abbr },
-      intro: this.introFor(plan, home),
+      intro: this.introFor(plan, home), script: plan.script,
       simDefense: s.defense === 'sim', coachCalls: s.calls !== 'you', endAtHalf: plan.endAtHalf, label: plan.label,
       onDone: (_m, stint) => this.finish(stint),
     });
@@ -150,6 +152,7 @@ export class CollegeScreens extends Book {
       case 'you': this.renderYou(ctx, v); break;
       case 'team': this.renderTeam(ctx, v); break;
       case 'plan': this.renderPlan(ctx, v); break;
+      case 'practice': this.renderPractice(ctx, v); break;
       case 'gameday': this.renderGameday(ctx, v); break;
       case 'result': spinIn(ctx, v, (performance.now() - this.printedAt) / 1000, () => { press.sheet(this, ctx, v); this.renderResult(ctx, v); }); break;
       case 'summary': press.sheet(this, ctx, v); this.renderSummary(ctx, v); break;
@@ -216,14 +219,35 @@ export class CollegeScreens extends Book {
       school: sc, record: `${rec.text}${rec.cw + rec.cl ? `, ${rec.cw}-${rec.cl} in the ${nice(c.conf)}` : ''}${rk ? `, No. ${rk}` : ''}`, you: `${p.first} ${p.last}`, ovr: qbOvr(p), what: `${classText(c.classLabel)}${backup ? ', backup' : ''}`, figure: this.passer(backup ? 'hips' : 'hold', 2.75),
       battle: backup ? { value: s.battle, starter: surname(s.starter?.name ?? 'THE STARTER') } : undefined,
       next: g && bill ? { over: bill.text, hot: bill.hot, teams: [team(g.away), team(g.home)], middle: g.neutral ? 'vs' : 'at', line: `${this.day(this.when(g))}, ${this.place(g)}` } : null,
-      done: say(c.finish()), play: 'PLAY', practice: null,
+      done: say(c.finish()), play: 'PLAY', practice: g ? { text: 'Practice', on: c.practiced } : null,
     });
     this.setType();
     const l = this.leadStory(ctx), N = L.paper;
     press.folded(ctx, N.x, N.y, N.w, N.h, v.landscape ? -0.07 : -0.09, masthead.paper, l.story.head, l.photo);
     this.on('paper', rect(N.x - N.w / 2, N.y - N.h / 2, N.w, N.h), () => { this.screen = 'paper'; this.paperTab = 0; });
     this.on('gear', L.gear, () => { this.screen = 'plan'; });
-    if (g) this.on('play', rect(L.practice.x, L.play.y, L.play.x + L.play.w - L.practice.x, L.play.h), () => this.gameDay());
+    if (g) { this.on('practice', L.practice, () => { this.screen = 'practice'; }); this.on('play', L.play, () => this.gameDay()); }
+  }
+
+  private renderPractice(ctx: Ctx, v: View): void {
+    const c = this.career!, script = c.weekScript(), g = c.nextGame;
+    if (!script || !g) { this.screen = 'hub'; return; }
+    practicePage(this, ctx, v, {
+      script, coach: nice(coachOf(c.school.name)), opp: nice(c.team(c.opponentOf(g)).name), backup: c.s.role === 'backup',
+      run: () => this.practice(true), free: () => this.practice(false), game: () => this.gameDay(), back: () => { this.screen = 'hub'; },
+    });
+  }
+  /** Onto the practice field: your team in its colours against the scout team, who play like this week's opponent. */
+  practice(scripted: boolean): void {
+    const c = this.career!, sc = c.school, w = c.weekScript(), g = c.nextGame, k = kitsFor(sc.colors, sc.colors);
+    if (!w || !g) return;
+    const match = new Match('you', 900);
+    match.names.you = sc.abbr;
+    this.game.startPractice({ script: scripted ? w : undefined, style: w.style, onRep: () => saveCollege(c.s), onDone: () => { this.screen = 'practice'; this.game.showCareer(this); } }, {
+      difficulty: c.s.difficulty, match, you: c.rosterWithYou(), opp: c.opponentRoster(c.opponentOf(g)), units: { you: { off: 0, def: 0 }, cpu: { off: 0, def: 0 } }, simDefense: true, coachCalls: false, endAtHalf: false, label: '',
+      schools: { you: { name: sc.name, mascot: sc.mascot }, cpu: { name: sc.mascot, mascot: sc.mascot } }, kits: { you: k.home, cpu: k.away },
+      crowd: { home: sc.colors, away: sc.colors, homeName: sc.mascot, big: true, abbr: sc.abbr }, onDone: () => undefined,
+    });
   }
 
   private renderPlan(ctx: Ctx, v: View): void {
@@ -431,7 +455,7 @@ export class CollegeScreens extends Book {
   /** The story of a game you've played. */
   private report(l: CLog): Story {
     const c = this.career!, p = c.player, last = nice(p.last), us = this.side(c.s.schoolId), them = this.side(l.opp), sat = l.kind === 'none', g = c.s.games.find((q) => q.week === l.week && c.mine(q)), big = g ? this.big(g) : null, final = g?.round === 'F', r = this.rival(g);
-    return after({ first: nice(p.first), last, us, opp: them, pts: l.us, their: l.them, ot: l.ot, when: `on ${weekday(g ? this.when(g) : this.date(l.week))}`, game: big && !final ? big : r?.name ?? '', line: sat ? null : l.line, part: l.kind === 'scenario' ? 'off the bench' : '', rival: r?.prize ?? null, duel: r && !r.prize ? r.name ?? 'the rivalry game' : null, kept: r?.kept, final, title: 'the national title', target: '', run: '', seed: c.s.seed + l.week });
+    return after({ first: nice(p.first), last, us, opp: them, pts: l.us, their: l.them, ot: l.ot, when: `on ${weekday(g ? this.when(g) : this.date(l.week))}`, game: big && !final ? big : r?.name ?? '', line: sat ? null : l.line, part: l.kind === 'scenario' ? 'off the bench' : '', rival: r?.prize ?? null, duel: r && !r.prize ? r.name ?? 'the rivalry game' : null, kept: r?.kept, final, title: 'the national title', target: '', run: '', seed: c.s.seed + l.week, drilled: l.script });
   }
   private renderResult(ctx: Ctx, v: View): void {
     const c = this.career!, l = this.lastLog!, sc = c.school, won = l.us > l.them, p = c.player, last = nice(p.last), us = this.side(sc.id), them = this.side(l.opp), sat = l.kind === 'none', g = c.s.games.find((q) => q.week === l.week && c.mine(q));

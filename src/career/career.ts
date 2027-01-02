@@ -31,6 +31,7 @@ import {
 } from './news';
 import { CAREER_VERSION, saveCareer } from './save';
 import { archive, recordFrom } from './history';
+import { BATTLE_WEEK, type GameScript, type WeekScript, gameScript, makeScript, sharpShare, styleOf } from './script';
 import { type Nation, makeNation, natRank, nationNewSeason, nationUpTo, nationalPoll } from './nation';
 
 export const HS_YEARS = 3;
@@ -64,6 +65,7 @@ export interface WeekLog {
   keys?: { text: string; ok: boolean }[]; // the coach's keys, met or not
   rival?: boolean; // rivalry week
   weather?: string; // kickoff time and weather, in words
+  script?: GameScript['tally']; // what the plays you had down from practice did
   team?: TeamLines; // your teammates' lines: receiving (the whole team's passing) and defense
 }
 
@@ -88,6 +90,7 @@ export interface CareerSave {
   headlines?: string[]; // the latest week's headlines from around the state (your own news first)
   nation?: Nation; // the national powers and the national top 25 (flavor; added when a save without it is opened)
   difficulty?: Difficulty; // this career's difficulty (older saves take the settings' one when loaded)
+  script?: WeekScript; // the coach's plays for this week, and how practice went
   dry: number; // weeks in a row you didn't get in (backups)
   phase: 'season' | 'summary' | 'signing' | 'done'; // summary: the season is over, showing it; signing: signing day
   recruit: RecruitState; // colleges recruiting you
@@ -120,6 +123,7 @@ export interface GamePlan {
   weather: Weather; // kickoff time and weather (flavor only)
   rival: boolean; // rivalry week
   talk: string | null; // rivalry week: what the other side is saying
+  script: GameScript; // the coach's plays for this week
 }
 
 const STARTER_FIRST = 'ABCDEFGHJKLMNPRSTW';
@@ -277,6 +281,17 @@ export class Career {
   }
 
   /** Sets up this week's game. For a backup most of it is simulated, maybe up to a moment you come in. */
+  /** The coach's script for the next game (made the first time somebody asks). */
+  weekScript(): WeekScript | null {
+    const g = this.nextGame, s = this.s;
+    if (!g) return null;
+    if (s.script?.key !== this.scriptKey(g)) s.script = makeScript(this.scriptKey(g), styleOf(`${s.seed}:${s.year}:${this.opponentOf(g).id}`));
+    return s.script;
+  }
+  /** You ran all of it. */
+  get practiced(): boolean { const g = this.nextGame, w = this.s.script; return !!g && w?.key === this.scriptKey(g) && !w.reps.includes(0); }
+  private scriptKey(g: GameRec): string { return `${this.s.year}:${g.week}`; }
+
   prepareGame(): GamePlan | null {
     const rec = this.nextGame;
     if (!rec) return null;
@@ -294,7 +309,7 @@ export class Career {
     const last = this.player.seasons[this.player.seasons.length - 1]?.rival ?? null;
     const talk = rival ? trashTalk({ seed: s.seed, year: s.year, qb: oppRoster.players.find((x) => x.slot === 'QB')!.name, you: this.player.last, trophy: this.trophy, lastYear: last }) : null;
     const plan = (kind: Appearance, label: string, detail: string, endAtHalf = false): GamePlan =>
-      ({ kind, label, detail, match: m, rec, opp, pre: { ...m.stats.you }, endAtHalf, units: { you: youU, cpu: oppU }, oppRoster, keys, story, weather, rival, talk });
+      ({ kind, label, detail, match: m, rec, opp, pre: { ...m.stats.you }, endAtHalf, units: { you: youU, cpu: oppU }, oppRoster, keys, story, weather, rival, talk, script: gameScript(this.weekScript()!, kind === 'full') });
     if (this.s.role === 'starter') return plan('full', 'YOU START', `${me.mascot} VS ${opp.mascot}`);
 
     // backup: the starter plays (simulated) until something gets you in
@@ -342,7 +357,8 @@ export class Career {
     const grade = plan.kind === 'none' ? null : gradeGame(line, plan.kind === 'full' ? won : null);
     const gains: Partial<Record<RatingKey, number>> = {};
     const add = (g: Partial<Record<RatingKey, number>>) => { for (const [k, n] of Object.entries(g) as [RatingKey, number][]) gains[k] = (gains[k] ?? 0) + n; };
-    add(practice(this.player, s.focus));
+    const ran = sharpShare(s.script, this.scriptKey(rec));
+    add(practice(this.player, s.focus, undefined, ran));
     if (grade !== null) add(gameXp(this.player, grade, line.att + line.sacks + (line.rush ?? 0), line.rush ?? 0));
     const news: string[] = [];
     const earned = checkAbility(this.player);
@@ -351,7 +367,7 @@ export class Career {
     let battle: number | null = null;
     if (s.role === 'backup' && s.starter) {
       const w = grade === null ? 0 : clamp((line.att + line.sacks + (line.rush ?? 0)) / 10, 0.3, 1.2);
-      const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + (s.year === 0 ? 2 : 6) + (qbOvr(this.player) - s.starter.ovr) * 0.5;
+      const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + (s.year === 0 ? 2 : 6) + (qbOvr(this.player) - s.starter.ovr) * 0.5 + ran * BATTLE_WEEK;
       s.battle = Math.round(clamp(s.battle + delta, 0, s.year === 0 ? 90 : 100));
       battle = s.battle;
       if (s.year > 0 && s.battle >= 100) {
@@ -364,7 +380,7 @@ export class Career {
     const ev = this.eventFor(rec);
     const log: WeekLog = {
       week: rec.week, round: rec.round, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label,
-      line, grade, battle, gains, news, story: plan.story, rival: plan.rival || undefined, team,
+      line, grade, battle, gains, news, story: plan.story, rival: plan.rival || undefined, team, script: plan.script.tally.n ? plan.script.tally : undefined,
       weather: `${plan.weather.time} - ${plan.weather.sky}, ${plan.weather.temp} DEGREES`,
     };
     if (grade !== null) { // the box score: your top target, the coach's keys, the player of the game

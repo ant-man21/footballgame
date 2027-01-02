@@ -64,8 +64,13 @@ and "a run game eventually". Built in five steps, all described in `CLAUDE.md`
    the playoff's size is an option (none, 2, 4, 8, 12, 16, 24, 32); 41 bowls with
    their cities, dates and conferences; your bowl is a game on neutral ground.
 
-**Asked for next (Jan 1, 2027):** practice (free practice of any play, and the
-coach's weekly script that is then used in the game if you start).
+12. Jan 2027, practice (`practice.ts`, `career/script.ts`, `ui/practice.ts`): PRACTICE
+   on the title (any play, random plays, against any defense, no clock), and in both
+   careers the coach's script for the week: run it, the plays you get right are sharp
+   in the game, and the coach opens with them if you start.
+
+**Asked for next:** nothing open from the owner's list of Jan 1, 2027. Ideas not asked
+for yet: practice on defense (the MIKE), the halftime highlight show, abilities.
 
 **Ideas that came up while building it** (not asked for yet): option runs (the
 QB reads the end), jet sweeps, under-center and I-formation looks, a second

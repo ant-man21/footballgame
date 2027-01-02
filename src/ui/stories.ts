@@ -67,6 +67,7 @@ export interface Report {
   target: string; // "K. Hill caught five for 81 yards"
   run: string;
   seed: number;
+  drilled?: { n: number; yds: number; td: number }; // the plays he had down from practice
 }
 export function after(r: Report): Story {
   const { last, us, opp, line: l } = r, won = r.pts > r.their, by = Math.abs(r.pts - r.their), score = `${Math.max(r.pts, r.their)}-${Math.min(r.pts, r.their)}`;
@@ -92,6 +93,8 @@ export function after(r: Report): Story {
     if (second.length) paras.push(`${cap(second.join(second.length > 2 ? ', ' : ', and ').replace(/, ([^,]*)$/, second.length > 2 ? ', and $1' : ', $1'))}.`);
   } else paras.push(`*${us.town.toUpperCase()}* \u2013 ${team}.${l ? '' : ` ${last} did not get in.`}`);
   const mates = [r.target && !deck.includes(r.target) ? r.target : '', r.run].filter(Boolean);
+  const d = r.drilled;
+  if (d && d.n >= 3) paras.push(d.yds / d.n >= 5.5 || d.td ? `The plays ${last} drilled all week went for ${yds(d.yds)} yards on ${num(d.n)} snaps${d.td ? ` and ${some(d.td, 'touchdown')}` : ''}.` : `The plays drilled all week got only ${yds(Math.max(0, d.yds))} yards on ${num(d.n)} snaps.`);
   if (mates.length) paras.push(`${mates.join('. ')}.`);
   return { head, deck, paras };
 }

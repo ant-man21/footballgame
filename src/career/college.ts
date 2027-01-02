@@ -17,6 +17,7 @@ import type { Appearance, CareerSave, Role } from './career';
 import {
   type CareerPlayer, type Focus, asRosterPlayer, checkAbility, displayName, gameXp, gradeGame, offseason, practice, qbNormOvr, qbOvr,
 } from './player';
+import { BATTLE_WEEK, type GameScript, type WeekScript, gameScript, makeScript, sharpShare, styleOf } from './script';
 import { type Units, overtimeWinner, simGame, simToEnd, simUntil } from './quicksim';
 import { COLLEGES, type College, college } from './recruiting';
 import { Rng } from './rng';
@@ -64,6 +65,7 @@ export interface CLog {
   kind: Appearance; label: string; title: string; // title: e.g. "SEC CHAMPIONSHIP", "WEEK 3"
   line: TeamStats; grade: number | null; battle: number | null;
   gains: Partial<Record<RatingKey, number>>; news: string[];
+  script?: GameScript['tally']; // what the plays you had down from practice did
   mvp?: boolean; // the best player of a bowl or the national championship
 }
 
@@ -91,6 +93,7 @@ export interface CollegeSave {
   role: Role;
   battle: number; // the QB battle meter (0-100) while a backup
   starter: { name: string; ovr: number } | null;
+  script?: WeekScript; // the coach's plays for this week, and how practice went
   dry: number; // weeks in a row a backup didn't get in
   log: CLog[];
   poll: string[]; // the top 25 (school ids), after the latest week
@@ -114,6 +117,7 @@ export interface CPlan {
   kind: Appearance; label: string; detail: string; title: string;
   match: Match; rec: CGame; opp: College; pre: TeamStats; endAtHalf: boolean;
   units: { you: Units; cpu: Units }; oppRoster: Roster;
+  script: GameScript; // the coach's plays for this week
 }
 
 const FBS = () => COLLEGES.filter((c) => c.division === 'FBS');
@@ -342,6 +346,20 @@ export class CollegeCareer {
     return out.slice(0, 2);
   }
 
+  /** Their players, as good as the difficulty makes them. */
+  opponentRoster(id: string): Roster { const t = this.s.teams[id]; return makeRoster(this.team(id).name, (t.off + t.def) / 2 + this.oppShift, COLLEGE_TIER); }
+
+  /** The coach's script for the next game (made the first time somebody asks). */
+  weekScript(): WeekScript | null {
+    const g = this.nextGame, s = this.s;
+    if (!g) return null;
+    if (s.script?.key !== this.scriptKey(g)) s.script = makeScript(this.scriptKey(g), styleOf(`${s.seed}:${s.year}:${this.opponentOf(g)}`));
+    return s.script;
+  }
+  /** You ran all of it. */
+  get practiced(): boolean { const g = this.nextGame, w = this.s.script; return !!g && w?.key === this.scriptKey(g) && !w.reps.includes(0); }
+  private scriptKey(g: CGame): string { return `${this.s.year}:${g.week}`; }
+
   /** Sets up this week's game: a starter plays it all; a backup watches until a moment he's needed. */
   prepareGame(): CPlan | null {
     const rec = this.nextGame;
@@ -350,10 +368,10 @@ export class CollegeCareer {
     const youU = this.units(s.schoolId, qbOvr(this.player)), oppU = this.units(oppId);
     const m = new Match(Math.random() < 0.5 ? 'you' : 'cpu', s.quarter);
     m.names = { you: this.school.abbr, cpu: opp.abbr };
-    const t = s.teams[oppId], oppRoster = makeRoster(opp.name, (t.off + t.def) / 2 + this.oppShift, COLLEGE_TIER);
+    const oppRoster = this.opponentRoster(oppId);
     const title = gameTitle(rec);
     const plan = (kind: Appearance, label: string, detail: string, endAtHalf = false): CPlan =>
-      ({ kind, label, detail, title, match: m, rec, opp, pre: { ...m.stats.you }, endAtHalf, units: { you: youU, cpu: oppU }, oppRoster });
+      ({ kind, label, detail, title, match: m, rec, opp, pre: { ...m.stats.you }, endAtHalf, units: { you: youU, cpu: oppU }, oppRoster, script: gameScript(this.weekScript()!, kind === 'full') });
     if (s.role === 'starter') return plan('full', 'YOU START', `${this.school.mascot} VS ${opp.mascot}`);
     const withStarter = { you: this.units(s.schoolId, this.starterOvr), cpu: oppU };
     const meter = s.battle / 100;
@@ -387,7 +405,8 @@ export class CollegeCareer {
     const grade = plan.kind === 'none' ? null : gradeGame(line, plan.kind === 'full' ? won : null);
     const gains: Partial<Record<RatingKey, number>> = {};
     const add = (g: Partial<Record<RatingKey, number>>) => { for (const [k, n] of Object.entries(g) as [RatingKey, number][]) gains[k] = (gains[k] ?? 0) + n; };
-    add(practice(this.player, s.focus, COLLEGE_CAP));
+    const ran = sharpShare(s.script, this.scriptKey(rec));
+    add(practice(this.player, s.focus, COLLEGE_CAP, ran));
     if (grade !== null) add(gameXp(this.player, grade, line.att + line.sacks + (line.rush ?? 0), line.rush ?? 0, COLLEGE_CAP));
     const news: string[] = [];
     const earned = checkAbility(this.player);
@@ -395,13 +414,13 @@ export class CollegeCareer {
     let battle: number | null = null;
     if (s.role === 'backup' && s.starter) {
       const w = grade === null ? 0 : clamp((line.att + line.sacks + (line.rush ?? 0)) / 10, 0.3, 1.2);
-      const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + 4 + (qbOvr(this.player) - s.starter.ovr) * 0.5;
+      const delta = (grade === null ? 0 : (grade - 50) * 0.7 * w) + 4 + (qbOvr(this.player) - s.starter.ovr) * 0.5 + ran * BATTLE_WEEK;
       s.battle = Math.round(clamp(s.battle + delta, 0, 100));
       battle = s.battle;
       if (s.battle >= 100) { s.role = 'starter'; news.push('YOU WON THE STARTING JOB!'); s.starter = null; }
       s.dry = plan.kind === 'none' ? s.dry + 1 : 0;
     }
-    const log: CLog = { week: rec.week, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label, title: plan.title, line, grade, battle, gains, news };
+    const log: CLog = { week: rec.week, opp: plan.opp.id, home, us, them, ot, kind: plan.kind, label: plan.label, title: plan.title, line, grade, battle, gains, news, script: plan.script.tally.n ? plan.script.tally : undefined };
     s.log.push(log);
     const mvp = won && grade !== null && grade >= 72 && plan.kind === 'full';
     if (rec.round === 'F' && won) news.push('NATIONAL CHAMPIONS!');

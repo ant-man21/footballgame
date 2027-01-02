@@ -1,5 +1,6 @@
 import * as quicksim from './career/quicksim';
 import * as recruiting from './career/recruiting';
+import * as scriptMod from './career/script';
 import * as collegeMod from './career/college';
 import { CpuQb, callPlay, onsideCall, readReceiver, twoPointCall } from './cpu';
 import { Game, SIM_DEF } from './game';
@@ -22,6 +23,7 @@ const game = new Game();
 (window as unknown as { __quicksim: unknown }).__quicksim = quicksim;
 (window as unknown as { __highlights: unknown }).__highlights = highlights;
 (window as unknown as { __college: unknown }).__college = collegeMod;
+(window as unknown as { __script: unknown }).__script = scriptMod;
 (window as unknown as { __recruiting: unknown }).__recruiting = recruiting;
 (window as unknown as { __simDef: unknown }).__simDef = SIM_DEF;
 const careerScreens = new CareerScreens(game);

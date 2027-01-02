@@ -67,6 +67,29 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   await page.screenshot({ path: `${OUT}/smoke-roster.png` });
   await tap({ x: rv.back.x + rv.back.w / 2, y: rv.back.y + rv.back.h / 2 });
   check(await G(() => !window.__game.rosterView && window.__game.screen === 'title'), 'BACK returns to the title screen');
+  // PRACTICE: any play against any defense, over and over, no clock and no score
+  await tap(mid(tt.practice));
+  const quick = (type) => G((t) => window.__game.menu.layout(window.__game.view).quick.find((q) => q.type === t)?.r, type), cardAt = (i) => G((i) => { const c = window.__game.menu.layout(window.__game.view).cards[i]; return { ...c.r, id: c.it.id }; }, i);
+  check(await G(() => !!window.__game.practice && window.__game.screen === 'huddle'), 'PRACTICE opens the play selection on the practice field');
+  await tap(mid(await quick('spot')));
+  await tap(mid(await quick('against')));
+  const against = await cardAt(2);
+  await tap(mid(against));
+  const rep = await cardAt(1);
+  await tap(mid(rep));
+  const pr1 = await G(() => { const g = window.__game; return { play: g.play.id, call: g.sim.call.id, on: g.match.drive.ballOn, screen: g.screen, empty: g.theme().empty, change: !!g.playsButton }; });
+  check(pr1.screen === 'play' && pr1.play === rep.id && pr1.call === against.id && pr1.on === 50 && pr1.empty && pr1.change, `practice: ${pr1.play} against ${pr1.call} from midfield, nobody in the stands`);
+  const prThrow = mid(await G(() => { const v = window.__game.view; return { x: v.w * 0.5, y: v.h * 0.55, w: 0, h: 0 }; }));
+  await touch('touchStart', [await toScreen(prThrow)]);
+  await page.waitForFunction(() => window.__game.sim.canThrow || window.__game.sim.phase !== 'live');
+  await touch('touchMove', [await toScreen({ x: prThrow.x + 4, y: prThrow.y + 26 })]);
+  await touch('touchEnd', []);
+  await page.waitForFunction(() => window.__game.screen === 'play' && window.__game.sim.phase === 'presnap' && window.__game.practiceStats.plays > 0, null, { timeout: 15000 });
+  const pr2 = await G(() => { const g = window.__game; return { play: g.play.id, call: g.sim.call.id, n: g.practiceStats.plays, clock: g.match.clock, seen: g.history.length + g.throws.length, log: g.match.score.you }; });
+  check(pr2.play === rep.id && pr2.call === against.id && pr2.n === 1 && pr2.clock === 900 && pr2.seen === 0, `...then the same again straight away (${pr2.n} snap, the clock stands, the defense doesn't learn it)`);
+  const pr3 = await G(() => { const g = window.__game, ids = new Set(); g.practiceAction(g.practice, { type: 'random' }); for (let i = 0; i < 12; i++) { ids.add(g.play.id); g.practice.place(); g.startHuddle(); } g.pauseOpen = true; const b = g.pauseButtons.team; return { n: ids.size, b }; });
+  await tap(mid(pr3.b));
+  check(pr3.n >= 8 && await G(() => window.__game.screen === 'title' && !window.__game.practice), `RANDOM PLAYS: ${pr3.n} different ones in 12 snaps; PAUSE > LEAVE PRACTICE goes back to the title`);
   await tap(mid(tt.play));
   const lv = await G(() => { const g = window.__game; return g.menu.pickLevel && g.menu.levelLayout(g.view); });
   check(!!lv, 'PLAY NOW asks for a level (HIGH SCHOOL / COLLEGE / PRO)');
@@ -937,7 +960,7 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
   check(cg.career && cg.screen !== 'huddle' && cg.team === -16 && cg.qb.endsWith(cg.me), `TAKE THE FIELD: no huddle (coach calls), high school tier, you at QB (${cg.qb}) for ${cg.you}`);
   // on offense: the coach's call is lined up, one touch snaps and throws
   const off = await G(() => { const g = window.__game; g.match.offense = 'you'; g.startHuddle(); return { screen: g.screen, phase: g.sim.phase, toast: g.toast && g.toast.text }; });
-  check(off.screen === 'play' && off.phase === 'presnap' && /^COACH: /.test(off.toast || ''), `the coach calls the play (${off.toast})`);
+  check(off.screen === 'play' && off.phase === 'presnap' && /^(COACH|FROM THE SCRIPT): /.test(off.toast || ''), `the coach calls the play (${off.toast})`);
   const c0 = await toScreen({ x: 200, y: 110 }), c1 = await toScreen({ x: 206, y: 142 });
   await touch('touchStart', [c0]);
   for (let i = 1; i <= 6; i++) await touch('touchMove', [{ x: c0.x + ((c1.x - c0.x) * i) / 6, y: c0.y + ((c1.y - c0.y) * i) / 6 }]);
@@ -1026,6 +1049,32 @@ const OUT = process.env.SHOT_DIR || '.', LOGFILE = `${os.tmpdir()}/smoke-playlog
     return { ok, def };
   }, own.card.id);
   check(own2.ok && own2.def, `...your pick (${own.card.id}) lines up, and you call the defense too`);
+  // practice: the coach's script for the week, run on the field, then called in the game
+  await G(() => { const ui = window.__careerUI, c = ui.career; c.s.role = 'starter'; c.s.starter = null; c.s.defense = 'sim'; ui.toHubForTest(); });
+  await press('practice');
+  await press('run');
+  const sc1 = await G(() => {
+    const g = window.__game, ui = window.__careerUI, w = ui.career.s.script, run = [], was = g.paused; g.paused = false;
+    const first = { play: g.play.id, screen: g.screen, style: g.practice.o.style === w.style, kit: !!g.careerGame.kits, change: !!g.playsButton };
+    for (let n = 0; n < 14 && g.practice; n++) { run.push(g.play.id); g.autoplay = true; for (let i = 0; i < 2400 && g.screen === 'play'; i++) g.update(1 / 60); g.autoplay = false; for (let i = 0; i < 300 && g.screen === 'banner'; i++) g.update(1 / 60); }
+    g.paused = was;
+    return { first, run, plays: w.plays.map((p) => p.id), when: w.plays.map((p) => p.when).join(), reps: w.reps.join(), screen: `${g.screen} ${ui.screen}`, saved: JSON.parse(localStorage.getItem('footballgame.career.v1')).script?.reps.join(), on: ui.career.practiced };
+  });
+  check(sc1.first.screen === 'play' && sc1.first.play === sc1.plays[0] && sc1.first.style && sc1.first.kit && !sc1.first.change && new Set(sc1.plays).size === 6 && sc1.when === 'open,open,open,open,third,red', `the coach's script: ${sc1.plays.join(', ')}`);
+  check([...new Set(sc1.run)].join() === sc1.plays.join() && /^[12](,[12]){5}$/.test(sc1.reps) && sc1.saved === sc1.reps && sc1.on && sc1.screen === 'career practice', `...each run in practice, once more if it missed (${sc1.run.length} snaps, ${sc1.reps.split(',').filter((q) => q === '1').length} sharp, saved)`);
+  const sc2 = await G(() => {
+    const ui = window.__careerUI, g = window.__game, c = ui.career, w = c.s.script; w.reps = [1, 2, 1, 1, 1, 1]; c.s.calls = 'coach';
+    ui.gameDay(); ui.play(); const calls = [], sharp = [], d = () => g.match.drive, at = (down, toGo, on) => { g.match.offense = 'you'; Object.assign(d(), { down, toGo, ballOn: on, isTry: false }); g.startHuddle(); calls.push(g.play.id); sharp.push(g.sim.sharp); g.snap(); };
+    for (let i = 0; i < 4; i++) at(1 + (i % 2), 10 - 3 * (i % 2), 30 + i * 5);
+    at(3, 6, 55); at(1, 6, 94);
+    const used = g.careerGame.script.used.join();
+    g.match.offense = 'you'; Object.assign(d(), { down: 1, toGo: 10, ballOn: 30 }); g.careerGame.coachCalls = false; g.careerGame.script.used[1] = 0; g.startHuddle();
+    const L = g.menu.layout(g.view), tab = [g.menu.tab, L.cards.length, L.cards.filter((q) => q.it.sharp).length, L.cards.findIndex((q) => q.it.next)].join();
+    ui.career.s.defense = 'play'; const week = c.s.week; g.simRestOfCareerGame();
+    return { calls: calls.join(), plays: w.plays.map((p) => p.id).join(), sharp: sharp.join(), used, tab, fresh: c.nextGame && c.weekScript().key !== w.key, moved: c.s.week !== week || c.s.phase !== 'season' };
+  });
+  check(sc2.calls === sc2.plays && sc2.sharp === '4,0,4,4,4,4' && sc2.used === '1,1,1,1,1,1', 'the coach opens the game with it, in order, then its third down and goal line plays; the ones you got right are sharp');
+  check(sc2.tab === 'script,6,5,1' && sc2.fresh && sc2.moved, 'calling your own plays: the script has its own tab, with what comes next; a new week brings a new script');
   // the rest of the season (quick-simmed stints), the playoffs, the summary, the junior year
   const season = await G(() => {
     const ui = window.__careerUI, c = ui.career, Q = window.__quicksim; let n = 0;

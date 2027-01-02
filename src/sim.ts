@@ -146,6 +146,7 @@ export interface ResetOptions {
   mirror?: boolean; // run the play to the other side
   tendency?: Tendency; // what the defense has seen you do (it adjusts)
   pack?: Pack; // the defense's personnel, picked by hand
+  sharp?: number; // a play you got right in practice: rating points for the whole offense
   level?: number; // or how many men lighter (-) or heavier (+) than usual it goes (defense/subs.ts)
 }
 
@@ -275,7 +276,8 @@ export class Sim {
   private known = 0; // how well they know this play
   private qbSpot: Vec | null = null; // rollouts: where the QB is sprinting to
   /** A player's rating relative to his position's norm (0 = average starter). */
-  rd(a: Actor | null | undefined, k: RatingKey): number { return a?.pl ? delta(a.pl, k) - this.tier[a.team] : 0; }
+  rd(a: Actor | null | undefined, k: RatingKey): number { return a?.pl ? delta(a.pl, k) - this.tier[a.team] + (a.team === 'off' ? this.sharp : 0) : 0; }
+  private sharp = 0; // a play the offense has down from practice: everybody is this much better on it
   /** The level of play of each roster (see Roster.tier): ratings are judged against that tier's norms. */
   tier: Record<Team, number> = { off: 0, def: 0 };
   /** QB accuracy: scales the landing oval. */
@@ -323,6 +325,7 @@ export class Sim {
   reset(play: Play, goalY = this.goalY, opts: ResetOptions = {}): void {
     const { userDefender = null, teams, cpuTeam = null, tuning = NO_TUNING, callBias, recognition = 0 } = opts;
     this.play = play;
+    this.sharp = opts.sharp ?? 0;
     this.ballX = clamp(opts.ballX ?? 0, -HASH_YD, HASH_YD);
     this.mirror = !!opts.mirror;
     const bx = this.ballX, m = this.mirror ? -1 : 1;

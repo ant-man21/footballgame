@@ -116,7 +116,7 @@ export class CpuQb {
 /** How deep each route in a play goes (yards past the line, where it ends up), for play calling. */
 const depthsOf = (p: Play): number[] => p.routes.filter((r) => r.route !== 'block' && r.route !== 'stalk')
   .map((r) => Math.max(...ROUTES[r.route as RouteKey].pts.map((q) => q.d)));
-const PROFILE = new Map(PLAYS.map((p) => [p.id, depthsOf(p)]));
+export const PROFILE = new Map(PLAYS.map((p) => [p.id, depthsOf(p)]));
 
 /**
  * The CPU's (and your coach's) play call for the down and distance. Plays are

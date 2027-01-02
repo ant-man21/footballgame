@@ -22,6 +22,7 @@ export type MenuAction =
   | { type: 'pickCall'; call: Call }
   | { type: 'same' } | { type: 'flip' } | { type: 'flag' } | { type: 'auto' } | { type: 'subs' } | { type: 'punt' } | { type: 'fg' } | { type: 'xp' }
   | { type: 'close' } | { type: 'settings' } | { type: 'log' } | { type: 'start'; level: Level } | { type: 'team' } | { type: 'career' }
+  | { type: 'practice' } | { type: 'random' } | { type: 'against' } | { type: 'spot' } // (the practice field)
   | null;
 
 type Line = { text: string; color: string };
@@ -42,6 +43,10 @@ export interface MenuOptions {
   flipped?: () => boolean; // you chose that with FLIP
   intel?: () => Intel; // what to know before you call it: who their defense has out there, who's winning up front
   subs?: () => string; // defense: your personnel (SUBS cycles through it)
+  script?: { cards: { id: string; note: string; sharp: boolean }[]; next: number }; // offense, career: the coach's plays for this week get their own tab; next: the one he'd call now
+  practice?: () => { against: string | null; spot: string }; // the practice field: random plays, which defense, where the ball is
+  head?: string; // instead of CALL A PLAY
+  auto?: string; // instead of AUTO (defense)
   title?: boolean; // the start screen: PLAY NOW, CAREER, TEAM, SETTINGS (game options live in SETTINGS)
 }
 
@@ -59,7 +64,7 @@ const SETTING_ROWS: SettingRow[] = [
   { key: 'defense', group: 1, label: 'You play', list: SIDES, hints: { play: 'YOU ARE THE MIDDLE LINEBACKER', sim: 'THEIR DRIVES ARE SIMULATED' } },
 ];
 
-type Item = { id: string; cat: string; play?: Play; call?: Call };
+type Item = { id: string; cat: string; play?: Play; call?: Call; note?: string; sharp?: boolean; next?: boolean }; // note: from the script: what it's for
 
 export class Menu {
   tab: string;
@@ -76,16 +81,22 @@ export class Menu {
     if (o.kind === 'offense') {
       this.cats = CATEGORIES;
       this.items = PLAYS.map((p) => ({ id: p.id, cat: p.category, play: p }));
+      if (o.script) { // the coach's tab first
+        const { cards, next } = o.script;
+        this.cats = [{ id: 'script', name: 'SCRIPT' }, ...CATEGORIES];
+        this.items.unshift(...cards.map((c, i) => ({ id: c.id, cat: 'script', play: PLAYS.find((p) => p.id === c.id)!, note: c.note, sharp: c.sharp, next: i === next })));
+      }
     } else {
       this.cats = DEF_CATEGORIES;
       this.items = CALLS.map((c) => ({ id: c.id, cat: callCategory(c), call: c }));
     }
-    this.tab = this.items.find((it) => it.id === o.selectedId)?.cat ?? this.cats[0].id;
+    this.tab = o.script && o.script.next >= 0 ? 'script' : this.items.find((it) => it.id === o.selectedId && it.cat !== 'script')?.cat ?? this.cats[0].id;
     const inTab = this.items.filter((it) => it.cat === this.tab);
     this.page = Math.max(0, Math.floor(inTab.findIndex((it) => it.id === o.selectedId) / 6));
   }
 
   get selectedId(): string | null { return this.o.selectedId; }
+  get practicing(): boolean { return !!this.o.practice; }
 
   /** Card grid: 2 columns x 3 rows in portrait, 3 x 2 in landscape; pages beyond that. */
   layout(v: View) {
@@ -108,15 +119,16 @@ export class Menu {
     }));
     // quick buttons along the bottom
     const by = v.h - 18;
-    const labels: { type: 'flip' | 'same' | 'auto' | 'subs' | 'punt' | 'fg' | 'xp'; label: string }[] = [];
+    const labels: { type: 'flip' | 'same' | 'auto' | 'subs' | 'punt' | 'fg' | 'xp' | 'random' | 'against' | 'spot'; label: string }[] = [], pr = this.o.practice?.();
+    if (pr) labels.push({ type: 'random', label: 'RANDOM PLAYS' }, { type: 'against', label: pr.against ? `VS ${pr.against}` : 'ANY DEFENSE' }, { type: 'spot', label: pr.spot });
     if (this.o.extraPoint) labels.push({ type: 'xp', label: 'KICK XP' });
-    if (this.o.kind === 'defense') labels.push({ type: 'auto', label: 'AUTO' });
+    if (this.o.kind === 'defense') labels.push({ type: 'auto', label: this.o.auto ?? 'AUTO' });
     if (this.o.flipped) labels.push({ type: 'flip', label: this.o.flipped() ? 'FLIPPED' : 'FLIP' });
-    if (this.o.selectedId) labels.push({ type: 'same', label: this.o.kind === 'offense' ? 'SAME PLAY' : 'SAME CALL' });
+    if (this.o.selectedId && !this.o.head) labels.push({ type: 'same', label: this.o.kind === 'offense' ? 'SAME PLAY' : 'SAME CALL' });
     if (this.o.subs) labels.push({ type: 'subs', label: `SUBS: ${this.o.subs().toUpperCase()}` });
     if (this.o.fourthDown) labels.push({ type: 'punt', label: 'PUNT' });
     if (this.o.fieldGoal) labels.push({ type: 'fg', label: `FG ${this.o.fieldGoal}` });
-    const bw = Math.min(52, Math.floor((x1 - x0 - (pages > 1 ? 52 : 0)) / Math.max(1, labels.length)) - 4), total = labels.length * bw + (labels.length - 1) * 4;
+    const bw = Math.min(pr ? 62 : this.o.auto ? 70 : 52, Math.floor((x1 - x0 - (pages > 1 ? 52 : 0)) / Math.max(1, labels.length)) - 4), total = labels.length * bw + (labels.length - 1) * 4;
     const quick = labels.map((l, i) => ({ ...l, r: { x: Math.round(v.w / 2 - total / 2 + i * (bw + 4)), y: by, w: bw, h: 14 } }));
     const prev = pages > 1 ? { x: x0, y: by, w: 22, h: 14 } : null;
     const next = pages > 1 ? { x: x1 - 22, y: by, w: 22, h: 14 } : null;
@@ -129,9 +141,9 @@ export class Menu {
     const big = land ? 24 : 28, small = land ? 18 : 20, gap = land ? 5 : 6;
     const play = { x, y: land ? 82 : 196 + Math.round((v.h - 320) * 0.6), w, h: big };
     const career = { x, y: play.y + big + gap, w, h: big };
-    const half = Math.floor((w - gap) / 2);
-    const team = { x, y: career.y + big + gap, w: half, h: small };
-    return { play, career, team, settings: { ...team, x: x + w - half } };
+    const third = Math.floor((w - 2 * 4) / 3);
+    const team = { x, y: career.y + big + gap, w: third, h: small };
+    return { play, career, team, practice: { ...team, x: x + third + 4 }, settings: { ...team, x: x + 2 * (third + 4) } };
   }
 
   /** PLAY NOW's level picker: HIGH SCHOOL / COLLEGE (random schools) / PRO (the classic game), BACK. */
@@ -182,6 +194,7 @@ export class Menu {
       if (hit(L.play, p)) { this.pickLevel = true; return null; }
       if (hit(L.career, p)) return { type: 'career' };
       if (hit(L.team, p)) return { type: 'team' };
+      if (hit(L.practice, p)) return { type: 'practice' };
       if (hit(L.settings, p)) this.showSettings = true;
       return null;
     }
@@ -225,7 +238,7 @@ export class Menu {
     const offense = this.o.kind === 'offense';
     // the corners: what the defense is up to, and the matchup up front (left of the PAUSE button); the title goes between them, on a short screen without the left one
     const intel = v.landscape ? this.o.intel?.() : undefined, wide = (l: { text: string }[]) => Math.max(0, ...l.map((t) => widthOf(say(t.text))));
-    const head = offense ? 'CALL A PLAY' : 'CALL A DEFENSE', sub = nice(this.o.subtitle ?? '').replace(/ - /g, ', '), need = Math.max(widthOf(head, { size: 8, face: 'show' }), widthOf(sub));
+    const head = this.o.head ?? (offense ? 'CALL A PLAY' : 'CALL A DEFENSE'), sub = nice(this.o.subtitle ?? '').replace(/ - /g, ', '), need = Math.max(widthOf(head, { size: 8, face: 'show' }), widthOf(sub));
     const x1 = v.w - v.right - 53, b = intel ? x1 - wide(intel.right) - 6 : v.w, a = intel ? v.left + 5 + wide(intel.left) + 6 : 0, tight = b - a < need;
     const mid = Math.min(Math.max(v.w / 2, (tight ? v.left : a) + need / 2), b - need / 2);
     write(ctx, head, mid, v.landscape ? 3 : 6, { size: 8, face: 'show', align: 'center' });
@@ -238,6 +251,7 @@ export class Menu {
     for (const t of tabs) tab(ctx, t.r, nice(t.cat.name), t.cat.id === this.tab);
 
     for (const { it, r } of cards) {
+      const script = it.cat === 'script';
       const picked = it.id === this.o.selectedId, artH = r.h - 22, ty = r.y + artH + 5;
       box(ctx, r, T.raise, picked ? C.yellow : T.raise);
       const words = (name: string, left: string, right: string, hot: boolean) => {
@@ -248,7 +262,9 @@ export class Menu {
       if (it.play) {
         drawPlayArt(ctx, it.play, r.x + 2, r.y + 2, r.w - 4, artH, this.o.mirror?.());
         const set = FORMATIONS[it.play.formation].name;
-        words(nice(it.play.name), nice(this.o.mirror?.() ? set.replace(/ RT$/, ' LT') : set), say(it.play.vs).replace(/^Vs/, 'vs'), false);
+        words(nice(it.play.name), script ? it.note! : nice(this.o.mirror?.() ? set.replace(/ RT$/, ' LT') : set), say(it.play.vs).replace(/^Vs/, 'vs'), false);
+        if (script && it.sharp) this.tag(ctx, r, 'Sharp', C.green, 0);
+        if (script && it.next) this.tag(ctx, r, 'Next', C.yellow, it.sharp ? 1 : 0);
       } else if (it.call) {
         drawCallArt(ctx, it.call, r.x + 2, r.y + 2, r.w - 4, artH);
         words(nice(it.call.name), it.call.family === 'man' ? 'Man' : 'Zone', say(rushLabel(it.call)), it.call.rush.length >= 5);
@@ -261,6 +277,13 @@ export class Menu {
       arrowButton(ctx, next, 1);
       write(ctx, `${page + 1} of ${pages}`, v.w - v.right - 6, v.landscape ? 23 : 21, { align: 'right', size: 4.4, color: T.faint });
     }
+  }
+
+  /** A small sign in the corner of a card. */
+  private tag(ctx: CanvasRenderingContext2D, r: Rect, text: string, color: string, n: number): void {
+    const w = 24, q = { x: r.x + r.w - 4 - w - n * (w + 3), y: r.y + 4, w, h: 9 };
+    slant(ctx, q, color, 2);
+    label(ctx, q, text, C.ink, { face: 'bold', size: 4.8 });
   }
 
   /** The title screen: the name, the buttons on a slanted plate, and the game going on behind them. dark: how much of that picture is still dark (null = there is none). */
@@ -282,6 +305,7 @@ export class Menu {
     go(ctx, L.play, 'PLAY NOW');
     big(L.career, 'CAREER');
     button(ctx, L.team, 'Team');
+    button(ctx, L.practice, 'Practice');
     button(ctx, L.settings, 'Settings');
     write(ctx, `Build ${__BUILD__}`, mid, v.landscape ? v.h - 9 : v.h - 8, { size: 4, align: 'center', color: T.faint });
   }

@@ -34,10 +34,12 @@ import { type Side, type Story, after, before, cap, some } from './stories';
 import { know, line, nth, surname } from './words';
 import { type Figure, figure, passer } from './portrait';
 import { Backdrop } from './backdrop';
+import { practicePage } from './practice';
+import { Match } from '../match';
 import { ball, cup, framed, medal, plaque, statue } from './art';
 
 const WOOD = '#8a5a34', WOOD_DARK = '#5f3b22'; // (signing day's table)
-type Screen = 'start' | 'create' | 'hub' | 'paper' | 'you' | 'team' | 'recruiting' | 'gameplan' | 'banquet' | 'ceremony' | 'history' | 'record' | 'gameday' | 'result' | 'summary' | 'signing' | 'done';
+type Screen = 'start' | 'create' | 'hub' | 'paper' | 'you' | 'team' | 'recruiting' | 'gameplan' | 'banquet' | 'ceremony' | 'history' | 'record' | 'gameday' | 'result' | 'summary' | 'signing' | 'done' | 'practice';
 type Ctx = CanvasRenderingContext2D;
 const NAV = ['Home', 'Paper', 'You', 'Team', 'Recruiting'] as const, NAV_SCREENS: Screen[] = ['hub', 'paper', 'you', 'team', 'recruiting'];
 /** The screens that are newspaper pages. */
@@ -185,7 +187,7 @@ export class CareerScreens extends Book {
       crowd: plan.rec.home === c.s.schoolId
         ? { home: c.school.colors, away: plan.opp.colors, homeName: c.school.mascot }
         : { home: plan.opp.colors, away: c.school.colors, homeName: plan.opp.mascot },
-      intro: this.introFor(plan),
+      intro: this.introFor(plan), script: plan.script,
       simDefense: c.s.defense === 'sim', coachCalls: c.s.calls !== 'you', endAtHalf: plan.endAtHalf, label: plan.label,
       onDone: (_m, stint) => this.finish(stint),
     });
@@ -299,6 +301,7 @@ export class CareerScreens extends Book {
       case 'team': this.renderTeam(ctx, v); break;
       case 'recruiting': this.renderRecruiting(ctx, v); break;
       case 'gameplan': this.renderGamePlan(ctx, v); break;
+      case 'practice': this.renderPractice(ctx, v); break;
       case 'banquet': press.sheet(this, ctx, v); this.renderBanquet(ctx, v); break;
       case 'history': press.sheet(this, ctx, v); this.renderHistory(ctx, v); break;
       case 'record': press.sheet(this, ctx, v); this.renderRecord(ctx, v); break;
@@ -436,20 +439,41 @@ export class CareerScreens extends Book {
         over: rival ? `Rivalry week: ${this.prize()}` : g.round ? nice(ROUND_NAMES[g.round]) : story ? `${nice(c.weekName)}: ${say(story)}` : nice(c.weekName), hot: rival || !!g.round,
         teams: [team(g.away), team(g.home)], middle: 'at', line: ev ? say(ev.text) : `${this.when(g.week, g.round)}, ${g.home === s.schoolId ? 'at home' : 'on the road'}`,
       } : null,
-      done: say(c.finish()), play: 'PLAY', practice: null,
+      done: say(c.finish()), play: 'PLAY', practice: g ? { text: 'Practice', on: c.practiced } : null,
     });
     this.setType(c);
     const l = this.leadStory(ctx), N = L.paper;
     press.folded(ctx, N.x, N.y, N.w, N.h, v.landscape ? -0.07 : -0.09, masthead.paper, l.story.head, l.photo);
     this.on('paper', rect(N.x - N.w / 2, N.y - N.h / 2, N.w, N.h), () => { this.screen = 'paper'; this.paperTab = 0; });
     this.on('gear', L.gear, () => { this.screen = 'gameplan'; });
-    if (g) this.on('play', rect(L.practice.x, L.play.y, L.play.x + L.play.w - L.practice.x, L.play.h), () => this.gameDay());
+    if (g) { this.on('practice', L.practice, () => { this.screen = 'practice'; }); this.on('play', L.play, () => this.gameDay()); }
   }
   /** What's special about the next game, if anything (worked out once a week). */
   private storyOf(g: GameRec): string | null {
     const s = this.career!.s, key = `${s.year}:${s.week}:${s.log.length}`;
     if (this.storyCache?.key !== key) this.storyCache = { key, story: storyline({ rec: g, teams: s.teams, games: s.games, mySchool: s.schoolId, seed: s.seed, year: s.year, poll: s.poll, natPoll: s.nation?.poll }) };
     return this.storyCache.story;
+  }
+
+  private renderPractice(ctx: Ctx, v: View): void {
+    const c = this.career!, script = c.weekScript(), g = c.nextGame;
+    if (!script || !g) { this.screen = 'hub'; return; }
+    practicePage(this, ctx, v, {
+      script, coach: nice(coachOf(c.school.name)), opp: nice(c.opponentOf(g).name), backup: c.s.role === 'backup',
+      run: () => this.practice(true), free: () => this.practice(false), game: () => this.gameDay(), back: () => { this.screen = 'hub'; },
+    });
+  }
+  /** Onto the practice field: your team in its colours against the second team, who play like this week's opponent. */
+  practice(scripted: boolean): void {
+    const c = this.career!, sc = c.school, w = c.weekScript(), g = c.nextGame, k = kitsFor(sc.colors, sc.colors);
+    if (!w || !g) return;
+    const opp = c.opponentRoster(c.opponentOf(g), c.oppShift), match = new Match('you', 900);
+    match.names.you = sc.abbr;
+    this.game.startPractice({ script: scripted ? w : undefined, style: w.style, onRep: () => this.save(), onDone: () => { this.screen = 'practice'; this.game.showCareer(this); } }, {
+      difficulty: c.difficulty, match, you: c.rosterWithYou(), opp, units: { you: { off: 0, def: 0 }, cpu: { off: 0, def: 0 } }, simDefense: true, coachCalls: false, endAtHalf: false, label: '',
+      schools: { you: { name: sc.name, mascot: sc.mascot }, cpu: { name: sc.mascot, mascot: sc.mascot } }, kits: { you: k.home, cpu: k.away },
+      crowd: { home: sc.colors, away: sc.colors, homeName: sc.mascot }, onDone: () => undefined,
+    });
   }
 
   /** How you play career games, and the way out. */
@@ -720,7 +744,7 @@ export class CareerScreens extends Book {
     const before = c.player.seasons.length && c.s.phase === 'season' ? c.player.seasons[c.player.seasons.length - 1].rival : undefined, t = l.target, rb = l.team?.run?.[0];
     return after({
       first: nice(p.first), last, us, opp: them, pts: l.us, their: l.them, ot: l.ot, when: this.when(l.week, l.round), game: '', line: sat ? null : l.line, part: l.kind === 'scenario' ? 'off the bench' : '',
-      rival: l.rival ? this.prize() : null, kept: before, final: l.round === 'F', title: 'the state title', target: t && t.rec ? `${nice(t.name)} caught ${some(t.rec, 'pass', 'passes')} for ${t.yds} yards` : '', run: rb && rb.car >= 4 ? `${nice(rb.name)} ran ${rb.car} times for ${yds(rb.yds)}` : '', seed: c.s.seed + l.week,
+      rival: l.rival ? this.prize() : null, kept: before, final: l.round === 'F', title: 'the state title', target: t && t.rec ? `${nice(t.name)} caught ${some(t.rec, 'pass', 'passes')} for ${t.yds} yards` : '', run: rb && rb.car >= 4 ? `${nice(rb.name)} ran ${rb.car} times for ${yds(rb.yds)}` : '', seed: c.s.seed + l.week, drilled: l.script,
     });
   }
   private renderResult(ctx: Ctx, v: View): void {

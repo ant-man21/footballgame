@@ -124,7 +124,7 @@ export class PlayLog {
   private start(g: Game): void {
     const m = g.match, s = g.sim, d = m.drive;
     this.row = {
-      n: this.data.next++, at: Math.round(Date.now() / 1000), level: g.inCareer ? 'career' : g.level, difficulty: g.careerGame?.difficulty ?? g.settings.difficulty, speed: g.settings.speed, camera: g.settings.camera,
+      n: this.data.next++, at: Math.round(Date.now() / 1000), level: g.practice ? 'practice' : g.inCareer ? 'career' : g.level, difficulty: g.careerGame?.difficulty ?? g.settings.difficulty, speed: g.settings.speed, camera: g.settings.camera,
       quarter: m.quarter, clock: Math.round(m.clock), down: d.down, toGo: r1(d.toGo), ballOn: r1(d.ballOn), mine: g.onOffense ? 1 : 0, play: s.play.id, flip: s.mirror ? 1 : 0, call: s.call.id, mode: g.mode, pack: s.pack,
     };
     this.cast = s.actors.filter((a) => a === s.qb || a.job === 'route' || a.job === 'man' || a.job === 'zone' || a.user || s.play.run === 'hand'); // (a run: everybody)

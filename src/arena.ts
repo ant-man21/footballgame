@@ -13,6 +13,7 @@ export interface Theme {
   light: Light;
   snow: boolean;
   home: [string, string]; // the home school's colours: the crowd, the wall, the logo at midfield
+  empty?: boolean; // practice: nobody in the stands
   split?: boolean; // neutral ground: half the crowd is theirs
   away: [string, string];
   signs: string[]; // on the wall
@@ -195,13 +196,13 @@ export class Fans {
     const [a0, a1] = t.away;
     this.theirs = t.split ? [a0, a0, a0, a0, a1, a1, a0, '#c9d0e2', '#f2f0ea', '#4a5378', shade(a0, 0.3), shade(a0, -0.3)] : this.tops;
     const r = rng(23);
-    this.singles = FAN_SIZES.map((f) => Array.from({ length: 14 }, (_, i) => { const p = new Px(FAN, FAN), away = t.split && i % 2; fan(p, 20, 18, r, this.dim - 0.16, 1.1 * f, away ? this.theirs : this.tops, away ? t.away : t.home); return p; }));
+    this.singles = FAN_SIZES.map((f) => Array.from({ length: 14 }, (_, i) => { const p = new Px(FAN, FAN), away = t.split && i % 2; if (!t.empty || i === 3) fan(p, 20, 18, r, this.dim - 0.16, 1.1 * f, away ? this.theirs : this.tops, away ? t.away : t.home); return p; }));
     this.rows = Array.from({ length: ROWS }, (_, i) => FAN_SIZES.map((f) => this.row(i, f)));
   }
   private row(i: number, f: number): Px[] {
     const r = rng(11 + i * 31), pics = [0, 1].map(() => new Px(Math.ceil(560 * f), Math.ceil(FAN * f)));
     let x = 8;
-    for (let n = 0; x < 552; n++) { const away = this.t.split && x > 280; fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, away ? this.theirs : this.tops, away ? this.t.away : this.t.home); x += 12 + r() * 3.8; }
+    for (let n = 0; x < 552; n++) { const away = this.t.split && x > 280; if (!this.t.empty || (n * 7 + i * 5) % 31 === 3) fan(pics[n & 1], x * f, 20 * f + r() * 2 * f, r, this.dim - 0.14 - i * 0.012, 1.1 * f, away ? this.theirs : this.tops, away ? this.t.away : this.t.home); x += 12 + r() * 3.8; }
     return pics;
   }
 }
